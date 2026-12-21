@@ -7,6 +7,8 @@
  */
 
 export const CARD_SCHEMA = "oo.card/v1";
+import { buildModelFocusContext, createFocusSyncManager, renderPendingRemoteBar } from "./focus_sync.js";
+export { buildModelFocusContext };
 
 export const CARD_TYPE_LABELS = {
   role: "岗位工作台",
@@ -597,10 +599,12 @@ export function createM0CardController({ root, doc, bridge }) {
     loadingText: "",
     banner: null,
     rawFallback: null,
-    activeRelTabByKey: new Map(),
-    dismissedReplies: new Set(),
-    lastCommittedCard: null,
+    activeRelTabByKey: new Map(), dismissedReplies: new Set(), lastCommittedCard: null,
+    focusSeq: 0, isFormDirty: false, pendingRemoteCard: null,
   };
+  const focusSync = createFocusSyncManager({
+    state, bridge, extractToolPayload, onApplyRemoteCard: (c) => pushCard(c), onRender: () => render(),
+  });
 
   function el(tag, className, text) {
     const node = documentRef.createElement(tag);
@@ -666,9 +670,12 @@ export function createM0CardController({ root, doc, bridge }) {
       }
     }
     state.currentCard = { ...card, _ooWriteGen: state.writeGeneration || 0 };
+    state.isFormDirty = false;
+    state.pendingRemoteCard = null;
     if (card.session_id) state.activeSessionId = card.session_id;
     if (!keepBanner) state.banner = null;
     state.loadingText = "";
+    focusSync.syncRightToLeft(state.currentCard);
     render();
   }
 
@@ -685,6 +692,7 @@ export function createM0CardController({ root, doc, bridge }) {
       const parsed = extractToolPayload(res);
       state.loadingText = "";
       if (parsed.sessions) state.sessions = parsed.sessions;
+      if (parsed.data && typeof parsed.data.focus_seq === "number") state.focusSeq = Math.max(state.focusSeq || 0, parsed.data.focus_seq);
       if (opts.silent) return parsed;
       if (parsed.card) {
         pushCard(parsed.card, {
@@ -850,6 +858,8 @@ export function createM0CardController({ root, doc, bridge }) {
 
     const form = el("form", "oo-form");
     form.setAttribute("data-oo-form-target", targetName);
+    form.addEventListener("input", () => { state.isFormDirty = true; });
+    form.addEventListener("change", () => { state.isFormDirty = true; });
 
     const niceLabel = displayLabel || formatActionLabel(targetName, description);
     const head = el("div", "oo-form-head");
@@ -3171,6 +3181,10 @@ export function createM0CardController({ root, doc, bridge }) {
       shell.appendChild(sBar);
     }
 
+    if (state.pendingRemoteCard) {
+      const pBar = renderPendingRemoteBar(el, state, (c) => { state.isFormDirty = false; state.pendingRemoteCard = null; pushCard(c); }, () => { state.pendingRemoteCard = null; render(); });
+      if (pBar) shell.appendChild(pBar);
+    }
     if (state.loadingText) {
       shell.appendChild(el("div", "oo-status-banner", state.loadingText));
     }
@@ -3242,6 +3256,10 @@ export function createM0CardController({ root, doc, bridge }) {
   return {
     state,
     render,
+    pollFocus: () => focusSync.pollFocus(),
+    startFocusPolling: (w, d, ms) => focusSync.startAutoPoll(w, d, ms),
+    stopFocusPolling: () => focusSync.stopAutoPoll(),
+    markFormDirty: (v) => { state.isFormDirty = Boolean(v); },
     setLoading(text) {
       state.loadingText = text || "正在加载...";
       render();
@@ -3252,7 +3270,7 @@ export function createM0CardController({ root, doc, bridge }) {
       if (parsed.sessions) state.sessions = parsed.sessions;
       if (parsed.card) {
         state.rawFallback = null;
-        pushCard(parsed.card);
+        focusSync.handleRemoteCard(parsed.card, parsed.data && parsed.data.focus_seq, { fromAgent: true });
         return;
       }
       if (parsed.error) {

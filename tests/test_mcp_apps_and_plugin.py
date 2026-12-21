@@ -607,3 +607,70 @@ def test_r1_to_r10_general_m2_and_m0_card_enhancements(tmp_path: Path) -> None:
         assert "下一步" in (sim_done["data"]["card"]["payload"].get("notice") or "")
     finally:
         srv.session_manager.close_all()  # type: ignore[attr-defined]
+
+
+def test_bidirectional_focus_sync_seq_and_get_workbench_focus(tmp_path: Path) -> None:
+    """Verify server-side focus_seq tracking & app-only get_workbench_focus (Left -> Right sync)."""
+    facility_rt = str(REPO_ROOT / "examples" / "facility" / "runtime" / "facility_runtime.py")
+    srv = create_m0_mcp_server(allow_admin=True, session_store_path=tmp_path / "focus_sessions.json")
+    try:
+        tools_by_name = {t["name"]: t for t in srv.list_tools()}
+        assert "get_workbench_focus" in tools_by_name
+        assert tools_by_name["get_workbench_focus"]["_meta"]["ui"]["visibility"] == ["app"]
+
+        opened = srv.call_tool(
+            "open_session",
+            {
+                "runtime_module": facility_rt,
+                "role": "DispatcherRole",
+                "mode": "sandbox",
+                "db_path": str(tmp_path / "focus_brain.sqlite3"),
+            },
+        )
+        assert opened["ok"] is True
+        sid = opened["data"]["session_id"]
+        seq1 = opened["data"]["focus_seq"]
+        assert seq1 >= 1
+
+        # UI already holds seq1 -> get_workbench_focus returns unchanged=True
+        same = srv.call_tool(
+            "get_workbench_focus",
+            {"session_id": sid, "since_seq": seq1, "current_card_id": opened["data"]["card"]["card_id"]},
+        )
+        assert same["ok"] is True
+        assert same["data"]["unchanged"] is True
+
+        # Left-side Agent creates an AssetUnit & queries it -> focus_seq advances!
+        assert srv.call_tool(
+            "invoke_action",
+            {
+                "session_id": sid,
+                "action": "register_asset_unit",
+                "params": {"unit_code": "B-202", "building": "B栋", "tenant_name": "清风书店"},
+            },
+        )["ok"] is True
+        q = srv.call_tool("query_objects", {"session_id": sid, "entity": "AssetUnit", "where": {"unit_code": "B-202"}})
+        assert q["ok"] is True
+        seq2 = q["data"]["focus_seq"]
+        assert seq2 > seq1
+        q_card_id = q["data"]["card"]["card_id"]
+
+        # Right-side UI polls with old seq1 -> receives new card immediately!
+        updated = srv.call_tool(
+            "get_workbench_focus",
+            {"session_id": sid, "since_seq": seq1, "current_card_id": opened["data"]["card"]["card_id"]},
+        )
+        assert updated["ok"] is True
+        assert updated["data"]["unchanged"] is False
+        assert updated["data"]["focus_seq"] == seq2
+        assert updated["data"]["card"]["card_id"] == q_card_id
+
+        # Echo suppression: passing the already-rendered current_card_id returns unchanged=True
+        echo = srv.call_tool(
+            "get_workbench_focus",
+            {"session_id": sid, "since_seq": 0, "current_card_id": q_card_id},
+        )
+        assert echo["ok"] is True
+        assert echo["data"]["unchanged"] is True
+    finally:
+        srv.session_manager.close_all()  # type: ignore[attr-defined]

@@ -217,6 +217,7 @@ def test_m0_mcp_tool_listing_and_security_gates(tmp_path: Path) -> None:
             "world_ops",
             "open_m0_workbench",
             "list_active_sessions",
+            "get_workbench_focus",
         }
 
         db_path = str(tmp_path / "sec_brain.sqlite3")
@@ -804,7 +805,7 @@ def test_m0_mcp_stdio_entrypoint(tmp_path: Path) -> None:
     lines = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
     assert len(lines) == 3
     assert lines[0]["result"]["serverInfo"]["name"] == "openontology-m0-mcp"
-    assert len(lines[1]["result"]["tools"]) == 10
+    assert len(lines[1]["result"]["tools"]) == 11
     open_out = lines[2]["result"]["structuredContent"]
     assert open_out["ok"] is True
     assert open_out["data"]["actor"]["role"] == "RetailStoreManager"

@@ -1,0 +1,313 @@
+/**
+ * dsh-openontology-m0 浏览器半源码（构建产物为 lib/client.js，通过 DSH __ModuleLoader__ 加载）。
+ *
+ * 1. 直接复用 plugins/antigravity-openontology/ui/src/renderer.js 与 styles.css，实现双端同源四卡片体验；
+ * 2. 注册 DSH 原生右侧边栏 Tab（`sidebarRightTabs` + `sidebar.right.pane.tab`），通过
+ *    `/api/oo-m0/call-tool` 毫秒级直调 `oo-m0` MCP，并通过 `/api/oo-m0/focus-context` 与
+ *    `get_workbench_focus` 实现双向焦点同步与脏表单保护；
+ * 3. 保留对话流内 `oo-card` 代码块的优雅渲染，并提供「在右侧工作台打开」一键联动。
+ */
+
+import { CARD_SCHEMA, createM0CardController } from "../../antigravity-openontology/ui/src/renderer.js";
+
+export const VERSION = "0.2.0";
+export const name = "openontology-m0-cards";
+export const WORKBENCH_TAB_ID = "dsh-openontology-m0-workbench";
+export const WORKBENCH_TAB_KIND = "openontology-workbench";
+
+const WRAP_CLASS = "dsh-oo-card-wrap";
+export const processed = new Map();
+let styleEl = null;
+
+// __OO_SHARED_CSS__ is replaced at build time by build.mjs with Antigravity styles.css + DSH adapter overrides.
+const SHARED_CSS = "__OO_SHARED_CSS__";
+
+const DSH_EXTRA_CSS = `
+.${WRAP_CLASS} { margin: 10px 0; scroll-margin-bottom: 120px; }
+.oo-dsh-sidebar-root {
+  height: 100%; min-height: 0; display: flex; flex-direction: column;
+  overflow: auto; padding: 10px 12px 24px;
+  color: var(--dsw-alias-label-primary, var(--color-text-primary, inherit));
+  background: var(--dsw-alias-bg-base, var(--color-background-primary, transparent));
+}
+.oo-dsh-inline-bar {
+  display: flex; align-items: center; justify-content: flex-end; gap: 6px;
+  padding: 5px 10px; border-top: 1px solid var(--color-border-secondary, rgba(128,128,128,.2));
+  background: var(--color-background-secondary, rgba(128,128,128,.04));
+}
+`;
+
+export function ensureStyles(doc = document) {
+  if (styleEl && styleEl.isConnected) return;
+  const style = doc.createElement("style");
+  style.setAttribute("data-plugin", "dsh-openontology-m0");
+  style.textContent = `${SHARED_CSS}\n${DSH_EXTRA_CSS}`;
+  if (doc.head) doc.head.appendChild(style);
+  styleEl = style;
+}
+
+export function submitPromptToDshComposer(text) {
+  const prompt = String(text || "").trim();
+  if (!prompt || typeof document === "undefined") return false;
+  const rich =
+    document.querySelector('[data-composer-input][contenteditable="true"]') ||
+    document.querySelector('[data-composer-input]') ||
+    document.querySelector('[contenteditable="true"][role="textbox"]');
+  if (rich) {
+    try {
+      if (typeof rich.focus === "function") rich.focus();
+      if (typeof ClipboardEvent === "function" && typeof DataTransfer === "function") {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", prompt);
+        rich.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+      } else {
+        rich.textContent = prompt;
+        rich.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      if (typeof KeyboardEvent === "function") {
+        rich.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+      }
+      return true;
+    } catch {
+      // fall through to textarea fallback
+    }
+  }
+  const ta = document.querySelector("textarea");
+  if (ta) {
+    ta.value = prompt;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    if (typeof ta.focus === "function") ta.focus();
+    return true;
+  }
+  return false;
+}
+
+export function createDshBridge({ fetchImpl, sendMessageImpl } = {}) {
+  const doFetch = fetchImpl || (typeof fetch === "function" ? fetch.bind(globalThis) : null);
+  const doSend = sendMessageImpl || submitPromptToDshComposer;
+  return {
+    async callServerTool({ name: toolName, arguments: args }) {
+      if (!doFetch) throw new Error("当前环境不支持直接调用后端工具");
+      const resp = await doFetch("/api/oo-m0/call-tool", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: toolName, arguments: args || {} }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || data.ok === false) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: JSON.stringify({ ok: false, error: data.error || "BRIDGE_ERROR", message: data.message || `HTTP ${resp.status}` }) }],
+        };
+      }
+      return data.result;
+    },
+    canSendMessage: () => true,
+    sendMessage: (text) => {
+      doSend(text);
+      return Promise.resolve({});
+    },
+    async updateModelContext(text) {
+      if (!doFetch) return;
+      try {
+        await doFetch("/api/oo-m0/focus-context", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: String(text || "") }),
+        });
+      } catch {
+        // Best-effort silent Right -> Left context sync
+      }
+    },
+  };
+}
+
+function parseCardFromPre(pre) {
+  const code = (pre && pre.querySelector ? pre.querySelector("code") : null) || pre;
+  const raw = String((code && code.textContent) || "").trim();
+  if (!raw || !raw.startsWith("{") || !raw.includes(CARD_SCHEMA)) return null;
+  try {
+    const obj = JSON.parse(raw);
+    if (obj && obj.schema === CARD_SCHEMA && obj.card_type) return { raw, card: obj };
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function renderCardElement(card, { doc = document, bridge = null, onOpenSidebar = null } = {}) {
+  ensureStyles(doc);
+  const wrap = doc.createElement("div");
+  wrap.className = WRAP_CLASS;
+  const host = doc.createElement("div");
+  wrap.appendChild(host);
+  const effBridge = bridge || createDshBridge();
+  const controller = createM0CardController({ root: host, doc, bridge: effBridge });
+  controller.applyToolResult({ structuredContent: { ok: true, data: { card } } });
+  if (typeof onOpenSidebar === "function") {
+    const foot = doc.createElement("div");
+    foot.className = "oo-dsh-inline-bar";
+    const openBtn = doc.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "oo-btn oo-btn-primary";
+    openBtn.textContent = "📌 在右侧工作台打开";
+    openBtn.addEventListener("click", () => onOpenSidebar(card));
+    foot.appendChild(openBtn);
+    wrap.appendChild(foot);
+  }
+  wrap._ooController = controller;
+  return wrap;
+}
+
+export function processBlock(pre, parsed, opts = {}) {
+  const parent = pre && pre.parentNode;
+  if (!parent) return;
+  const cardEl = renderCardElement(parsed.card, opts);
+  const prevDisplay = pre.style ? pre.style.display : "";
+  if (pre.style) pre.style.display = "none";
+  parent.insertBefore(cardEl, pre);
+  processed.set(pre, {
+    raw: parsed.raw,
+    el: cardEl,
+    cleanup() {
+      if (cardEl.parentNode) cardEl.remove();
+      if (pre.style) pre.style.display = prevDisplay;
+      processed.delete(pre);
+    },
+  });
+}
+
+function registerRightSidebar(ctx, hostRequire) {
+  if (!ctx || !ctx.sidebarRightTabs || typeof ctx.sidebarRightTabs.register !== "function") return null;
+  let React = null;
+  try {
+    React = typeof hostRequire === "function" ? hostRequire("react") : null;
+  } catch {
+    React = null;
+  }
+  if (!React || typeof React.createElement !== "function") return null;
+
+  const h = React.createElement;
+  const bridge = createDshBridge();
+
+  function WorkbenchTabTitle() {
+    return h("span", { style: { display: "inline-flex", alignItems: "center", gap: "5px" } }, "🧩 OpenOntology 工作台");
+  }
+
+  function WorkbenchTabBody() {
+    const mountRef = React.useRef(null);
+    React.useEffect(() => {
+      const el = mountRef.current;
+      if (!el) return undefined;
+      ensureStyles(document);
+      const ctrl = createM0CardController({ root: el, doc: document, bridge });
+      ctrl.render();
+      bridge
+        .callServerTool({ name: "open_m0_workbench", arguments: {} })
+        .then((res) => ctrl.applyToolResult(res))
+        .catch(() => {});
+      ctrl.startFocusPolling(window, document, 2500);
+      return () => {
+        ctrl.stopFocusPolling();
+      };
+    }, []);
+    return h("div", { ref: mountRef, className: "oo-dsh-sidebar-root" });
+  }
+
+  ctx.effect(
+    () =>
+      ctx.sidebarRightTabs.register({
+        id: WORKBENCH_TAB_ID,
+        kind: WORKBENCH_TAB_KIND,
+        multiple: false,
+        keepMounted: true,
+        priority: "extension",
+        title: () => "OpenOntology 工作台",
+        guide: [
+          {
+            id: "open",
+            commandId: "openontology.workbench.open",
+            order: 35,
+            title: () => "OpenOntology 业务工作台",
+            description: () => "直连 M0 引擎的四卡片工作台（双向焦点同步、零 LLM 延迟）",
+          },
+        ],
+      }),
+    "dsh-openontology-m0.sidebar-type"
+  );
+
+  if (ctx.slots && typeof ctx.slots.inject === "function") {
+    ctx.effect(
+      () =>
+        ctx.slots.inject("sidebar.right.pane.tab", () =>
+          ctx.slots.register({ name: "sidebar.right.pane.tab", key: WORKBENCH_TAB_ID }, WorkbenchTabBody)
+        ),
+      "dsh-openontology-m0.sidebar-body"
+    );
+    ctx.effect(
+      () =>
+        ctx.slots.inject("sidebar.right.pane.tab.title", () =>
+          ctx.slots.register({ name: "sidebar.right.pane.tab.title", key: WORKBENCH_TAB_ID }, WorkbenchTabTitle)
+        ),
+      "dsh-openontology-m0.sidebar-title"
+    );
+  }
+
+  return () => {
+    try {
+      if (ctx.sidebarRight && typeof ctx.sidebarRight.openTab === "function") {
+        ctx.sidebarRight.openTab(WORKBENCH_TAB_KIND);
+      } else if (ctx.sidebarRight && typeof ctx.sidebarRight.openTabFromTarget === "function") {
+        ctx.sidebarRight.openTabFromTarget(WORKBENCH_TAB_KIND);
+      }
+    } catch {
+      // ignore if sidebar unavailable
+    }
+  };
+}
+
+export function apply(ctx, hostRequire) {
+  const openSidebar = registerRightSidebar(ctx, hostRequire);
+  const bridge = createDshBridge();
+
+  const scan = () => {
+    for (const [pre, rec] of [...processed.entries()]) {
+      if (!pre.isConnected) rec.cleanup();
+    }
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+    for (const pre of document.querySelectorAll("pre")) {
+      if (typeof pre.closest === "function" && pre.closest("." + WRAP_CLASS)) continue;
+      const parsed = parseCardFromPre(pre);
+      if (!parsed) continue;
+      const existing = processed.get(pre);
+      if (existing) {
+        if (existing.raw !== parsed.raw) {
+          existing.cleanup();
+          processBlock(pre, parsed, { bridge, onOpenSidebar: openSidebar });
+        }
+        continue;
+      }
+      processBlock(pre, parsed, { bridge, onOpenSidebar: openSidebar });
+    }
+  };
+
+  if (ctx && typeof ctx.effect === "function") {
+    ctx.effect(() => {
+      ensureStyles(document);
+      scan();
+      const timer = setInterval(scan, 1500);
+      let observer = null;
+      if (typeof MutationObserver === "function" && document.body) {
+        observer = new MutationObserver(() => scan());
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+      }
+      return () => {
+        clearInterval(timer);
+        if (observer) observer.disconnect();
+        for (const rec of [...processed.values()]) rec.cleanup();
+        if (styleEl && styleEl.isConnected && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
+        styleEl = null;
+      };
+    });
+  }
+}

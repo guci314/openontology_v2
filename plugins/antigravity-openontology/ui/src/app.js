@@ -18,6 +18,10 @@ async function boot() {
         role: "user",
         content: [{ type: "text", text }],
       }),
+    updateModelContext: (text) =>
+      typeof app.updateModelContext === "function"
+        ? app.updateModelContext({ content: [{ type: "text", text }] })
+        : Promise.resolve(),
   };
 
   const controller = createM0CardController({ root, doc: document, bridge });
@@ -46,6 +50,7 @@ async function boot() {
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  controller.startFocusPolling(window, document, 2500);
 }
 
 boot().catch((err) => {

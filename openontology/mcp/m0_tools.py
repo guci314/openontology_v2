@@ -273,6 +273,22 @@ class WorkbenchParams(BaseModel):
     )
 
 
+class WorkbenchFocusParams(BaseModel):
+    session_id: str | None = Field(
+        default=None,
+        description="Optional active M0 session_id to check focus updates for (defaults to most recently focused session)",
+    )
+    since_seq: int = Field(
+        default=0,
+        ge=0,
+        description="Last focus_seq already rendered by the UI workbench",
+    )
+    current_card_id: str = Field(
+        default="",
+        description="card_id currently rendered by the UI workbench (prevents echo on UI-initiated calls)",
+    )
+
+
 class EmptyParams(BaseModel):
     """Empty parameter schema for zero-arg app-only MCP tools."""
 
@@ -291,6 +307,8 @@ class _SessionRecord:
     display_name: str = ""
     role_label: str = ""
     last_card: dict[str, Any] | None = None
+    focus_seq: int = 0
+    focus_card_id: str = ""
 
 
 def load_locked_actor_from_env() -> dict[str, Any] | None:
@@ -325,6 +343,8 @@ class M0SessionManager:
         else:
             self._store_path = None
         self._sessions: dict[str, _SessionRecord] = {}
+        self._focus_seq: int = 0
+        self._last_focused_session_id: str | None = None
         if self._store_path is not None:
             atexit.register(self.detach_all)
         else:
@@ -835,6 +855,7 @@ class M0SessionManager:
             or (card.get("payload", {}).get("ontology_label") if isinstance(card, dict) else "")
             or ""
         )
+        self._focus_seq += 1
         rec = _SessionRecord(
             session_id=session_id,
             init_cfg=init_cfg,
@@ -847,10 +868,13 @@ class M0SessionManager:
             display_name=disp_name,
             role_label=role_lbl,
             last_card=card if isinstance(card, dict) else None,
+            focus_seq=self._focus_seq,
+            focus_card_id=str(card.get("card_id") or "") if isinstance(card, dict) else "",
         )
         self._sessions[session_id] = rec
+        self._last_focused_session_id = session_id
         self._persist_session(rec)
-        return {"session_id": session_id, **summary}
+        return {"session_id": session_id, "focus_seq": rec.focus_seq, **summary}
 
     def list_sessions(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -893,11 +917,25 @@ class M0SessionManager:
                 )
         return out
 
+    def _record_focus(self, rec: _SessionRecord, card: dict[str, Any]) -> int:
+        self._focus_seq += 1
+        rec.last_card = card
+        rec.focus_seq = self._focus_seq
+        rec.focus_card_id = str(card.get("card_id") or "")
+        self._last_focused_session_id = rec.session_id
+        return rec.focus_seq
+
     def call(self, session_id: str, cmd: str, args: Mapping[str, Any]) -> dict[str, Any]:
         rec = self._get_session(session_id)
-        result = self._rpc(rec.proc, rec.read_buf, cmd, args)
+        try:
+            result = self._rpc(rec.proc, rec.read_buf, cmd, args)
+        except OpenOntologyError as exc:
+            err_card = getattr(exc, "_oo_card", None)
+            if isinstance(err_card, dict):
+                self._record_focus(rec, err_card)
+            raise
         if isinstance(result, dict) and isinstance(result.get("card"), dict):
-            rec.last_card = result["card"]
+            result["focus_seq"] = self._record_focus(rec, result["card"])
         return result
 
     def reload_session(self, session_id: str) -> dict[str, Any]:
@@ -913,9 +951,9 @@ class M0SessionManager:
             or rec.ontology
         )
         if isinstance(summary.get("card"), dict):
-            rec.last_card = summary["card"]
+            self._record_focus(rec, summary["card"])
         self._persist_session(rec)
-        return {"session_id": session_id, "reloaded": True, **summary}
+        return {"session_id": session_id, "reloaded": True, "focus_seq": rec.focus_seq, **summary}
 
     def close_session(self, session_id: str) -> dict[str, Any]:
         rec = self._sessions.pop(session_id, None)
@@ -1095,10 +1133,40 @@ def create_m0_mcp_server(
         out: dict[str, Any] = {
             "sessions": sessions,
             "active_session_id": target_sid,
+            "focus_seq": rec.focus_seq,
         }
         if card is not None:
             out["card"] = card
         return out
+
+    def _get_workbench_focus(
+        session_id: str | None = None,
+        since_seq: int = 0,
+        current_card_id: str = "",
+    ) -> dict[str, Any]:
+        sessions = mgr.list_sessions()
+        if not sessions:
+            return {"unchanged": True, "focus_seq": 0, "active_session_id": None, "sessions": []}
+        target_sid = session_id or mgr._last_focused_session_id or sessions[-1]["session_id"]
+        if not any(s["session_id"] == target_sid for s in sessions):
+            target_sid = sessions[-1]["session_id"]
+        rec = mgr._get_session(target_sid)
+        card = rec.last_card
+        card_id = str(card.get("card_id") or "") if isinstance(card, dict) else ""
+        if rec.focus_seq <= since_seq or (current_card_id and card_id == current_card_id) or card is None:
+            return {
+                "unchanged": True,
+                "focus_seq": rec.focus_seq,
+                "active_session_id": target_sid,
+                "sessions": sessions,
+            }
+        return {
+            "unchanged": False,
+            "focus_seq": rec.focus_seq,
+            "active_session_id": target_sid,
+            "sessions": sessions,
+            "card": card,
+        }
 
     def _list_active_sessions() -> dict[str, Any]:
         return {"sessions": mgr.list_sessions()}
@@ -1189,6 +1257,14 @@ def create_m0_mcp_server(
         description="Return currently open M0 sessions for the MCP App UI switcher.",
         params_model=EmptyParams,
         handler=_list_active_sessions,
+        meta=APP_ONLY_META,
+    )
+    srv.register(
+        "get_workbench_focus",
+        title="Get Workbench Focus Update",
+        description="App-only lightweight focus sync check returning the latest card when focus_seq advances.",
+        params_model=WorkbenchFocusParams,
+        handler=_get_workbench_focus,
         meta=APP_ONLY_META,
     )
     return srv

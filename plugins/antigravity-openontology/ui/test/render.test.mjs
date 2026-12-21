@@ -2149,3 +2149,89 @@ test("Round 3 M2 UI ratchets: amount_excl_tax+tax_rate live sum, masked retry cl
   assert.doesNotMatch(root.querySelector(".oo-table").textContent, /全局生效态/);
   assert.match(root.textContent, /伙伴编码：P-9/);
 });
+
+test("Bidirectional focus sync: Right->Left updateModelContext, Left->Right pollFocus, and Dirty-Form Guard", async () => {
+  const { doc, root } = createFakeDoc();
+  const contextUpdates = [];
+  const remoteCard = {
+    schema: "oo.card/v1",
+    card_type: "entity",
+    card_id: "card_remote_agent_2",
+    ontology: "erp_procurement",
+    session_id: "m0_sync_1",
+    mode: "sandbox",
+    clock_now: "2026-12-22T06:00:00Z",
+    actor: { actor_id: "human:lin", display_name: "林采购", role: "BuyerRole", rls_tags: {} },
+    title: "采购订单 · PO-999",
+    payload: {
+      view: "detail",
+      entity_type: "PurchaseOrder",
+      primary_key_field: "po_id",
+      primary_key: "PO-999",
+      fsm: { current: "rejected", legal_next: ["draft"] },
+      fields: [{ name: "po_id", label: "采购单号", value: "PO-999", masked: false }],
+      available_actions: [{ action: "ProcurementService.revise_purchase_order", description: "修改采购单" }],
+    },
+    interactions: [],
+  };
+  let pollCount = 0;
+  const bridge = {
+    canSendMessage: () => true,
+    updateModelContext: async (text) => {
+      contextUpdates.push(text);
+    },
+    callServerTool: async (req) => {
+      if (req.name === "get_workbench_focus") {
+        pollCount += 1;
+        return wrapToolResult({ unchanged: false, focus_seq: 5, active_session_id: "m0_sync_1", card: remoteCard });
+      }
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  // 1. User opens a form card on right -> Right->Left silent context fires with session_id + sandbox mode
+  ctrl.applyToolResult(
+    wrapToolResult({
+      focus_seq: 2,
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_form_1",
+        ontology: "erp_procurement",
+        session_id: "m0_sync_1",
+        mode: "sandbox",
+        clock_now: "2026-12-22T06:00:00Z",
+        actor: { actor_id: "human:lin", display_name: "林采购", role: "BuyerRole", rls_tags: {} },
+        title: "填写表单 · 创建采购单",
+        payload: {
+          phase: "form",
+          target: { name: "ProcurementService.create_purchase_order", readonly: false },
+          input_schema: { type: "object", properties: { remark: { type: "string", description: "备注" } } },
+          params: {},
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.equal(contextUpdates.length, 1);
+  assert.match(contextUpdates[0], /session_id: m0_sync_1/);
+  assert.match(contextUpdates[0], /沙盘模式 \(sandbox\)/);
+
+  // 2. User starts typing in form (dirty!) -> Left->Right pollFocus MUST NOT clobber the form!
+  ctrl.markFormDirty(true);
+  await ctrl.pollFocus();
+  assert.equal(pollCount, 1);
+  assert.equal(ctrl.state.currentCard.card_id, "card_form_1");
+  assert.ok(root.querySelector('[data-oo-dirty-guard="1"]'), "expected Dirty-Form Guard banner");
+  assert.match(root.textContent, /左侧助手更新了「采购订单 · PO-999」/);
+
+  // 3. User clicks 「切换查看」 -> switches to remoteCard & syncs Right->Left focus to PO-999!
+  const swBtn = Array.from(root.querySelectorAll("button")).find((b) => b.textContent === "切换查看");
+  assert.ok(swBtn);
+  await swBtn.dispatch("click");
+  assert.equal(ctrl.state.currentCard.card_id, "card_remote_agent_2");
+  assert.equal(ctrl.state.isFormDirty, false);
+  assert.equal(contextUpdates.length, 2);
+  assert.match(contextUpdates[1], /PurchaseOrder \(po_id=PO-999\)/);
+  assert.match(contextUpdates[1], /当前状态: rejected/);
+});
