@@ -247,6 +247,7 @@ class WorldOpsParams(BaseModel):
         "update_actor",
         "disable_actor",
         "enable_actor",
+        "identity_directory",
         "reload",
         "close",
     ]
@@ -313,6 +314,9 @@ class _SessionRecord:
     last_card: dict[str, Any] | None = None
     focus_seq: int = 0
     focus_card_id: str = ""
+    world_id: str = "live"
+    owns_sandbox_dir: bool = False
+    last_used_at: float = field(default_factory=time.time)
 
 
 def load_locked_actor_from_env() -> dict[str, Any] | None:
@@ -335,10 +339,19 @@ class M0SessionManager:
         locked_actor: Mapping[str, Any] | None = None,
         timeout_seconds: float = 120.0,
         session_store_path: Path | str | None = None,
+        switcher_mode: str | None = None,
+        max_live_workers: int | None = None,
     ) -> None:
         self.allow_admin = allow_admin
         self.locked_actor = dict(locked_actor) if locked_actor is not None else load_locked_actor_from_env()
         self.timeout_seconds = float(timeout_seconds)
+        env_sw = (switcher_mode or os.environ.get("OO_M0_SWITCHER_MODE", "")).strip().lower()
+        if self.locked_actor is not None or env_sw == "production":
+            self.switcher_mode: str = "production"
+        else:
+            self.switcher_mode = "directory"
+        raw_max_w = max_live_workers if max_live_workers is not None else int(os.environ.get("OO_M0_MAX_WORKERS", "8") or "8")
+        self._max_live_workers: int = max(2, int(raw_max_w))
         env_store = os.environ.get(SESSION_STORE_ENV, "").strip()
         if session_store_path is not None:
             self._store_path: Path | None = Path(session_store_path).expanduser()
@@ -347,6 +360,7 @@ class M0SessionManager:
         else:
             self._store_path = None
         self._sessions: dict[str, _SessionRecord] = {}
+        self._evicted: dict[str, dict[str, Any]] = {}
         self._focus_seq: int = 0
         self._last_focused_session_id: str | None = None
         if self._store_path is not None:
@@ -760,6 +774,27 @@ class M0SessionManager:
 
     def _get_session(self, session_id: str) -> _SessionRecord:
         rec = self._sessions.get(session_id)
+        if rec is None and session_id in self._evicted:
+            ev = self._evicted.pop(session_id)
+            proc, read_buf, summary = self._spawn_worker(ev["init_cfg"], ev.get("project_root"))
+            card = summary.get("card") if isinstance(summary, dict) else None
+            rec = _SessionRecord(
+                session_id=session_id,
+                init_cfg=dict(ev["init_cfg"]),
+                project_root=ev.get("project_root"),
+                sandbox_dir=ev.get("sandbox_dir"),
+                proc=proc,
+                read_buf=read_buf,
+                ontology=str(ev.get("ontology") or ""),
+                ontology_label=str(ev.get("ontology_label") or ""),
+                display_name=str(ev.get("display_name") or ""),
+                role_label=str(ev.get("role_label") or ""),
+                last_card=card if isinstance(card, dict) else ev.get("last_card"),
+                world_id=str(ev.get("world_id") or "live"),
+                owns_sandbox_dir=bool(ev.get("owns_sandbox_dir", False)),
+            )
+            self._sessions[session_id] = rec
+            self._evict_lru_workers(keep_sid=session_id)
         if rec is None:
             rec = self._rehydrate_session(session_id)
         if rec is None:
@@ -769,7 +804,74 @@ class M0SessionManager:
             new_proc, new_buf, _ = self._spawn_worker(rec.init_cfg, rec.project_root)
             rec.proc = new_proc
             rec.read_buf = new_buf
+        rec.last_used_at = time.time()
         return rec
+
+    def _evict_lru_workers(self, *, keep_sid: str) -> None:
+        """Keep at most ``_max_live_workers`` active worker subprocesses; idle workers rehydrate lazily."""
+        while len(self._sessions) > self._max_live_workers:
+            candidates = [
+                r
+                for sid, r in self._sessions.items()
+                if sid != keep_sid and ":memory:" not in str(r.init_cfg.get("db_url") or "")
+            ]
+            if not candidates:
+                break
+            victim = min(candidates, key=lambda r: r.last_used_at)
+            self._sessions.pop(victim.session_id, None)
+            self._terminate_proc(victim.proc)
+            self._evicted[victim.session_id] = {
+                "session_id": victim.session_id,
+                "init_cfg": dict(victim.init_cfg),
+                "project_root": victim.project_root,
+                "sandbox_dir": victim.sandbox_dir,
+                "ontology": victim.ontology,
+                "ontology_label": victim.ontology_label,
+                "display_name": victim.display_name,
+                "role_label": victim.role_label,
+                "last_card": victim.last_card,
+                "world_id": victim.world_id,
+                "owns_sandbox_dir": victim.owns_sandbox_dir,
+            }
+
+    def _find_reusable_session(
+        self,
+        *,
+        runtime_module: str,
+        world_id: str,
+        surface: str,
+        role: str,
+        actor_id: str,
+        db_url: str,
+        rls_tags: Mapping[str, str],
+    ) -> _SessionRecord | None:
+        rls_norm = dict(rls_tags)
+        want_aid = str(actor_id or "").strip()
+        for sid, rec in list(self._sessions.items()):
+            cfg = rec.init_cfg
+            if (
+                str(cfg.get("runtime_module") or "") == runtime_module
+                and rec.world_id == world_id
+                and str(cfg.get("surface") or "role") == surface
+                and str(cfg.get("role") or "") == role
+                and str(cfg.get("db_url") or "") == db_url
+                and dict(cfg.get("rls_tags") or {}) == rls_norm
+                and (str(cfg.get("actor_id") or "") == want_aid or (rec.display_name and rec.display_name == want_aid))
+            ):
+                return self._get_session(sid)
+        for sid, ev in list(self._evicted.items()):
+            cfg = ev.get("init_cfg") or {}
+            if (
+                str(cfg.get("runtime_module") or "") == runtime_module
+                and str(ev.get("world_id") or "live") == world_id
+                and str(cfg.get("surface") or "role") == surface
+                and str(cfg.get("role") or "") == role
+                and str(cfg.get("db_url") or "") == db_url
+                and dict(cfg.get("rls_tags") or {}) == rls_norm
+                and (str(cfg.get("actor_id") or "") == want_aid or (ev.get("display_name") and ev.get("display_name") == want_aid))
+            ):
+                return self._get_session(sid)
+        return None
 
     def open_session(self, params: OpenSessionParams) -> dict[str, Any]:
         resolved = self._apply_lock_policy(params)
@@ -799,18 +901,28 @@ class M0SessionManager:
             live_db_path = live_adapter_dir / "brain.sqlite3"
 
         sandbox_dir: Path | None = None
+        owns_sandbox_dir = False
+        world_id = "live"
         if mode == "sandbox":
-            peer_dir: Path | None = None
+            peer_rec: _SessionRecord | None = None
             if params.sandbox_peer_session_id:
-                peer_rec = self._sessions.get(params.sandbox_peer_session_id)
-                if peer_rec is not None and peer_rec.init_cfg.get("mode") == "sandbox" and peer_rec.sandbox_dir is not None:
-                    peer_dir = peer_rec.sandbox_dir
-            if peer_dir is not None and peer_dir.exists():
-                target_db = peer_dir / "brain.sqlite3"
+                try:
+                    cand = self._get_session(params.sandbox_peer_session_id)
+                    if cand.init_cfg.get("mode") == "sandbox" and cand.sandbox_dir is not None:
+                        peer_rec = cand
+                except Exception:
+                    peer_rec = None
+            if peer_rec is not None and peer_rec.sandbox_dir is not None and peer_rec.sandbox_dir.exists():
+                sandbox_dir = peer_rec.sandbox_dir
+                owns_sandbox_dir = False
+                world_id = peer_rec.world_id
+                target_db = sandbox_dir / "brain.sqlite3"
                 effective_db_url = f"sqlite:///{target_db}"
-                effective_adapter_dir = str(peer_dir)
+                effective_adapter_dir = str(sandbox_dir)
             else:
                 sandbox_dir = Path(tempfile.mkdtemp(prefix="oo_m0_sandbox_"))
+                owns_sandbox_dir = True
+                world_id = f"sb_{uuid.uuid4().hex[:6]}"
                 target_db = sandbox_dir / "brain.sqlite3"
                 if live_db_path.exists():
                     _sqlite_online_copy(live_db_path, target_db)
@@ -824,13 +936,51 @@ class M0SessionManager:
             effective_db_url = f"sqlite:///{live_db_path}"
             effective_adapter_dir = str(live_adapter_dir)
 
+        # Deduplicate & reuse existing session for the exact same (runtime, world, surface, role, actor)
+        if mode == "live" or (mode == "sandbox" and not owns_sandbox_dir):
+            existing = self._find_reusable_session(
+                runtime_module=rt_module,
+                world_id=world_id,
+                surface=resolved.get("surface", "role"),
+                role=resolved["role"],
+                actor_id=resolved["actor_id"],
+                db_url=effective_db_url,
+                rls_tags=resolved["rls_tags"],
+            )
+            if existing is not None:
+                try:
+                    fresh = self.call(existing.session_id, "get_role_handbook", {})
+                    card = fresh.get("card") if isinstance(fresh, dict) else existing.last_card
+                except Exception:
+                    card = existing.last_card
+                out: dict[str, Any] = {
+                    "session_id": existing.session_id,
+                    "reused": True,
+                    "world_id": existing.world_id,
+                    "focus_seq": existing.focus_seq,
+                    "ontology": existing.ontology,
+                    "ontology_label": existing.ontology_label,
+                    "mode": mode,
+                    "actor": {
+                        "actor_id": existing.init_cfg.get("actor_id", ""),
+                        "role": existing.init_cfg.get("role", ""),
+                        "display_name": existing.display_name,
+                        "rls_tags": dict(existing.init_cfg.get("rls_tags") or {}),
+                    },
+                }
+                if card is not None:
+                    out["card"] = card
+                return out
+
         session_id = f"m0_{uuid.uuid4().hex[:12]}"
         init_cfg = {
             "session_id": session_id,
             "runtime_module": rt_module,
             "factory": resolved["factory"],
             "mode": mode,
+            "world_id": world_id,
             "db_url": effective_db_url,
+            "db_path": str(live_db_path) if mode == "live" else "",
             "adapter_state_dir": effective_adapter_dir,
             "role": resolved["role"],
             "surface": resolved.get("surface", "role"),
@@ -844,7 +994,7 @@ class M0SessionManager:
         try:
             proc, read_buf, summary = self._spawn_worker(init_cfg, project_root)
         except Exception:
-            if sandbox_dir is not None and sandbox_dir.exists():
+            if owns_sandbox_dir and sandbox_dir is not None and sandbox_dir.exists():
                 shutil.rmtree(sandbox_dir, ignore_errors=True)
             raise
 
@@ -884,52 +1034,121 @@ class M0SessionManager:
             last_card=card if isinstance(card, dict) else None,
             focus_seq=self._focus_seq,
             focus_card_id=str(card.get("card_id") or "") if isinstance(card, dict) else "",
+            world_id=world_id,
+            owns_sandbox_dir=owns_sandbox_dir,
         )
+        # If worker resolved an alias (e.g. display_name -> canonical actor_id) matching an already-open live/shared session, retire duplicate cleanly
+        if mode == "live" or (mode == "sandbox" and not owns_sandbox_dir):
+            dup_sid = next(
+                (
+                    s
+                    for s, r in self._sessions.items()
+                    if r.world_id == world_id
+                    and r.init_cfg.get("runtime_module") == rt_module
+                    and r.init_cfg.get("surface") == init_cfg["surface"]
+                    and r.init_cfg.get("role") == init_cfg["role"]
+                    and r.init_cfg.get("actor_id") == init_cfg["actor_id"]
+                    and r.init_cfg.get("db_url") == effective_db_url
+                    and dict(r.init_cfg.get("rls_tags") or {}) == dict(init_cfg.get("rls_tags") or {})
+                ),
+                None,
+            )
+            if dup_sid is not None:
+                old_rec = self._sessions.pop(dup_sid)
+                self._terminate_proc(old_rec.proc)
+                self._unpersist_session(dup_sid)
         self._sessions[session_id] = rec
         self._last_focused_session_id = session_id
         self._persist_session(rec)
-        return {"session_id": session_id, "focus_seq": rec.focus_seq, **summary}
+        self._evict_lru_workers(keep_sid=session_id)
+        return {"session_id": session_id, "world_id": world_id, "focus_seq": rec.focus_seq, **summary}
 
     def list_sessions(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for rec in self._sessions.values():
-            seen.add(rec.session_id)
+        seen_sids: set[str] = set()
+        seen_identities: set[tuple[str, str, str, str, str]] = set()
+
+        def _append_entry(
+            sid: str,
+            onto: str,
+            onto_lbl: str,
+            cfg: Mapping[str, Any],
+            disp: str,
+            rlbl: str,
+            wid: str,
+        ) -> None:
+            if sid in seen_sids:
+                return
+            mode_val = str(cfg.get("mode") or "live")
+            eff_wid = wid or str(cfg.get("world_id") or ("live" if mode_val == "live" else f"sb_{sid[-6:]}"))
+            ident_key = (
+                onto or str(cfg.get("runtime_module") or ""),
+                eff_wid,
+                str(cfg.get("surface") or "role"),
+                str(cfg.get("role") or ""),
+                str(cfg.get("actor_id") or ""),
+            )
+            if ident_key in seen_identities:
+                return
+            seen_sids.add(sid)
+            seen_identities.add(ident_key)
             out.append(
                 {
-                    "session_id": rec.session_id,
-                    "ontology": rec.ontology,
-                    "ontology_label": rec.ontology_label,
-                    "role": rec.init_cfg.get("role", ""),
-                    "role_label": rec.role_label,
-                    "surface": rec.init_cfg.get("surface", "role"),
-                    "actor_id": rec.init_cfg.get("actor_id", ""),
-                    "display_name": rec.display_name,
-                    "rls_tags": dict(rec.init_cfg.get("rls_tags") or {}),
-                    "mode": rec.init_cfg.get("mode", "live"),
+                    "session_id": sid,
+                    "ontology": onto,
+                    "ontology_label": onto_lbl,
+                    "role": cfg.get("role", ""),
+                    "role_label": rlbl,
+                    "surface": cfg.get("surface", "role"),
+                    "actor_id": cfg.get("actor_id", ""),
+                    "display_name": disp,
+                    "rls_tags": dict(cfg.get("rls_tags") or {}),
+                    "mode": mode_val,
+                    "world_id": eff_wid,
+                    "runtime_module": str(cfg.get("runtime_module") or ""),
+                    "db_path": str(cfg.get("db_path") or ""),
                 }
             )
+
+        for rec in self._sessions.values():
+            _append_entry(rec.session_id, rec.ontology, rec.ontology_label, rec.init_cfg, rec.display_name, rec.role_label, rec.world_id)
+        for sid, ev in self._evicted.items():
+            _append_entry(sid, str(ev.get("ontology") or ""), str(ev.get("ontology_label") or ""), ev.get("init_cfg") or {}, str(ev.get("display_name") or ""), str(ev.get("role_label") or ""), str(ev.get("world_id") or "live"))
         if self._store_path is not None:
             store = self._load_persisted_store()
             for sid, entry in store.items():
-                if sid in seen or not self._persisted_entry_allowed(entry):
+                if not self._persisted_entry_allowed(entry):
                     continue
                 cfg = entry.get("init_cfg") or {}
-                out.append(
-                    {
-                        "session_id": sid,
-                        "ontology": str(entry.get("ontology") or ""),
-                        "ontology_label": str(entry.get("ontology_label") or ""),
-                        "role": cfg.get("role", ""),
-                        "role_label": str(entry.get("role_label") or ""),
-                        "surface": cfg.get("surface", "role"),
-                        "actor_id": cfg.get("actor_id", ""),
-                        "display_name": str(entry.get("display_name") or ""),
-                        "rls_tags": dict(cfg.get("rls_tags") or {}),
-                        "mode": cfg.get("mode", "live"),
-                    }
-                )
+                _append_entry(sid, str(entry.get("ontology") or ""), str(entry.get("ontology_label") or ""), cfg, str(entry.get("display_name") or ""), str(entry.get("role_label") or ""), str(cfg.get("world_id") or ""))
         return out
+
+    def get_identity_directory(self, session_id: str | None = None) -> dict[str, Any]:
+        """Return switcher policy, deduplicated sessions/worlds, and (in directory mode) lightweight ActorDirectory roster."""
+        sessions = self.list_sessions()
+        active_sid = session_id or self._last_focused_session_id or (sessions[0]["session_id"] if sessions else None)
+        active_meta = next((s for s in sessions if s["session_id"] == active_sid), sessions[0] if sessions else None)
+        roster: dict[str, Any] | None = None
+        if self.switcher_mode == "directory" and active_meta is not None:
+            try:
+                rec = self._get_session(active_meta["session_id"])
+                roster = self._rpc(
+                    rec.proc,
+                    rec.read_buf,
+                    "identity_roster",
+                    {
+                        "runtime_module": str(rec.init_cfg.get("runtime_module") or ""),
+                        "db_path": str(rec.init_cfg.get("db_path") or ""),
+                    },
+                )
+            except Exception:
+                roster = None
+        return {
+            "switcher_mode": self.switcher_mode,
+            "active_session_id": active_meta["session_id"] if active_meta else None,
+            "sessions": sessions,
+            "roster": roster,
+        }
 
     def _record_focus(self, rec: _SessionRecord, card: dict[str, Any]) -> int:
         self._focus_seq += 1
@@ -972,13 +1191,21 @@ class M0SessionManager:
 
     def close_session(self, session_id: str) -> dict[str, Any]:
         rec = self._sessions.pop(session_id, None)
+        ev = self._evicted.pop(session_id, None)
         persisted = self._unpersist_session(session_id)
-        if rec is None and persisted is None:
+        if rec is None and ev is None and persisted is None:
             raise NotFoundError(f"Unknown or already closed M0 session_id {session_id!r}", code="SESSION_NOT_FOUND")
         if rec is not None:
             self._terminate_proc(rec.proc)
-            if rec.sandbox_dir is not None and rec.sandbox_dir.exists():
+            shared_elsewhere = rec.sandbox_dir is not None and any(
+                r.sandbox_dir == rec.sandbox_dir for r in self._sessions.values()
+            )
+            if rec.owns_sandbox_dir and not shared_elsewhere and rec.sandbox_dir is not None and rec.sandbox_dir.exists():
                 shutil.rmtree(rec.sandbox_dir, ignore_errors=True)
+        elif ev is not None and ev.get("owns_sandbox_dir") and ev.get("sandbox_dir"):
+            sb = Path(str(ev["sandbox_dir"]))
+            if sb.exists() and not any(r.sandbox_dir == sb for r in self._sessions.values()):
+                shutil.rmtree(sb, ignore_errors=True)
         elif persisted is not None and persisted.get("sandbox_dir"):
             sb = Path(str(persisted["sandbox_dir"]))
             if sb.exists():
@@ -996,7 +1223,7 @@ class M0SessionManager:
                     pass
 
     def close_all(self) -> None:
-        for sid in list(self._sessions.keys()):
+        for sid in list(self._sessions.keys()) + list(self._evicted.keys()):
             try:
                 self.close_session(sid)
             except Exception:
@@ -1009,13 +1236,17 @@ def create_m0_mcp_server(
     locked_actor: Mapping[str, Any] | None = None,
     timeout_seconds: float = 120.0,
     session_store_path: Path | str | None = None,
+    switcher_mode: str | None = None,
+    max_live_workers: int | None = None,
 ) -> MCPServer:
-    """Create the 10-tool headless M0 (OSDK) MCP server with per-session worker isolation & MCP Apps UI."""
+    """Create the headless M0 (OSDK) MCP server with per-session worker isolation & MCP Apps UI."""
     mgr = M0SessionManager(
         allow_admin=allow_admin,
         locked_actor=locked_actor,
         timeout_seconds=timeout_seconds,
         session_store_path=session_store_path,
+        switcher_mode=switcher_mode,
+        max_live_workers=max_live_workers,
     )
     srv = MCPServer("openontology-m0-mcp")
     # Attach manager reference for explicit deterministic cleanup in tests
@@ -1102,6 +1333,8 @@ def create_m0_mcp_server(
             return mgr.reload_session(session_id)
         if op == "close":
             return mgr.close_session(session_id)
+        if op == "identity_directory":
+            return mgr.get_identity_directory(session_id)
         payload: dict[str, Any] = {
             "op": op,
             "limit": limit,
@@ -1151,6 +1384,7 @@ def create_m0_mcp_server(
             "sessions": sessions,
             "active_session_id": target_sid,
             "focus_seq": rec.focus_seq,
+            "switcher_mode": mgr.switcher_mode,
         }
         if card is not None:
             out["card"] = card
@@ -1194,7 +1428,7 @@ def create_m0_mcp_server(
         }
 
     def _list_active_sessions() -> dict[str, Any]:
-        return {"sessions": mgr.list_sessions()}
+        return {"sessions": mgr.list_sessions(), "switcher_mode": mgr.switcher_mode}
 
     srv.register_resource(
         M0_APP_URI,

@@ -7,7 +7,8 @@
  */
 
 export const CARD_SCHEMA = "oo.card/v1";
-import { buildModelFocusContext, createFocusSyncManager, mountMailboxAssigneeList, renderPendingRemoteBar, renderSessionBar } from "./focus_sync.js";
+import { buildModelFocusContext, createFocusSyncManager, mountMailboxAssigneeList, renderPendingRemoteBar } from "./focus_sync.js";
+import { createSwitcherCallbacks, recordRecentIdentity, renderIdentitySwitcher } from "./switcher.js";
 export { buildModelFocusContext };
 
 export const CARD_TYPE_LABELS = {
@@ -603,6 +604,7 @@ export function createM0CardController({ root, doc, bridge }) {
     rawFallback: null,
     activeRelTabByKey: new Map(), dismissedReplies: new Set(), lastCommittedCard: null,
     focusSeq: 0, isFormDirty: false, pendingRemoteCard: null, hideSessionBar: false,
+    switcherMode: "directory", identityRoster: null, _switcherOpen: false, _switcherUi: null,
   };
   let dirtyGuardHost = null;
   let bannerHost = null;
@@ -3180,16 +3182,8 @@ export function createM0CardController({ root, doc, bridge }) {
       state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__"
     );
     if (state.sessions.length > 0 && !isPublicActive && !state.hideSessionBar) {
-      shell.appendChild(
-        renderSessionBar(el, state, {
-          formatActorRole,
-          onSelect: (s, whoText) => {
-            if (s.session_id !== state.activeSessionId) state.history = [];
-            state.activeSessionId = s.session_id;
-            invokeServerTool("get_role_handbook", { session_id: s.session_id }, `正在切换到「${whoText}」...`);
-          },
-        })
-      );
+      const swCbs = createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render });
+      shell.appendChild(renderIdentitySwitcher(el, clearNode, state, { formatActorRole, ...swCbs }));
     }
 
     dirtyGuardHost = el("div", "oo-dirty-guard-host");
@@ -3248,8 +3242,14 @@ export function createM0CardController({ root, doc, bridge }) {
       const parsed = extractToolPayload(toolResult);
       state.loadingText = "";
       if (parsed.sessions) state.sessions = parsed.sessions;
+      if (parsed.data && parsed.data.switcher_mode) state.switcherMode = parsed.data.switcher_mode;
+      if (parsed.data && parsed.data.roster !== undefined) state.identityRoster = parsed.data.roster;
       if (parsed.card) {
         state.rawFallback = null;
+        if (parsed.card.session_id) {
+          const matchedS = state.sessions.find((s) => s.session_id === parsed.card.session_id);
+          if (matchedS) recordRecentIdentity(state, matchedS);
+        }
         focusSync.handleRemoteCard(parsed.card, parsed.data && parsed.data.focus_seq, { fromAgent: true });
         return;
       }

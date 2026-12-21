@@ -42,6 +42,7 @@ from ..runtime.security import (
     restore_masked_placeholders,
     sanitize_error_message,
 )
+from ._identity_roster import build_identity_roster
 from .cards import (
     CardActionIntent,
     CardActor,
@@ -3059,6 +3060,14 @@ def _main() -> int:
                 data = worker.call_readonly_service(args)
             elif cmd == "world_ops":
                 data = worker.world_ops(args)
+            elif cmd == "identity_roster":
+                data = build_identity_roster(
+                    worker.runtime,
+                    ontology_label=worker._ontology_display_label(),
+                    mode=worker.mode,
+                    runtime_module=str(args.get("runtime_module") or ""),
+                    db_path=str(args.get("db_path") or ""),
+                )
             else:
                 raise ValueError(f"Unknown worker command {cmd!r}")
 

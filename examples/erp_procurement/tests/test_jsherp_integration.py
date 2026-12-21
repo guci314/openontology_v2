@@ -485,9 +485,14 @@ def test_week1_unscripted_customer_fixes_end_to_end(
         assert po_final_q["ok"]
         assert po_final_q["data"]["items"][0]["status"] == "approved"
         receipts_after = po_final_q["data"]["card"]["payload"]["work_item_receipts"]
-        assert len(receipts_after) == 2
+        assert len(receipts_after) == 1
         assert receipts_after[0]["item_id"] == task2_id
         assert receipts_after[0]["status"] == "COMPLETED"
+        rel_tasks = next(
+            (t for t in po_final_q["data"]["card"]["payload"].get("related_tables", []) if t.get("entity_type") == "PurchaseApprovalTask"),
+            None,
+        )
+        assert rel_tasks is not None and len(rel_tasks.get("rows") or []) == 2
 
         # 5. Manual master-data sync button works via Outbox
         sync_res = srv.call_tool(

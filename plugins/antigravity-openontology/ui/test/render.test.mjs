@@ -2304,11 +2304,17 @@ test("Dirty form preserves typed inputs on server validation error & session pil
     })
   );
 
-  // Duplicate same-ontology sessions must display #last4 suffix
-  const sessText = root.querySelector(".oo-session-bar").textContent;
-  assert.match(sessText, /#1111/);
-  assert.match(sessText, /#2222/);
-  assert.match(sessText, /其他业务（1）/);
+  // 1-line compact identity switcher keeps top bar clean & isolates other ontologies into selector
+  const swBar = root.querySelector(".oo-switcher-bar");
+  assert.ok(swBar, "expected 1-line compact identity switcher bar");
+  assert.match(swBar.textContent, /采购专员/);
+  const swToggle = root.querySelector('[data-oo-switcher-toggle="1"]');
+  assert.ok(swToggle);
+  await swToggle.dispatch("click");
+  const ontoSel = root.querySelector('[data-oo-switcher-ontology="1"]');
+  assert.ok(ontoSel, "expected ontology selector when multiple ontologies exist");
+  assert.match(ontoSel.textContent, /园区报修/);
+  await swToggle.dispatch("click"); // close popover before testing dirty form
 
   // User types values and triggers server-side validation error -> form MUST NOT be wiped!
   const remarkInp = root.querySelector('[data-oo-field="remark"]');
@@ -2464,4 +2470,154 @@ test("Facility 7-point M2 UI upgrades: positive close style, reassign placeholde
   const visibleText = root.querySelector(".oo-mailbox-filtered-list").textContent;
   assert.match(visibleText, /修空调/);
   assert.doesNotMatch(visibleText, /换灯泡/);
+});
+
+test("Identity Switcher dual mode: Production view vs Directory popover (>5 auto-collapse, search, pool/personal badges, lazy activation)", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const fakeRoster = {
+    ontology: "facility_repair",
+    ontology_label: "园区设施报修",
+    mode: "live",
+    runtime_module: "examples.facility.runtime.facility_runtime",
+    db_path: "/tmp/fac.sqlite3",
+    internal_roles: [
+      {
+        role: "DispatcherRole",
+        role_label: "物业调度员",
+        surface: "role",
+        pool_pending: 2,
+        total_pending: 4,
+        actors: [
+          { actor_id: "human:ldh", display_name: "刘德华", role: "DispatcherRole", role_label: "物业调度员", surface: "role", rls_tags: {}, personal_pending: 2, is_default: false },
+          { actor_id: "human:lyf", display_name: "刘亦菲", role: "DispatcherRole", role_label: "物业调度员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: false },
+        ],
+        default_actor: { actor_id: "m0:DispatcherRole", display_name: "物业调度员（通用视角）", role: "DispatcherRole", role_label: "物业调度员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: true },
+      },
+      {
+        role: "FinanceReviewer",
+        role_label: "财务复核员",
+        surface: "role",
+        pool_pending: 1,
+        total_pending: 3,
+        actors: [
+          { actor_id: "human:f1", display_name: "财一", role: "FinanceReviewer", role_label: "财务复核员", surface: "role", rls_tags: {}, personal_pending: 1, is_default: false },
+          { actor_id: "human:f2", display_name: "财二", role: "FinanceReviewer", role_label: "财务复核员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: false },
+          { actor_id: "human:f3", display_name: "财三", role: "FinanceReviewer", role_label: "财务复核员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: false },
+          { actor_id: "human:f4", display_name: "财四", role: "FinanceReviewer", role_label: "财务复核员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: false },
+          { actor_id: "human:f5", display_name: "财五", role: "FinanceReviewer", role_label: "财务复核员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: false },
+          { actor_id: "human:f6", display_name: "王五复核", role: "FinanceReviewer", role_label: "财务复核员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: false },
+        ],
+        default_actor: null,
+      },
+    ],
+    external_organs: [
+      {
+        role: "FieldTechnicianOrgan",
+        role_label: "外勤维修工终端",
+        surface: "mailbox",
+        pool_pending: 3,
+        total_pending: 4,
+        actors: [
+          { actor_id: "organ:zs", display_name: "张三", role: "FieldTechnicianOrgan", role_label: "外勤维修工终端", surface: "mailbox", rls_tags: {}, personal_pending: 1, is_default: false },
+        ],
+        default_actor: null,
+      },
+    ],
+  };
+
+  const bridge = {
+    canSendMessage: () => true,
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "world_ops" && req.arguments.op === "identity_directory") {
+        return wrapToolResult({
+          switcher_mode: "directory",
+          sessions: [
+            { session_id: "s_ldh", ontology: "facility_repair", ontology_label: "园区设施报修", role: "DispatcherRole", role_label: "物业调度员", surface: "role", actor_id: "human:ldh", display_name: "刘德华", mode: "live", world_id: "live", runtime_module: fakeRoster.runtime_module, db_path: fakeRoster.db_path },
+          ],
+          roster: fakeRoster,
+        });
+      }
+      return wrapToolResult({ ok: true, sessions: [] });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // A. Strict Production mode with 1 identity -> read-only 1-line badge, NO switch button!
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "production",
+      sessions: [
+        { session_id: "s_ldh", ontology: "facility_repair", ontology_label: "园区设施报修", role: "DispatcherRole", role_label: "物业调度员", surface: "role", actor_id: "human:ldh", display_name: "刘德华", mode: "live", world_id: "live" },
+      ],
+      card: {
+        schema: "oo.card/v1", card_type: "role", card_id: "c_prod_1", ontology: "facility_repair", session_id: "s_ldh", mode: "live",
+        clock_now: "2026-12-22T07:00:00Z", actor: { actor_id: "human:ldh", display_name: "刘德华", role: "DispatcherRole", rls_tags: {} },
+        title: "物业调度员 · 上岗工作台", payload: { role: { name: "DispatcherRole", sops: [] }, inbox: { open_count: 0, items: [] }, shortcuts: { write_ops: [], readonly_ops: [], entities: [] } }, interactions: [],
+      },
+    })
+  );
+  assert.equal(root.querySelector('[data-oo-switcher-toggle="1"]'), null, "single-identity production mode must hide switch button");
+  assert.match(root.querySelector(".oo-switcher-bar").textContent, /刘德华 · 物业调度员/);
+
+  // B. Production mode with 2 own roles -> shows ONLY "我的可用岗位", never calls identity_directory!
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "production",
+      sessions: [
+        { session_id: "s_ldh", ontology: "facility_repair", ontology_label: "园区设施报修", role: "DispatcherRole", role_label: "物业调度员", surface: "role", actor_id: "human:ldh", display_name: "刘德华", mode: "live", world_id: "live" },
+        { session_id: "s_ldh_rev", ontology: "facility_repair", ontology_label: "园区设施报修", role: "AuditRole", role_label: "质量巡检", surface: "role", actor_id: "human:ldh", display_name: "刘德华", mode: "live", world_id: "live" },
+      ],
+      card: {
+        schema: "oo.card/v1", card_type: "role", card_id: "c_prod_2", ontology: "facility_repair", session_id: "s_ldh", mode: "live",
+        clock_now: "2026-12-22T07:00:00Z", actor: { actor_id: "human:ldh", display_name: "刘德华", role: "DispatcherRole", rls_tags: {} },
+        title: "物业调度员 · 上岗工作台", payload: { role: { name: "DispatcherRole", sops: [] }, inbox: { open_count: 0, items: [] }, shortcuts: { write_ops: [], readonly_ops: [], entities: [] } }, interactions: [],
+      },
+    })
+  );
+  await root.querySelector('[data-oo-switcher-toggle="1"]').dispatch("click");
+  assert.match(root.querySelector('[data-oo-switcher-popover="1"]').textContent, /我的可用岗位/);
+  assert.equal(calls.length, 0, "production mode must never query company-wide identity_directory");
+
+  // C. Directory mode (Demo / Admin): opens popover, loads roster, <=5 expanded, >5 auto-collapsed, default folded in 其它
+  ctrl.state._switcherOpen = false;
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      roster: fakeRoster,
+      sessions: [
+        { session_id: "s_ldh", ontology: "facility_repair", ontology_label: "园区设施报修", role: "DispatcherRole", role_label: "物业调度员", surface: "role", actor_id: "human:ldh", display_name: "刘德华", mode: "live", world_id: "live", runtime_module: fakeRoster.runtime_module, db_path: fakeRoster.db_path },
+      ],
+      card: {
+        schema: "oo.card/v1", card_type: "role", card_id: "c_dir_1", ontology: "facility_repair", session_id: "s_ldh", mode: "live",
+        clock_now: "2026-12-22T07:00:00Z", actor: { actor_id: "human:ldh", display_name: "刘德华", role: "DispatcherRole", rls_tags: {} },
+        title: "物业调度员 · 上岗工作台", payload: { role: { name: "DispatcherRole", sops: [] }, inbox: { open_count: 0, items: [] }, shortcuts: { write_ops: [], readonly_ops: [], entities: [] } }, interactions: [],
+      },
+    })
+  );
+  await root.querySelector('[data-oo-switcher-toggle="1"]').dispatch("click");
+  const popText = root.querySelector('[data-oo-switcher-popover="1"]').textContent;
+  assert.match(popText, /物业调度员（2 人 · 池内 2 待领）/);
+  assert.match(popText, /刘德华/);
+  assert.match(popText, /刘亦菲/);
+  assert.match(popText, /财务复核员（6 人 · 池内 1 待领）/);
+  // >5 actors group is collapsed by default -> "王五复核" is hidden until searched or expanded
+  assert.doesNotMatch(popText, /王五复核/);
+  // Default generic actor is folded inside 其它
+  assert.match(popText, /其它（通用默认视角/);
+  assert.doesNotMatch(popText, /物业调度员（通用视角）/);
+
+  // Search immediately reveals actor inside collapsed >5 group & clicking lazily calls open_session!
+  const searchInp = root.querySelector('[data-oo-switcher-search="1"]');
+  searchInp.value = "王五复核";
+  await searchInp.dispatch("input");
+  const wfBtn = root.querySelector('[data-oo-switcher-item="human:f6"]');
+  assert.ok(wfBtn, "expected search to reveal actor inside >5 collapsed group");
+  await wfBtn.dispatch("click");
+  const openCall = calls.find((c) => c.name === "open_session");
+  assert.ok(openCall, "clicking unactivated actor must lazily call open_session");
+  assert.equal(openCall.arguments.actor_id, "human:f6");
+  assert.equal(openCall.arguments.role, "FinanceReviewer");
+  assert.equal(openCall.arguments.mode, "live");
 });
