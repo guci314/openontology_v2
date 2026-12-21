@@ -14,8 +14,9 @@ Provides:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Generic, Iterator, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Generic, Iterator, TypeVar, get_args, get_origin
 
+from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from ..dsl import (
@@ -28,7 +29,7 @@ from ..dsl import (
     ServiceInterface,
     WorkItem,
 )
-from ..errors import GovernanceViolationError, NotFoundError
+from ..errors import GovernanceViolationError, NotFoundError, PermissionDeniedError
 from .query import (
     OrderSpec,
     Predicate,
@@ -78,13 +79,26 @@ class ObjectProxy(Generic[TEntity]):
 
     def __getattr__(self, name: str) -> Any:
         data = object.__getattribute__(self, "_data")
-        if name in data:
-            return data[name]
-
         cls = object.__getattribute__(self, "_entity_cls")
         sdk: OSDK = object.__getattribute__(self, "_sdk")
         actual_name = str(data.get("_entity_type") or cls.__name__)
         actual_cls = sdk._runtime.ontology.entities.get(actual_name, cls)
+        if name in data:
+            val = data[name]
+            fmeta = actual_cls.__oo_fields__.get(name)
+            if fmeta is not None and val is not None:
+                ann = fmeta.python_type
+                origin = get_origin(ann)
+                if origin in (list, tuple) and isinstance(val, list):
+                    args = get_args(ann)
+                    elem_t = args[0] if args else None
+                    if isinstance(elem_t, type) and issubclass(elem_t, BaseModel):
+                        hydrated = [
+                            elem_t.model_validate(it) if isinstance(it, dict) else it
+                            for it in val
+                        ]
+                        return tuple(hydrated) if origin is tuple else hydrated
+            return val
         action_name = f"{actual_cls.__name__}.{name}"
         if action_name not in sdk._runtime.ontology.actions:
             action_name = f"{cls.__name__}.{name}"
@@ -268,6 +282,14 @@ class ObjectSet(Generic[TEntity]):
 
     def aggregate(self, **specs: tuple[str, str]) -> dict[str, Any]:
         with self._sdk._runtime._session_factory() as session:
+            allowed_pks: list[Any] | None = None
+            if self._needs_work_item_rls_filter():
+                stmt = self._build_stmt(include_paging=False)
+                allowed_pks = [
+                    r.primary_key_value()
+                    for r in session.scalars(stmt).all()
+                    if self._sdk._runtime._rls_allows(self._sdk.actor, r)
+                ]
             return execute_aggregate(
                 session,
                 target_cls=self._entity_cls,
@@ -275,6 +297,7 @@ class ObjectSet(Generic[TEntity]):
                 predicates=self._predicates,
                 actor=self._sdk.actor,
                 specs=specs,
+                allowed_pks=allowed_pks,
             )
 
     def get(self, pk: Any) -> ObjectProxy[TEntity] | None:
@@ -369,7 +392,7 @@ class ServicesClient:
         )
 
     def list_readonly(self) -> list[dict[str, Any]]:
-        return self._sdk._runtime.ontology.export_readonly_service_tools()
+        return self._sdk._runtime.ontology.export_readonly_service_tools(role=self._sdk.actor.role)
 
 
 class WorkItemsClient:
@@ -499,6 +522,23 @@ class OSDK:
     def objects(self, entity_cls: type[TEntity]) -> ObjectSet[TEntity]:
         return ObjectSet(self, entity_cls)
 
+    def _check_external_readonly_auth(self, target: type[ServiceInterface] | type[AgentInterface] | str) -> None:
+        if self.actor.role == "admin":
+            return
+        name = target.__name__ if isinstance(target, type) else str(target)
+        if self.actor.role == "__public__" or self.actor.role in self._runtime.ontology.agent_interfaces:
+            raise PermissionDeniedError(
+                f"External actor role {self.actor.role!r} is not allowed to query external target {name!r}",
+                code="EXTERNAL_TARGET_FORBIDDEN",
+            )
+        scoped_targets = {t for r in self._runtime.ontology.roles.values() for t in r.can_delegate_to}
+        role_spec = self._runtime.ontology.roles.get(self.actor.role)
+        if name in scoped_targets and (role_spec is None or name not in role_spec.can_delegate_to):
+            raise PermissionDeniedError(
+                f"Role {self.actor.role!r} is not allowed to query external target {name!r}",
+                code="EXTERNAL_TARGET_FORBIDDEN",
+            )
+
     def call_readonly(
         self,
         target: type[ServiceInterface] | type[AgentInterface] | str,
@@ -506,6 +546,7 @@ class OSDK:
         **kwargs: Any,
     ) -> Any:
         """Query a pure ``readonly=True`` external ``ServiceInterface`` or ``AgentInterface``."""
+        self._check_external_readonly_auth(target)
         return self._runtime._call_readonly(target, operation, **kwargs)
 
     def call_readonly_service(
@@ -515,6 +556,7 @@ class OSDK:
         **kwargs: Any,
     ) -> Any:
         """Backward-compatible alias for querying a pure ``@readonly`` external ServiceInterface."""
+        self._check_external_readonly_auth(service)
         return self._runtime._call_readonly(service, operation, **kwargs)
 
     def invoke_external(
@@ -558,4 +600,4 @@ class OSDK:
         return self._runtime.ontology.describe()
 
     def ledger(self, *, limit: int = 100) -> list[dict[str, Any]]:
-        return self._runtime.ledger(limit=limit)
+        return self._runtime.ledger(limit=limit, actor=self.actor, unmasked=self.actor.unmasked)

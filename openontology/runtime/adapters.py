@@ -12,16 +12,26 @@ from __future__ import annotations
 import inspect
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
 
 from pydantic import BaseModel, TypeAdapter
 
 from ..dsl import Actor, AgentInterfaceSpec, ServiceInterfaceSpec, Value
-from ..errors import GovernanceViolationError, SettlementError
+from ..errors import GovernanceViolationError, NotFoundError, SettlementError
 from .engine import OntologyRuntime
+from .security import (
+    collect_masked_fields,
+    collect_sensitive_values,
+    fingerprint_secret,
+    json_safe,
+    normalize_for_shadow,
+    redact_masked_data,
+    sanitize_error_message,
+)
 
 
 def _serialize_output(val: Any) -> Any:
@@ -220,32 +230,33 @@ class SQLiteAdapterStateStore:
         return conn
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS adapter_crosswalk (
-                    service_name TEXT NOT NULL,
-                    external_id TEXT NOT NULL,
-                    ontology_id TEXT NOT NULL,
-                    PRIMARY KEY (service_name, external_id),
-                    UNIQUE (service_name, ontology_id)
+        with closing(self._connect()) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS adapter_crosswalk (
+                        service_name TEXT NOT NULL,
+                        external_id TEXT NOT NULL,
+                        ontology_id TEXT NOT NULL,
+                        PRIMARY KEY (service_name, external_id),
+                        UNIQUE (service_name, ontology_id)
+                    )
+                    """
                 )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS adapter_last_synced_shadow (
-                    service_name TEXT NOT NULL,
-                    ontology_id TEXT NOT NULL,
-                    shadow_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY (service_name, ontology_id)
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS adapter_last_synced_shadow (
+                        service_name TEXT NOT NULL,
+                        ontology_id TEXT NOT NULL,
+                        shadow_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (service_name, ontology_id)
+                    )
+                    """
                 )
-                """
-            )
 
     def load_crosswalk(self, service_name: str) -> dict[str, str]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT external_id, ontology_id FROM adapter_crosswalk WHERE service_name = ?",
                 (service_name,),
@@ -253,18 +264,19 @@ class SQLiteAdapterStateStore:
         return {str(ext_id): str(onto_id) for ext_id, onto_id in rows}
 
     def save_crosswalk_binding(self, service_name: str, external_id: str, ontology_id: str) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO adapter_crosswalk (service_name, external_id, ontology_id)
-                VALUES (?, ?, ?)
-                ON CONFLICT(service_name, external_id) DO UPDATE SET ontology_id = excluded.ontology_id
-                """,
-                (service_name, str(external_id), str(ontology_id)),
-            )
+        with closing(self._connect()) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO adapter_crosswalk (service_name, external_id, ontology_id)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(service_name, external_id) DO UPDATE SET ontology_id = excluded.ontology_id
+                    """,
+                    (service_name, str(external_id), str(ontology_id)),
+                )
 
     def load_shadows(self, service_name: str) -> dict[str, dict[str, Any]]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT ontology_id, shadow_json FROM adapter_last_synced_shadow WHERE service_name = ?",
                 (service_name,),
@@ -273,18 +285,19 @@ class SQLiteAdapterStateStore:
 
     def save_shadow(self, service_name: str, ontology_id: str, shadow: Mapping[str, Any]) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        payload = json.dumps(dict(shadow), ensure_ascii=False, sort_keys=True, default=str)
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO adapter_last_synced_shadow (service_name, ontology_id, shadow_json, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(service_name, ontology_id) DO UPDATE SET
-                    shadow_json = excluded.shadow_json,
-                    updated_at = excluded.updated_at
-                """,
-                (service_name, str(ontology_id), payload, now),
-            )
+        payload = json.dumps(json_safe(dict(shadow)), ensure_ascii=False, sort_keys=True)
+        with closing(self._connect()) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO adapter_last_synced_shadow (service_name, ontology_id, shadow_json, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(service_name, ontology_id) DO UPDATE SET
+                        shadow_json = excluded.shadow_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (service_name, str(ontology_id), payload, now),
+                )
 
 
 class CrosswalkTable:
@@ -309,9 +322,18 @@ class CrosswalkTable:
         if self._on_bind is not None:
             self._on_bind(ext_s, onto_s)
 
-    def to_ontology_id(self, external_id: str, *, prefix: str = "") -> str:
+    def peek_ontology_id(self, external_id: str, *, prefix: str = "") -> tuple[str, bool]:
+        """Compute candidate ontology_id without persisting until uplink validation commits."""
+        key = str(external_id)
+        if key in self._ext_to_onto:
+            return self._ext_to_onto[key], True
+        return (f"{prefix}{key}" if prefix else key), False
+
+    def to_ontology_id(self, external_id: str, *, prefix: str = "", create_if_missing: bool = False) -> str | None:
         key = str(external_id)
         if key not in self._ext_to_onto:
+            if not create_if_missing:
+                return None
             self.bind(key, f"{prefix}{key}" if prefix else key)
         return self._ext_to_onto[key]
 
@@ -392,9 +414,27 @@ class BidirectionalSyncAdapter:
             self.crosswalk.hydrate(state_store.load_crosswalk(service_name))
             self.last_synced_shadow.update(state_store.load_shadows(service_name))
         self.spec: ServiceInterfaceSpec | None = None
+        self._known_masked_fields: set[str] = set()
 
-    def _update_shadow(self, ontology_id: str, shadow: Mapping[str, Any]) -> None:
-        clean = dict(shadow)
+    def _encode_shadow(self, mapped: Mapping[str, Any], masked_fields: set[str]) -> dict[str, Any]:
+        """Encode shadow snapshot: hash masked fields (zero plaintext on disk) & normalize Decimal/date."""
+        encoded: dict[str, Any] = {}
+        for k, v in mapped.items():
+            if k in masked_fields:
+                encoded[k] = fingerprint_secret(v)
+            else:
+                encoded[k] = normalize_for_shadow(v)
+        return encoded
+
+    def _update_shadow(
+        self,
+        ontology_id: str,
+        shadow: Mapping[str, Any],
+        *,
+        masked_fields: set[str] | None = None,
+    ) -> None:
+        mset = masked_fields if masked_fields is not None else self._known_masked_fields
+        clean = self._encode_shadow(shadow, mset)
         self.last_synced_shadow[ontology_id] = clean
         if self._state_store is not None:
             self._state_store.save_shadow(self.service_name, ontology_id, clean)
@@ -412,6 +452,66 @@ class BidirectionalSyncAdapter:
             )
         return fn(**kwargs)
 
+    def invoke_sync(
+        self,
+        operation: str,
+        raw_kwargs: Mapping[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Support v4 ``invoke_external`` and ``ServiceOutbox`` downlink writes cleanly."""
+        del operation, idempotency_key
+        payload = dict(raw_kwargs or {})
+        if self._pk_param_name not in payload:
+            raise GovernanceViolationError(
+                f"BidirectionalSyncAdapter.invoke_sync requires {self._pk_param_name!r} in payload",
+                code="INVALID_PARAMS",
+            )
+        onto_id = str(payload[self._pk_param_name])
+        expected_before = dict(payload.get("expected_before") or {})
+        if isinstance(payload.get("changes"), Mapping):
+            changes = dict(payload["changes"])
+        else:
+            changes = {
+                k: v for k, v in payload.items() if k not in (self._pk_param_name, "expected_before")
+            }
+        ext_id = self.crosswalk.to_external_id(onto_id)
+        if expected_before:
+            current_ext = self._read_external(ext_id)
+            if current_ext is not None:
+                current_onto = self._ext_to_onto(current_ext)
+                for k, exp_val in expected_before.items():
+                    if normalize_for_shadow(current_onto.get(k)) != normalize_for_shadow(exp_val):
+                        raise SettlementError(
+                            f"CAS conflict on {onto_id}.{k}: expected={exp_val!r}, "
+                            f"external_now={current_onto.get(k)!r}",
+                            code="CAS_CONFLICT",
+                        )
+        ext_patch = self._onto_to_ext(changes)
+        self._write_external(ext_id, ext_patch)
+        observed_ext = self._read_external(ext_id)
+        if observed_ext is None:
+            raise SettlementError(f"External record {ext_id} disappeared on read-back", code="READBACK_MISSING")
+        observed_onto = self._ext_to_onto(observed_ext)
+        for k, v in changes.items():
+            if normalize_for_shadow(observed_onto.get(k)) != normalize_for_shadow(v):
+                raise SettlementError(
+                    f"Read-back mismatch on {onto_id}.{k}: expected={v!r}, observed={observed_onto.get(k)!r}",
+                    code="READBACK_MISMATCH",
+                )
+        prev_shadow = dict(self.last_synced_shadow.get(onto_id, {}))
+        encoded_obs = self._encode_shadow(observed_onto, self._known_masked_fields)
+        prev_shadow.update(encoded_obs)
+        self.last_synced_shadow[onto_id] = prev_shadow
+        if self._state_store is not None:
+            self._state_store.save_shadow(self.service_name, onto_id, prev_shadow)
+        redacted_changes = redact_masked_data(
+            json_safe(changes),
+            masked_keys=self._known_masked_fields,
+            match_sensitive_tokens=True,
+        )
+        return {"external_id": ext_id, "synced": redacted_changes}
+
     # -- Uplink (External CRM/ERP -> Brain via OSDK @action) ---------------
     def sync_from_external(
         self,
@@ -427,9 +527,8 @@ class BidirectionalSyncAdapter:
         deltas: dict[str, dict[str, Any]] = {}
         failed_rows: list[dict[str, Any]] = []
 
-        all_masked: set[str] = set()
-        for ecls in runtime.ontology.entities.values():
-            all_masked.update(ecls.__oo_masked__)
+        _, all_masked = collect_masked_fields(runtime.ontology)
+        self._known_masked_fields = set(all_masked)
 
         # Probe onto_to_ext_transform to discover external column names corresponding to masked ontology fields
         inferred_ext_sensitive: set[str] = set(self._sensitive_external_fields)
@@ -443,43 +542,16 @@ class BidirectionalSyncAdapter:
             except Exception:
                 pass
 
-        _SENSITIVE_KEY_TOKENS = (
-            "bank_acct",
-            "bank_account",
-            "card_no",
-            "id_card",
-            "password",
-            "passwd",
-            "secret",
-            "token",
-            "ssn",
-            "phone",
-            "mobile",
-            "tel_no",
-            "tax_id",
-        )
-
         def _redact_external_row(raw_row: Mapping[str, Any], mapped_row: Mapping[str, Any] | None = None) -> dict[str, Any]:
-            masked_vals: set[str] = set()
+            masked_vals = collect_sensitive_values(raw_row, inferred_ext_sensitive)
             if isinstance(mapped_row, Mapping):
-                for mk in all_masked:
-                    mv = mapped_row.get(mk)
-                    if mv is not None and str(mv).strip() != "":
-                        masked_vals.add(str(mv).strip())
-            clean: dict[str, Any] = {}
-            for k, v in dict(raw_row).items():
-                kl = str(k).lower()
-                is_key_sensitive = (
-                    kl in inferred_ext_sensitive
-                    or any(tok in kl for tok in _SENSITIVE_KEY_TOKENS)
-                )
-                is_val_sensitive = (
-                    v is not None
-                    and str(v).strip() != ""
-                    and str(v).strip() in masked_vals
-                )
-                clean[k] = "***" if (is_key_sensitive or is_val_sensitive) else v
-            return clean
+                masked_vals |= collect_sensitive_values(mapped_row, all_masked)
+            return redact_masked_data(
+                json_safe(dict(raw_row)),
+                masked_keys=inferred_ext_sensitive | all_masked,
+                sensitive_values=masked_vals,
+                match_sensitive_tokens=True,
+            )
 
         required_action_fields: set[str] = set()
         aspec = runtime.ontology.actions.get(self._uplink_action)
@@ -509,13 +581,27 @@ class BidirectionalSyncAdapter:
                 self.dead_letters.append(err_entry)
                 continue
 
-            onto_id = self.crosswalk.to_ontology_id(ext_id, prefix=self.id_prefix)
+            onto_id, already_bound = self.crosswalk.peek_ontology_id(ext_id, prefix=self.id_prefix)
             mapped: dict[str, Any] | None = None
             try:
                 mapped = self._ext_to_onto(row)
+                encoded_now = self._encode_shadow(mapped, all_masked)
                 prev = self.last_synced_shadow.get(onto_id)
-                delta = dict(mapped) if prev is None else {k: v for k, v in mapped.items() if prev.get(k) != v}
-                if not delta:
+                if prev is None:
+                    delta = dict(mapped)
+                else:
+                    delta = {}
+                    for k, v in mapped.items():
+                        prev_val = prev.get(k)
+                        cur_encoded = encoded_now.get(k)
+                        # Support legacy pre-upgrade plaintext shadows seamlessly on first comparison
+                        if k in all_masked and prev_val is not None and not str(prev_val).startswith("sha256:"):
+                            prev_cmp = fingerprint_secret(prev_val)
+                        else:
+                            prev_cmp = normalize_for_shadow(prev_val) if k not in all_masked else prev_val
+                        if prev_cmp != cur_encoded:
+                            delta[k] = v
+                if prev is not None and not delta:
                     skipped += 1
                     continue
 
@@ -529,19 +615,24 @@ class BidirectionalSyncAdapter:
                 else:
                     call_payload = dict(delta)
 
-                # Strictly invoke governed @action through OSDK (zero backdoor!)
+                # Strictly invoke governed @action through OSDK BEFORE persisting crosswalk binding!
                 sdk.actions.invoke(self._uplink_action, **{self._pk_param_name: onto_id, **call_payload})
-                self._update_shadow(onto_id, mapped)
-                deltas[onto_id] = {k: ("***" if k in all_masked else v) for k, v in delta.items()}
+                if not already_bound:
+                    self.crosswalk.bind(ext_id, onto_id)
+                self._update_shadow(onto_id, mapped, masked_fields=all_masked)
+                deltas[onto_id] = {k: ("***" if k in all_masked else json_safe(v)) for k, v in delta.items()}
                 pushed += 1
             except Exception as exc:
                 if not isolate_errors:
                     raise
+                sens_vals = collect_sensitive_values(row, inferred_ext_sensitive)
+                if isinstance(mapped, Mapping):
+                    sens_vals |= collect_sensitive_values(mapped, all_masked)
                 dl_entry = {
                     "external_id": ext_id,
                     "ontology_id": onto_id,
                     "error_code": str(getattr(exc, "code", type(exc).__name__)),
-                    "error_message": str(exc),
+                    "error_message": sanitize_error_message(str(exc), sensitive_values=sens_vals),
                     "row": _redact_external_row(row, mapped),
                 }
                 failed_rows.append(dl_entry)
@@ -562,6 +653,9 @@ class BidirectionalSyncAdapter:
         changes: dict[str, Any] = dict(payload.get("changes") or {})
         expected_before: dict[str, Any] = dict(payload.get("expected_before") or {})
 
+        _, all_masked = collect_masked_fields(runtime.ontology)
+        self._known_masked_fields = set(all_masked)
+
         wi_sdk = runtime.osdk(
             Actor(
                 actor_id=f"adapter:service:{self.service_name}",
@@ -581,7 +675,7 @@ class BidirectionalSyncAdapter:
                 if current_ext is not None:
                     current_onto = self._ext_to_onto(current_ext)
                     for k, exp_val in expected_before.items():
-                        if current_onto.get(k) != exp_val:
+                        if normalize_for_shadow(current_onto.get(k)) != normalize_for_shadow(exp_val):
                             raise SettlementError(
                                 f"CAS conflict on {onto_id}.{k}: expected={exp_val!r}, "
                                 f"external_now={current_onto.get(k)!r}",
@@ -597,26 +691,37 @@ class BidirectionalSyncAdapter:
                 raise SettlementError(f"External record {ext_id} disappeared on read-back", code="READBACK_MISSING")
             observed_onto = self._ext_to_onto(observed_ext)
             for k, v in changes.items():
-                if observed_onto.get(k) != v:
+                if normalize_for_shadow(observed_onto.get(k)) != normalize_for_shadow(v):
                     raise SettlementError(
                         f"Read-back mismatch on {onto_id}.{k}: expected={v!r}, observed={observed_onto.get(k)!r}",
                         code="READBACK_MISMATCH",
                     )
 
-            # Echo suppression: update shadow so next CRM poll/CDC ignores our own write!
-            shadow = dict(self.last_synced_shadow.get(onto_id, {}))
-            shadow.update(observed_onto)
-            self._update_shadow(onto_id, shadow)
+            # Echo suppression: update shadow (hashed for masked fields, normalized for Decimal/date)
+            prev_shadow = dict(self.last_synced_shadow.get(onto_id, {}))
+            prev_shadow.update(self._encode_shadow(observed_onto, all_masked))
+            self.last_synced_shadow[onto_id] = prev_shadow
+            if self._state_store is not None:
+                self._state_store.save_shadow(self.service_name, onto_id, prev_shadow)
 
+            redacted_changes = redact_masked_data(
+                json_safe(changes),
+                masked_keys=all_masked,
+                match_sensitive_tokens=True,
+            )
             wi_sdk.work_items.complete(
                 item_id,
                 resolution=f"Synced {onto_id} -> external:{ext_id}",
-                result_payload={"external_id": ext_id, "synced": changes},
+                result_payload={"external_id": ext_id, "synced": redacted_changes},
             )
+        except (TimeoutError, ConnectionError):
+            # Transient network/timeout errors must propagate for retry/reconciliation instead of permanent REJECTED
+            raise
         except Exception as exc:
+            sens_vals = collect_sensitive_values(changes, all_masked) | collect_sensitive_values(payload, all_masked)
             wi_sdk.work_items.reject(
                 item_id,
-                reason=str(exc),
+                reason=sanitize_error_message(str(exc), sensitive_values=sens_vals),
                 result_payload={"error_code": getattr(exc, "code", type(exc).__name__)},
             )
 
@@ -888,13 +993,15 @@ class OrganAdapter:
     def handle_work_item(self, runtime: OntologyRuntime, work_item: dict[str, Any]) -> OrganCommand:
         item_id = str(work_item["item_id"])
         organ_name = str(work_item["to_target"])
-        # Strip all internal ontology metadata (_entity_type, etc.)
+        # Strip all internal ontology metadata (_entity_type, internal_*, etc.)
+        raw_ctx = dict(work_item.get("payload") or {})
+        clean_ctx = {k: v for k, v in raw_ctx.items() if not (str(k).startswith("_") or str(k).startswith("internal_"))}
         cmd = OrganCommand(
             command_id=item_id,
             organ_name=organ_name,
             skill=str(work_item.get("operation") or ""),
             instruction=str(work_item.get("summary") or ""),
-            context=dict(work_item.get("payload") or {}),
+            context=clean_ctx,
         )
         self.delivered_commands.append(cmd)
 
@@ -1123,19 +1230,24 @@ class SandboxAdapterGuard:
         payload: Mapping[str, Any],
         *,
         idempotency_key: str | None = None,
+        dispatch_mode: str = "sync_external",
+        rls_tags: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         rec = {
             "kind": self.kind,
             "target": self.target_name,
-            "mode": "sync_external",
+            "mode": dispatch_mode,
             "operation": op_or_skill,
             "idempotency_key": idempotency_key,
-            "payload": dict(payload),
+            "rls_tags": {str(k): str(v) for k, v in (rls_tags or {}).items() if v is not None},
+            "payload": redact_masked_data(json_safe(dict(payload)), masked_keys=set(), match_sensitive_tokens=True),
         }
         self._intercept_log.append(rec)
         return {"sandbox_intercepted": True, "target": self.target_name, "operation": op_or_skill}
 
     def handle_work_item(self, runtime: OntologyRuntime, work_item: dict[str, Any]) -> dict[str, Any]:
+        _, all_masked = collect_masked_fields(runtime.ontology)
+        rls_scope = _work_item_rls_tags(runtime, work_item)
         rec = {
             "kind": self.kind,
             "target": self.target_name,
@@ -1143,7 +1255,12 @@ class SandboxAdapterGuard:
             "item_id": str(work_item.get("item_id") or ""),
             "operation": str(work_item.get("operation") or ""),
             "summary": str(work_item.get("summary") or ""),
-            "payload": dict(work_item.get("payload") or {}),
+            "rls_tags": rls_scope,
+            "payload": redact_masked_data(
+                json_safe(dict(work_item.get("payload") or {})),
+                masked_keys=all_masked,
+                match_sensitive_tokens=True,
+            ),
         }
         self._intercept_log.append(rec)
         return {"sandbox_intercepted": True, **rec}

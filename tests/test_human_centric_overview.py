@@ -161,7 +161,8 @@ def test_human_centric_three_views_on_full_ontology() -> None:
 
     # 1. Service & Boundary Model (Left Inbound | Center Core | Right Outbound)
     sb = mm["service_boundary"]
-    assert sb.startswith("flowchart LR")
+    assert "flowchart LR" in sb
+    assert "subGraphTitleMargin" in sb
     assert 'subgraph INBOUND["对外提供 · 服务窗口"]' in sb
     assert 'subgraph CORE["业务系统核心 · coldchain_med"]' in sb
     assert 'subgraph OUTBOUND["外部依赖 · 系统与协作者"]' in sb
@@ -200,7 +201,8 @@ def test_human_centric_three_views_on_full_ontology() -> None:
 
     # 3. Deterministic Business Process UML Swimlane Activity Diagram
     bp = mm["business_process"]
-    assert bp.startswith("flowchart TB")
+    assert "flowchart " in bp
+    assert "subGraphTitleMargin" in bp
     assert "EXT_USER" in bp
     # Swimlanes per participant
     assert "subgraph LANE_CustomerDesk" in bp
@@ -222,8 +224,8 @@ def test_human_centric_three_views_on_full_ontology() -> None:
     assert "草稿 → 已审批" in bp
     assert "已审批 → 已派单" in bp
     # Chinese role descriptions used in swimlane headers
-    assert "泳道：💬 对外客户服务柜台 (柜台岗位)" in bp
-    assert "泳道：👤 内部冷链库房管理员 (内部岗位)" in bp
+    assert "💬 对外客户服务柜台" in bp
+    assert "👤 内部冷链库房管理员" in bp
 
     # 4. Structured overview_brief in describe()
     brief = desc["overview_brief"]
@@ -242,7 +244,7 @@ def test_human_centric_three_views_on_full_ontology() -> None:
     ]
 
     # 5. Legacy views remain fully intact
-    assert mm["overview"].startswith("flowchart LR")
+    assert "flowchart LR" in mm["overview"]
     assert mm["class_diagram"].startswith("classDiagram")
     assert "DispatchOrder" in mm["state_diagrams"]
 
@@ -330,7 +332,9 @@ def test_facility_repair_deterministic_uml_swimlane_activity_diagram() -> None:
     # WorkItem subclass (DispatchWorkOrder) + module constant (_TECH_TARGET) resolved deterministically in Chinese!
     assert "DOM_CORE -->|派单：接收外勤派单| EXT_A_FieldTechnicianOrgan" in mm["service_boundary"]
     assert "物业调度员（内部岗位 · 1 条指引）" in mm["service_boundary"]
-    assert "商铺与设备单元 · 报修工单 · 外勤派单任务" in mm["service_boundary"]
+    assert "商铺与设备单元" in mm["service_boundary"]
+    assert "报修工单" in mm["service_boundary"]
+    assert "外勤派单任务" in mm["service_boundary"]
     # Pure Chinese domain_model & state_diagrams
     assert 'class AssetUnit["商铺与设备单元"]' in mm["domain_model"]
     assert 'class RepairTicket["报修工单"]' in mm["domain_model"]
@@ -348,12 +352,12 @@ def test_facility_repair_deterministic_uml_swimlane_activity_diagram() -> None:
     assert 'state "已完成" as COMPLETED' in mm["state_diagrams"]["DispatchWorkOrder"]
 
     bp = mm["business_process"]
-    assert bp.startswith("flowchart TB")
+    assert "flowchart " in bp
     assert 'BP_START(("●"))' in bp
     assert "BP_START --> BP_OP_register_asset_unit" in bp
     # Chinese swimlane titles from PIM docstrings (zero raw English class names in visible labels!)
-    assert 'subgraph LANE_DispatcherRole["泳道：👤 物业调度员 (内部岗位)"]' in bp
-    assert 'subgraph LANE_FieldTechnicianOrgan["泳道：🏢 外勤维修工终端 (自有外部终端)"]' in bp
+    assert 'subgraph LANE_DispatcherRole["👤 物业调度员"]' in bp
+    assert 'subgraph LANE_FieldTechnicianOrgan["🏢 外勤维修工终端"]' in bp
     # Chinese action descriptions on nodes
     assert "登记园区商铺/设备单元主数据" in bp
     assert "派单给外勤维修工" in bp

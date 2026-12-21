@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import os
 import sys
 import threading
 import uuid
@@ -36,6 +37,9 @@ from .dsl import Actor
 from .errors import GovernanceViolationError, InvariantError, NotFoundError, OpenOntologyError, PermissionDeniedError
 from .runtime import OntologyRuntime, RuntimeGateway
 from .runtime.loader import build_persistent_runtime as _build_persistent_runtime
+from .runtime.security import sanitize_error_message
+
+_DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB
 
 
 def default_http_actor_resolver(request_context: Mapping[str, Any]) -> Actor:
@@ -59,12 +63,29 @@ def _http_status_for_error(exc: Exception) -> int:
     if isinstance(exc, PermissionDeniedError):
         return 403
     if isinstance(exc, GovernanceViolationError):
+        if exc.code == "PAYLOAD_TOO_LARGE":
+            return 413
         return 403 if exc.code in ("PUBLIC_BOUNDARY_REQUIRED", "GATEWAY_UNSAFE_ACTOR") else 400
     if isinstance(exc, InvariantError):
         return 422
     if isinstance(exc, (ValueError, json.JSONDecodeError)):
         return 400
     return 500
+
+
+def _safe_http_error(exc: Exception) -> tuple[int, dict[str, Any]]:
+    status = _http_status_for_error(exc)
+    if status >= 500 and not isinstance(exc, OpenOntologyError):
+        return status, {
+            "ok": False,
+            "error": "INTERNAL_SERVER_ERROR",
+            "message": "Internal server error",
+        }
+    return status, {
+        "ok": False,
+        "error": getattr(exc, "code", type(exc).__name__),
+        "message": sanitize_error_message(str(exc)),
+    }
 
 
 def create_http_gateway_server(
@@ -76,6 +97,7 @@ def create_http_gateway_server(
     sync_agent_timeout_seconds: float | None = 30.0,
     require_auth_header: bool = False,
     bearer_token: str | None = None,
+    max_body_bytes: int = _DEFAULT_MAX_BODY_BYTES,
 ) -> tuple[ThreadingHTTPServer, RuntimeGateway]:
     """Create a stdlib ``ThreadingHTTPServer`` backed strictly by ``RuntimeGateway``."""
     gateway = RuntimeGateway(
@@ -83,7 +105,6 @@ def create_http_gateway_server(
         resolve_actor=resolve_actor or default_http_actor_resolver,
         sync_agent_timeout_seconds=sync_agent_timeout_seconds,
     )
-    gw_lock = threading.RLock()
 
     class _GatewayHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -99,7 +120,10 @@ def create_http_gateway_server(
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Request-Id", rid)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Actor-Id, X-Client-Id")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization, X-Actor-Id, X-Client-Id, Idempotency-Key",
+            )
             self.end_headers()
             self.wfile.write(body)
 
@@ -131,6 +155,11 @@ def create_http_gateway_server(
             raw_len = int(self.headers.get("Content-Length") or "0")
             if raw_len <= 0:
                 return {}
+            if max_body_bytes > 0 and raw_len > max_body_bytes:
+                raise GovernanceViolationError(
+                    f"Request body exceeds maximum allowed size ({max_body_bytes} bytes)",
+                    code="PAYLOAD_TOO_LARGE",
+                )
             raw = self.rfile.read(raw_len).decode("utf-8")
             if not raw.strip():
                 return {}
@@ -143,7 +172,10 @@ def create_http_gateway_server(
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Actor-Id, X-Client-Id")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization, X-Actor-Id, X-Client-Id, Idempotency-Key",
+            )
             self.end_headers()
 
         def do_GET(self) -> None:  # noqa: N802
@@ -199,22 +231,19 @@ def create_http_gateway_server(
                             )
                             return
                     q_params = {k: (v[0] if len(v) == 1 else v) for k, v in parse_qs(parsed.query).items()}
-                    with gw_lock:
-                        res = gateway.invoke_service(
-                            sname,
-                            op_name,
-                            request_context=_extract_request_context(self.headers),
-                            **q_params,
-                        )
+                    res = gateway.invoke_service(
+                        sname,
+                        op_name,
+                        request_context=_extract_request_context(self.headers),
+                        **q_params,
+                    )
                     self._send_json(res.http_status, {"ok": res.status == "OK", **res.model_dump(mode="json")})
                     return
 
                 self._send_json(404, {"ok": False, "error": "NOT_FOUND", "message": f"Unknown path {path!r}"})
             except Exception as exc:
-                self._send_json(
-                    _http_status_for_error(exc),
-                    {"ok": False, "error": getattr(exc, "code", type(exc).__name__), "message": str(exc)},
-                )
+                st, err_body = _safe_http_error(exc)
+                self._send_json(st, err_body)
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
@@ -229,31 +258,44 @@ def create_http_gateway_server(
                     role_name, skill_or_op = parts[1], parts[2]
                     async_mode = bool(body.pop("async_mode", False))
                     summary = str(body.pop("summary", "") or f"Inbound {role_name}.{skill_or_op}")
-                    with gw_lock:
-                        res = gateway.invoke_agent(
-                            role_name,
-                            skill_or_op,
-                            request_context=req_ctx,
-                            async_mode=async_mode,
-                            summary=summary,
-                            payload=body,
-                        )
+                    res = gateway.invoke_agent(
+                        role_name,
+                        skill_or_op,
+                        request_context=req_ctx,
+                        async_mode=async_mode,
+                        summary=summary,
+                        payload=body,
+                    )
                     self._send_json(res.http_status, {"ok": res.status in ("OK", "ACCEPTED", "PENDING"), **res.model_dump(mode="json")})
                     return
 
                 if len(parts) == 2:
                     sname, op_name = parts
-                    with gw_lock:
-                        res = gateway.invoke_service(sname, op_name, request_context=req_ctx, **body)
+                    safe_body = {k: v for k, v in body.items() if k != "request_context"}
+                    svc = runtime.ontology.services.get(sname)
+                    op_spec = svc.operations.get(op_name) if svc is not None else None
+                    if op_spec is not None and op_spec.is_webhook:
+                        hdr_idem = (
+                            self.headers.get("Idempotency-Key")
+                            or self.headers.get("X-Idempotency-Key")
+                            or ""
+                        ).strip() or None
+                        res = gateway.deliver_webhook(
+                            sname,
+                            op_name,
+                            request_context=req_ctx,
+                            idempotency_key=hdr_idem,
+                            **safe_body,
+                        )
+                    else:
+                        res = gateway.invoke_service(sname, op_name, request_context=req_ctx, **safe_body)
                     self._send_json(res.http_status, {"ok": res.status == "OK", **res.model_dump(mode="json")})
                     return
 
                 self._send_json(404, {"ok": False, "error": "NOT_FOUND", "message": f"Unknown path {path!r}"})
             except Exception as exc:
-                self._send_json(
-                    _http_status_for_error(exc),
-                    {"ok": False, "error": getattr(exc, "code", type(exc).__name__), "message": str(exc)},
-                )
+                st, err_body = _safe_http_error(exc)
+                self._send_json(st, err_body)
 
     server = ThreadingHTTPServer((host, int(port)), _GatewayHandler)
     return server, gateway
@@ -270,6 +312,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--factory", default=None, help="Runtime factory function name (default: build_runtime)")
     parser.add_argument("--db-path", default=None, help="Optional SQLite DB file path for persistent mode")
     parser.add_argument("--require-auth", action="store_true", help="Reject requests missing X-Actor-Id/Authorization with 401")
+    parser.add_argument(
+        "--bearer-token",
+        default=None,
+        help="Optional static Bearer token (falls back to OO_BEARER_TOKEN env var when set)",
+    )
     args = parser.parse_args(argv)
 
     db_url = f"sqlite:///{Path(args.db_path).expanduser().resolve()}" if args.db_path else None
@@ -282,8 +329,13 @@ def main(argv: list[str] | None = None) -> int:
         db_url=db_url,
         adapter_state_dir=adapter_dir,
     )
+    eff_bearer = args.bearer_token or os.environ.get("OO_BEARER_TOKEN") or None
     server, _ = create_http_gateway_server(
-        rt, host=args.host, port=args.port, require_auth_header=bool(args.require_auth)
+        rt,
+        host=args.host,
+        port=args.port,
+        require_auth_header=bool(args.require_auth),
+        bearer_token=eff_bearer,
     )
     bind_host, bind_port = server.server_address
     sys.stderr.write(

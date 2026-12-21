@@ -217,7 +217,7 @@ def test_unified_agent_interface_and_agent_adapter_without_trust(tmp_path: Path)
     assert onto.agent_interfaces["FieldVendorAgent"].trust is None
     mm = onto.to_mermaid()
     assert "🤖 外部维修服务商（外部协作者）" in mm["service_boundary"]
-    assert "泳道：🤖 外部维修服务商 (外部 Agent)" in mm["business_process"]
+    assert "🤖 外部维修服务商" in mm["business_process"]
 
     # Gate check passes cleanly when trust is omitted on onto.use(AgentInterface)
     dom_file = tmp_path / "unified_dom.py"

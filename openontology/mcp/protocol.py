@@ -14,6 +14,9 @@ from typing import Any, Callable, Mapping
 
 from pydantic import BaseModel, ValidationError
 
+from ..errors import OpenOntologyError
+from ..runtime.security import sanitize_error_message
+
 
 def _summarize_card(card: Mapping[str, Any]) -> dict[str, Any]:
     return {
@@ -159,12 +162,13 @@ class MCPServer:
             data = tool.handler(**kwargs)
             return {"ok": True, "data": data}
         except ValidationError as exc:
-            return {"ok": False, "error": "INVALID_PARAMS", "message": str(exc)}
+            return {"ok": False, "error": "INVALID_PARAMS", "message": sanitize_error_message(str(exc))}
         except Exception as exc:
+            safe_msg = sanitize_error_message(str(exc)) if isinstance(exc, (OpenOntologyError, ValueError, KeyError, TypeError)) else f"{type(exc).__name__}: internal tool error"
             err_out: dict[str, Any] = {
                 "ok": False,
                 "error": getattr(exc, "code", type(exc).__name__),
-                "message": str(exc),
+                "message": safe_msg,
             }
             card = getattr(exc, "_oo_card", None)
             if card is not None:
@@ -197,10 +201,11 @@ class MCPServer:
         try:
             return self._dispatch_rpc(req_id, method, params)
         except Exception as exc:
+            safe_msg = sanitize_error_message(str(exc)) if isinstance(exc, OpenOntologyError) else "Internal server error"
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "error": {"code": -32603, "message": f"Internal error: {exc}"},
+                "error": {"code": -32603, "message": safe_msg},
             }
 
     def _dispatch_rpc(self, req_id: Any, method: str, params: Mapping[str, Any]) -> dict[str, Any]:

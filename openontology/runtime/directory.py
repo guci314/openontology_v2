@@ -24,6 +24,7 @@ from sqlalchemy import Column, DateTime, MetaData, String, Table, Text, select
 
 from ..dsl import Actor
 from ..errors import GovernanceViolationError, NotFoundError, PermissionDeniedError
+from .security import RESERVED_SYSTEM_ROLES, rls_scope_matches
 
 if TYPE_CHECKING:
     from .engine import OntologyRuntime
@@ -64,6 +65,8 @@ class ActorDirectory(Protocol):
         target_name: str | None = None,
         target_kind: Literal["role", "organ"] | None = None,
         include_disabled: bool = False,
+        rls_tags: Mapping[str, str] | None = None,
+        by_actor: Actor | None = None,
     ) -> list[ActorRecord]: ...
 
     def register(
@@ -153,7 +156,7 @@ class SQLActorDirectory:
         target_kind: Literal["role", "organ"] | None,
     ) -> Literal["role", "organ"]:
         tname = str(target_name or "").strip()
-        if not tname or tname == "admin":
+        if not tname or tname in RESERVED_SYSTEM_ROLES:
             raise PermissionDeniedError(
                 f"Cannot register actor for reserved/empty target {tname!r}",
                 code="ADMIN_ROLE_FORBIDDEN",
@@ -216,6 +219,8 @@ class SQLActorDirectory:
         target_name: str | None = None,
         target_kind: Literal["role", "organ"] | None = None,
         include_disabled: bool = False,
+        rls_tags: Mapping[str, str] | None = None,
+        by_actor: Actor | None = None,
     ) -> list[ActorRecord]:
         stmt = select(self._tbl).order_by(self._tbl.c.target_name.asc(), self._tbl.c.display_name.asc())
         if target_name is not None:
@@ -226,7 +231,17 @@ class SQLActorDirectory:
             stmt = stmt.where(self._tbl.c.status == "active")
         with self._runtime.engine.connect() as conn:
             rows = conn.execute(stmt).mappings().all()
-        return [self._row_to_record(r) for r in rows]
+        records = [self._row_to_record(r) for r in rows]
+        if by_actor is not None and by_actor.role != "admin":
+            records = [rec for rec in records if rls_scope_matches(by_actor, rec.rls_tags)]
+        if rls_tags:
+            filter_actor = Actor(
+                actor_id="__filter__",
+                role="__filter__",
+                rls_tags={str(k): str(v) for k, v in rls_tags.items() if v is not None},
+            )
+            records = [rec for rec in records if rls_scope_matches(filter_actor, rec.rls_tags)]
+        return records
 
     def register(
         self,

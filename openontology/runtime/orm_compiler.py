@@ -61,6 +61,47 @@ class _ValueJSONType(TypeDecorator):
         return self._value_cls.model_validate(value)
 
 
+class _ValueListJSONType(TypeDecorator):
+    """SQLAlchemy JSON column adapter for ``list[Value]`` fields (exact Pydantic round-trip)."""
+
+    impl = JSON
+    cache_ok = True
+
+    def __init__(self, value_cls: type[Value]) -> None:
+        super().__init__()
+        self._value_cls = value_cls
+
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, (list, tuple)):
+            raise TypeError(f"Expected list[{self._value_cls.__name__}], got {type(value).__name__}")
+        out: list[Any] = []
+        for item in value:
+            if isinstance(item, self._value_cls):
+                out.append(item.model_dump(mode="json"))
+            elif isinstance(item, dict):
+                out.append(self._value_cls.model_validate(item).model_dump(mode="json"))
+            else:
+                raise TypeError(
+                    f"Expected {self._value_cls.__name__} or dict in list, got {type(item).__name__}"
+                )
+        return out
+
+    def process_result_value(self, value: Any, dialect: Any) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, list):
+            return value
+        out: list[Any] = []
+        for item in value:
+            if isinstance(item, self._value_cls):
+                out.append(item)
+            else:
+                out.append(self._value_cls.model_validate(item))
+        return out
+
+
 class _UTCDateTime(TypeDecorator):
     """Timezone-aware UTC DateTime column (prevents SQLite naive/aware comparison TypeError)."""
 
@@ -112,6 +153,10 @@ def _python_type_to_sa(tp: Any) -> Any:
         if lits and all(isinstance(v, int) and not isinstance(v, bool) for v in lits):
             return Integer
         return String
+    if origin in (list, tuple):
+        args = get_args(tp)
+        if len(args) == 1 and isinstance(args[0], type) and issubclass(args[0], Value):
+            return _ValueListJSONType(args[0])
     if origin in (dict, list, tuple, set) or tp in (dict, list, tuple, Any):
         return JSON
     if isinstance(tp, type) and issubclass(tp, Value):

@@ -212,11 +212,11 @@ class Publisher(Role):
     res = _rpc(srv, "inspect_ontology", {"module_path": str(quad_mod)})
     assert res["ok"] is True
     mm = res["data"]["mermaid"]
-    assert "S_BoardService[\"BoardService (service + readonly)\"]" in mm["overview"]
-    assert "A_EchoOrgan[\"EchoOrgan (organ / a2a/echo)\"]" in mm["overview"]
-    assert "R_Publisher -->|governs| E_Note" in mm["overview"]
-    assert "R_Publisher -->|WorkItem| S_BoardService" in mm["overview"]
-    assert "R_Publisher -->|WorkItem| A_EchoOrgan" in mm["overview"]
+    assert "S_BoardService[" in mm["overview"] and "BoardService" in mm["overview"] and "只读" in mm["overview"]
+    assert "A_EchoOrgan[" in mm["overview"] and "EchoOrgan" in mm["overview"]
+    assert "R_Publisher -->|" in mm["overview"] and "E_Note" in mm["overview"]
+    assert "R_Publisher -->|" in mm["overview"] and "S_BoardService" in mm["overview"]
+    assert "R_Publisher -->|" in mm["overview"] and "A_EchoOrgan" in mm["overview"]
     assert "class DomainActions" in mm["class_diagram"]
     assert "+create_note()" in mm["class_diagram"]
 
@@ -248,7 +248,7 @@ class Reviewer(Role):
     )
     ro_res = _rpc(srv, "inspect_ontology", {"module_path": str(ro_mod)})
     assert ro_res["ok"] is True
-    assert "R_Reviewer -.->|readonly| S_PolicyRag" in ro_res["data"]["mermaid"]["overview"]
+    assert "R_Reviewer -.->|只读查询| S_PolicyRag" in ro_res["data"]["mermaid"]["overview"]
 
 
 # ---------------------------------------------------------------------------

@@ -68,7 +68,7 @@ def _layer_of(rel_path: Path) -> str:
     parts = rel_path.with_suffix("").parts
     if len(parts) == 2 and parts[1] == "errors":
         return "errors"
-    if len(parts) == 2 and parts[1] in ("dsl", "__init__"):
+    if len(parts) == 2 and parts[1] in ("dsl", "dsl_mermaid", "__init__"):
         return "dsl"
     if len(parts) == 2 and parts[1] == "serve":
         return "serve"
@@ -181,7 +181,7 @@ def test_gate1_auto_discovered_m1_and_dsl_pim_purity() -> None:
     domain_files = [p for p in _discover_m1_domain_files() if p.name != "__init__.py"]
     assert len(domain_files) >= 6, f"Expected >=6 auto-discovered M1 domain files, got {len(domain_files)}"
 
-    targets = [PKG_ROOT / "dsl.py", PKG_ROOT / "__init__.py", PKG_ROOT / "errors.py", *domain_files]
+    targets = [PKG_ROOT / "dsl.py", PKG_ROOT / "dsl_mermaid.py", PKG_ROOT / "__init__.py", PKG_ROOT / "errors.py", *domain_files]
     violations: list[str] = []
     for path in targets:
         bad = _scan_pim_imports(path.read_text(encoding="utf-8"))
@@ -256,6 +256,20 @@ def test_gate3_dynamic_m1_industry_vocabulary_reverse_scan() -> None:
             hits.append(f"{py_file.relative_to(REPO_ROOT)}: {leaked}")
     assert not hits, "Gate 3 M1 industry entity leakage into M2 kernel:\n" + "\n".join(hits)
 
+    # Also scan M0 MCP App UI source files (plugins/antigravity-openontology/ui/src/) for M1 entity leakage
+    import re
+
+    ui_src_root = REPO_ROOT / "plugins" / "antigravity-openontology" / "ui" / "src"
+    if ui_src_root.is_dir():
+        ui_hits: list[str] = []
+        for js_file in sorted(ui_src_root.glob("*.js")):
+            text = js_file.read_text(encoding="utf-8")
+            js_tokens = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
+            leaked_ui = sorted(js_tokens & specific_m1_entities)
+            if leaked_ui:
+                ui_hits.append(f"{js_file.relative_to(REPO_ROOT)}: {leaked_ui}")
+        assert not ui_hits, "Gate 3 M1 industry entity leakage into M0 UI src:\n" + "\n".join(ui_hits)
+
     # Negative self-test: a kernel module embedding an M1 entity name in a dict MUST be caught
     fake_tokens = _extract_code_string_and_name_tokens('LABELS = {"RepairTicket": "报修工单"}\n')
     assert "RepairTicket" in (fake_tokens & specific_m1_entities)
@@ -299,6 +313,7 @@ def test_gate5_core_anti_bloat_line_ceilings() -> None:
         PKG_ROOT / "dsl.py": 4200,
         PKG_ROOT / "runtime" / "engine.py": 2600,
         PKG_ROOT / "mcp" / "_m0_worker.py": 3100,
+        REPO_ROOT / "plugins" / "antigravity-openontology" / "ui" / "src" / "renderer.js": 3300,
     }
     for path, limit in ceilings.items():
         lines = len(path.read_text(encoding="utf-8").splitlines())

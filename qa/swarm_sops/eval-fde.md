@@ -16,7 +16,8 @@
   - `BidirectionalSyncAdapter` 脏行（含顶层与嵌套敏感字段）进 DLQ 脱敏、`adapters.sqlite3` 影子库零明文、`crosswalk` 零幽灵污染、**含 `Decimal`/`date` 字段跨进程重启回声抑制不失效**。
 - [ ] **并发与多租户安全攻防**：
   - 双 `dry_run` 并发 TOCTOU 竞态验证（检查 `diff_hash` 闭环）；
-  - 多租户 RLS 在 `objects`、`WorkItem.aggregate`、`sdk.ledger()`、`sdk.sql()`（必含逗号连接、隐式别名、拼接表达式、`JOIN ... ON` 脱敏列、`main.<tbl>` 前缀、反引号/`[t]`、`UNION`、系统表/`work_items`/`sqlite_master`）、**保留角色（`ClockDaemon`/`system`）伪造、只读服务 RBAC、`UPDATE` 篡改 `rls_tag` 与 `tx.delete()` 跨租户删改**、`ActorDirectory` 启停与列表过滤的全链路实测；
+  - 多租户 RLS 在 `objects`、`WorkItem.aggregate`、`sdk.ledger()`、`sdk.sql()`（必含逗号连接、`ON`/`USING` 后逗号连接、`FROM (tbl)` 括号表引用、隐式别名、拼接表达式、`JOIN ... ON` 脱敏列、CTE 列清单重命名与 `UNION SELECT *` 零词元窃密、`main.<tbl>` 前缀、反引号/`[t]`、`UNION`、`pragma_*` 表值函数、系统表/`work_items`/`sqlite_master`）、**保留角色（`ClockDaemon`/`system`）伪造、只读服务 RBAC、`UPDATE` 篡改 `rls_tag` 与 `tx.delete()` 跨租户删改**、`ActorDirectory` 启停与列表过滤的全链路实测；
+  - **`invoke_external` 同步外呼安全与网关真超时并发**：核验 `outbox_records(mode="sync", actor=...)` 跨租户 RLS、异常栈及非 `unmasked` 同步返回体按值清洗；以慢处理器验证 `RuntimeGateway.invoke_agent` 真实受 `sync_agent_timeout_seconds` 约束并降级返 `202 PENDING`，同时并发 HTTP 请求不被全局锁阻塞；
   - `sandbox` 模式快照 SHA-256 零变化 + 100% 熔断外周写操作验证。
 
 ## 3. 报告格式

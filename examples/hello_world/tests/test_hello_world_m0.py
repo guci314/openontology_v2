@@ -105,10 +105,9 @@ def test_m0_public_surface_gets_service_card_for_hello_service_greet() -> None:
         assert service_card.payload["return_value"] == "Hello, World!"
         assert service_card.payload["diffs"] == []
 
-        # 5. Read-only op leaves no ledger trail.
+        # 5. Public surface cannot query internal audit ledger via world_ops (zero-trust surface isolation).
         ledger = m0.call_tool("world_ops", {"session_id": session_id, "op": "ledger"})
-        assert ledger["ok"] is True, ledger
-        assert ledger["data"]["count"] == 0
+        assert ledger["ok"] is False and ledger["error"] == "PERMISSION_DENIED", ledger
     finally:
         closed = m0.call_tool("world_ops", {"session_id": session_id, "op": "close"})
         assert closed["ok"] is True, closed

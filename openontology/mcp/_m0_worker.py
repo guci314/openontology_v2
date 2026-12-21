@@ -11,12 +11,10 @@ Each open M0 session runs inside its own lightweight worker subprocess so:
 from __future__ import annotations
 
 import ast
-import importlib
 import inspect
 import json
 import sys
 import textwrap
-import types
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -37,8 +35,13 @@ from ..runtime import (
     resolve_simulation_model,
 )
 from ..runtime.loader import build_persistent_runtime as _build_persistent_runtime
-from ..runtime.loader import load_fresh_runtime_module as _load_fresh_runtime_module
-from .builder_tools import _resolve_module_and_path
+from ..runtime.security import (
+    RESERVED_SYSTEM_ROLES,
+    json_safe as _json_safe,
+    redact_masked_data,
+    restore_masked_placeholders,
+    sanitize_error_message,
+)
 from .cards import (
     CardActionIntent,
     CardActor,
@@ -51,7 +54,6 @@ from .cards import (
     build_service_card,
     compute_params_hash,
 )
-from ._isolated import infer_project_root
 
 
 def _infer_allowed_guard_states(
@@ -157,7 +159,18 @@ def _infer_action_target_states(fn: Any, status_field: str) -> set[str] | None:
     return targets or None
 
 
-_DESTRUCTIVE_METHOD_PREFIXES = ("cancel", "delete", "reject", "void", "revoke", "abort", "terminate")
+_DESTRUCTIVE_METHOD_PREFIXES = (
+    "cancel",
+    "delete",
+    "reject",
+    "void",
+    "revoke",
+    "abort",
+    "terminate",
+    "suspend",
+    "blacklist",
+    "freeze",
+)
 _CREATION_METHOD_PREFIXES = ("create", "submit", "new", "register", "open", "init", "seed")
 
 
@@ -173,18 +186,6 @@ def _is_creation_method(method_name: str | None) -> bool:
         return False
     low = method_name.lower()
     return any(low == p or low.startswith(f"{p}_") for p in _CREATION_METHOD_PREFIXES)
-
-
-def _json_safe(val: Any) -> Any:
-    if isinstance(val, (Value, BaseModel)):
-        return val.model_dump(mode="json")
-    if isinstance(val, Decimal):
-        return float(val)
-    if isinstance(val, dict):
-        return {str(k): _json_safe(v) for k, v in val.items()}
-    if isinstance(val, (list, tuple, set)):
-        return [_json_safe(v) for v in val]
-    return val
 
 
 def _extract_return_field_labels(return_type: Any) -> dict[str, str]:
@@ -207,110 +208,8 @@ def _extract_return_field_labels(return_type: Any) -> dict[str, str]:
 
 
 def _redact_masked(obj: Any, masked_keys: set[str]) -> Any:
-    """Recursively redact any masked field keys inside ledger params/diffs."""
-    if not masked_keys:
-        return obj
-    if isinstance(obj, dict):
-        return {
-            k: ("***" if str(k) in masked_keys else _redact_masked(v, masked_keys))
-            for k, v in obj.items()
-        }
-    if isinstance(obj, list):
-        return [_redact_masked(item, masked_keys) for item in obj]
-    return obj
-
-
-def _load_fresh_runtime_module(runtime_module: str) -> Any:
-    """Load runtime module strictly from current on-disk source (immune to same-second .pyc staleness)."""
-    candidate = Path(runtime_module)
-    if candidate.suffix == ".py" and candidate.exists():
-        abs_p = candidate.resolve()
-        proj_root = infer_project_root(abs_p)
-        for d in (abs_p.parent, proj_root):
-            ds = str(d)
-            if ds not in sys.path:
-                sys.path.insert(0, ds)
-        mod_name = f"_oo_m0_rt_{abs(hash(str(abs_p)))}"
-        mod = types.ModuleType(mod_name)
-        mod.__file__ = str(abs_p)
-        mod.__package__ = ""
-        sys.modules[mod_name] = mod
-        code = compile(abs_p.read_text(encoding="utf-8"), str(abs_p), "exec")
-        exec(code, mod.__dict__)
-        return mod
-
-    importlib.invalidate_caches()
-    mod, _ = _resolve_module_and_path(runtime_module)
-    return mod
-
-
-def _build_persistent_runtime(
-    runtime_module: str,
-    *,
-    factory: str | None,
-    mode: str,
-    db_url: str | None,
-    adapter_state_dir: str | None,
-) -> tuple[OntologyRuntime, str, bool]:
-    """Load ``runtime_module`` and instantiate an ``OntologyRuntime``.
-
-    Returns ``(runtime, resolved_factory_name, ephemeral_in_memory)``.
-    """
-    mod = _load_fresh_runtime_module(runtime_module)
-
-    # In sandbox mode, prefer build_sandbox_runtime if no explicit factory was specified.
-    resolved_factory = factory
-    if resolved_factory is None:
-        if mode == "sandbox" and callable(getattr(mod, "build_sandbox_runtime", None)):
-            resolved_factory = "build_sandbox_runtime"
-        else:
-            resolved_factory = "build_runtime"
-
-    fn = getattr(mod, resolved_factory, None)
-    if not callable(fn):
-        raise ValueError(
-            f"Module {runtime_module!r} does not define callable factory {resolved_factory!r}"
-        )
-
-    sig = inspect.signature(fn)
-    has_var_kw = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values())
-    call_kwargs: dict[str, Any] = {}
-    supports_db_url = False
-
-    if db_url is not None:
-        if "db_url" in sig.parameters or has_var_kw:
-            call_kwargs["db_url"] = db_url
-            supports_db_url = True
-        elif "brain_db_url" in sig.parameters:
-            call_kwargs["brain_db_url"] = db_url
-            supports_db_url = True
-
-    if adapter_state_dir is not None and ("adapter_state_dir" in sig.parameters or has_var_kw):
-        call_kwargs["adapter_state_dir"] = adapter_state_dir
-
-    if mode == "live" and db_url is not None and not supports_db_url:
-        raise GovernanceViolationError(
-            f"Factory {resolved_factory!r} in {runtime_module!r} does not accept 'db_url' "
-            "and cannot be opened in persistent 'live' mode. Add optional "
-            "`db_url: str | None = None, adapter_state_dir: str | Path | None = None` "
-            "parameters to build_runtime().",
-            code="PERSISTENCE_NOT_SUPPORTED",
-        )
-
-    rt = fn(**call_kwargs)
-    if not isinstance(rt, OntologyRuntime):
-        raise TypeError(f"{resolved_factory}() did not return an OntologyRuntime instance")
-
-    ephemeral = ":memory:" in rt.db_url or "mode=memory" in rt.db_url
-    if mode == "live" and ephemeral:
-        rt.close()
-        raise GovernanceViolationError(
-            f"Factory {resolved_factory!r} returned an in-memory runtime ({rt.db_url!r}) "
-            "despite requesting persistent 'live' mode.",
-            code="PERSISTENCE_NOT_SUPPORTED",
-        )
-
-    return rt, resolved_factory, ephemeral
+    """Recursively redact any masked field keys inside params/diffs/results."""
+    return redact_masked_data(obj, masked_keys=masked_keys)
 
 
 class M0SessionWorker:
@@ -344,9 +243,18 @@ class M0SessionWorker:
                 "unmasked=True is forbidden in oo-m0 unless started with --allow-admin",
                 code="UNMASKED_FORBIDDEN",
             )
+        raw_init_rls = {str(k): str(v) for k, v in dict(init_cfg.get("rls_tags") or {}).items()}
+        if any(str(v).strip() == "*" for v in raw_init_rls.values()):
+            if self.surface in ("public", "mailbox") or not self.allow_admin or raw_role != "admin":
+                self.runtime.close()
+                raise PermissionDeniedError(
+                    "Wildcard rls_tags='*' is forbidden for non-admin sessions",
+                    code="WILDCARD_RLS_FORBIDDEN",
+                )
 
         self.gateway: RuntimeGateway | None = None
         self.actor_display_name: str = ""
+        self._preview_param_store: dict[str, dict[str, Any]] = {}
         if self.surface == "public":
             if not self.runtime.ontology.public_services and not self.runtime.ontology.public_roles:
                 self.runtime.close()
@@ -398,10 +306,10 @@ class M0SessionWorker:
             self.sdk = self.runtime.osdk(self.actor)
         else:
             role = raw_role
-            if role == "admin" and not self.allow_admin:
+            if role in RESERVED_SYSTEM_ROLES and (role != "admin" or not self.allow_admin):
                 self.runtime.close()
                 raise PermissionDeniedError(
-                    "Role 'admin' is forbidden in oo-m0 unless started with --allow-admin",
+                    f"Reserved system role {role!r} is forbidden in oo-m0 unless role='admin' with --allow-admin",
                     code="ADMIN_ROLE_FORBIDDEN",
                 )
             if role != "admin" and role not in self.runtime.ontology.roles:
@@ -457,7 +365,10 @@ class M0SessionWorker:
 
     def _actor_labels_map(self) -> dict[str, str]:
         try:
-            return {a.actor_id: a.display_name for a in self.runtime.actors.list(include_disabled=True)}
+            return {
+                a.actor_id: a.display_name
+                for a in self.runtime.actors.list(include_disabled=True, by_actor=self.actor)
+            }
         except Exception:
             return {}
 
@@ -469,6 +380,86 @@ class M0SessionWorker:
             out[aname] = self._display_label_from_doc(aspec.description, aname)
         return out
 
+    def _all_state_labels_map(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for ecls in self.runtime.ontology.entities.values():
+            for st, lbl in getattr(ecls, "__oo_state_labels__", {}).items():
+                if st not in out and lbl:
+                    out[str(st)] = str(lbl)
+        return out
+
+    def _state_labels_by_entity_map(self) -> dict[str, dict[str, str]]:
+        return {
+            en: {str(k): str(v) for k, v in getattr(ec, "__oo_state_labels__", {}).items() if v}
+            for en, ec in self.runtime.ontology.entities.items()
+            if getattr(ec, "__oo_state_labels__", None)
+        }
+
+    def _choice_labels_by_entity_map(self) -> dict[str, dict[str, dict[str, str]]]:
+        out: dict[str, dict[str, dict[str, str]]] = {}
+        for en, ec in self.runtime.ontology.entities.items():
+            fmap = {fn: dict(fm.choice_labels) for fn, fm in ec.__oo_fields__.items() if getattr(fm, "choice_labels", None)}
+            if fmap:
+                out[en] = fmap
+        return out
+
+    def _all_flat_field_labels(self) -> dict[str, str]:
+        flat: dict[str, str] = {}
+        for fld_map in self._all_field_labels_map().values():
+            for k, v in fld_map.items():
+                if k not in flat and v != k:
+                    flat[k] = v
+        return flat
+
+    def _action_return_field_labels(self, aspec: Any) -> dict[str, str]:
+        lbls = self._all_flat_field_labels()
+        if aspec is not None:
+            ret_tp = getattr(aspec, "return_type", None)
+            if ret_tp is None and aspec.service_cls is not None and aspec.method_name:
+                sspec = self.runtime.ontology.services.get(aspec.service_cls.__name__)
+                ospec = sspec.operations.get(aspec.method_name) if sspec else None
+                ret_tp = ospec.return_type if ospec else None
+            lbls.update(_extract_return_field_labels(ret_tp))
+        return lbls
+
+    def _action_requires_confirm(self, aspec: Any, ecls: type[Any] | None = None) -> bool:
+        if aspec is None:
+            return False
+        if bool(getattr(aspec, "requires_confirm", False)) or _is_destructive_method(aspec.method_name):
+            return True
+        if self.runtime.ontology._extract_service_outbox_dispatches(aspec.fn):
+            return True
+        target_cls = ecls or aspec.entity_cls
+        if target_cls is not None and getattr(target_cls, "__oo_transitions__", None):
+            transitions = target_cls.__oo_transitions__
+            target_states = _infer_action_target_states(aspec.fn, target_cls.__oo_status_field__)
+            if target_states and any(st in transitions and len(transitions[st]) == 0 for st in target_states):
+                return True
+        return False
+
+    def _format_staged_outbox(self, staged: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        flat_lbls = self._all_flat_field_labels()
+        out: list[dict[str, Any]] = []
+        for item in staged:
+            rec = dict(item)
+            sname = str(rec.get("target") or rec.get("service_name") or "")
+            oname = str(rec.get("operation") or "")
+            rec["service_name"] = sname
+            sspec = self.runtime.ontology.service_interfaces.get(sname)
+            param_labels = dict(flat_lbls)
+            if sspec is not None:
+                rec["service_label"] = self._display_label_from_doc(sspec.description, sname)
+                ospec = sspec.operations.get(oname)
+                if ospec is not None:
+                    rec["operation_label"] = self._display_label_from_doc(ospec.description, oname)
+                    for fk, finfo in ospec.input_model.model_fields.items():
+                        desc = (finfo.description or finfo.title or "").strip()
+                        if desc:
+                            param_labels[fk] = desc
+            rec["param_labels"] = param_labels
+            out.append(rec)
+        return out
+
     def _ontology_display_label(self) -> str:
         raw = str(self.runtime.ontology.name or "").strip()
         desc = str(getattr(self.runtime.ontology, "description", "") or "").strip()
@@ -476,19 +467,25 @@ class M0SessionWorker:
             return self._display_label_from_doc(desc, raw)
         return raw
 
-    _PERSON_NAME_KEYS = (
-        "technician_name",
-        "assignee_name",
-        "operator_name",
-        "handler_name",
-        "worker_name",
-        "engineer_name",
-        "staff_name",
-    )
+    _NON_PERSON_NAME_KEYS = frozenset({
+        "entity_name", "file_name", "doc_name", "item_name", "company_name", "org_name",
+        "account_name", "bank_name", "project_name", "department_name", "group_name",
+        "service_name", "role_name", "display_name", "full_name", "short_name",
+        "first_name", "last_name", "user_name",
+    })
+
+    @classmethod
+    def _is_person_name_key(cls, key: str) -> bool:
+        low = str(key or "").strip().lower()
+        return low.endswith("_name") and low not in cls._NON_PERSON_NAME_KEYS
 
     def _actor_name_to_id_map(self) -> dict[str, str]:
         try:
-            return {a.display_name: a.actor_id for a in self.runtime.actors.list(include_disabled=True) if a.display_name}
+            return {
+                a.display_name: a.actor_id
+                for a in self.runtime.actors.list(include_disabled=True, by_actor=self.actor)
+                if a.display_name
+            }
         except Exception:
             return {}
 
@@ -498,12 +495,13 @@ class M0SessionWorker:
             if explicit:
                 return explicit
             payload_obj = wi_obj_or_dict.get("payload") if isinstance(wi_obj_or_dict.get("payload"), Mapping) else {}
-            for k in self._PERSON_NAME_KEYS:
-                cand = str(wi_obj_or_dict.get(k) or payload_obj.get(k) or "").strip()
-                if cand:
-                    lookup = name_to_id if name_to_id is not None else self._actor_name_to_id_map()
-                    if cand in lookup:
-                        return lookup[cand]
+            lookup = name_to_id if name_to_id is not None else self._actor_name_to_id_map()
+            for container in (wi_obj_or_dict, payload_obj):
+                for k, v in container.items():
+                    if self._is_person_name_key(str(k)):
+                        cand = str(v or "").strip()
+                        if cand and cand in lookup:
+                            return lookup[cand]
             return ""
         explicit = str(getattr(wi_obj_or_dict, "assignee_actor_id", "") or "").strip()
         if explicit:
@@ -511,20 +509,28 @@ class M0SessionWorker:
         payload_obj = getattr(wi_obj_or_dict, "payload", None)
         payload_map = payload_obj if isinstance(payload_obj, Mapping) else {}
         lookup = name_to_id if name_to_id is not None else self._actor_name_to_id_map()
-        for k in self._PERSON_NAME_KEYS:
-            cand = str(getattr(wi_obj_or_dict, k, "") or payload_map.get(k) or "").strip()
-            if cand and cand in lookup:
-                return lookup[cand]
+        for k in list(getattr(type(wi_obj_or_dict), "__oo_fields__", {}).keys()):
+            if self._is_person_name_key(k):
+                cand = str(getattr(wi_obj_or_dict, k, "") or "").strip()
+                if cand and cand in lookup:
+                    return lookup[cand]
+        for k, v in payload_map.items():
+            if self._is_person_name_key(str(k)):
+                cand = str(v or "").strip()
+                if cand and cand in lookup:
+                    return lookup[cand]
         return ""
 
     def _active_actor_workloads(self) -> dict[str, int]:
-        """Count active (OPEN/IN_PROGRESS) WorkItems currently assigned to or claimed by each actor."""
+        """Count active (OPEN/IN_PROGRESS) WorkItems visible to self.actor."""
         counts: dict[str, int] = {}
         try:
             name_to_id = self._actor_name_to_id_map()
             with self.runtime._session_factory() as session:
                 rows = session.query(WorkItem).filter(WorkItem.status.in_(("OPEN", "IN_PROGRESS"))).all()
                 for wi in rows:
+                    if not self.runtime._rls_allows(self.actor, wi):
+                        continue
                     who = str(getattr(wi, "claimed_by", "") or "").strip() or self._infer_workitem_assignee_id(wi, name_to_id)
                     if who:
                         counts[who] = counts.get(who, 0) + 1
@@ -681,6 +687,7 @@ class M0SessionWorker:
             }
             card = build_role_card(
                 ontology=self.runtime.ontology.name,
+                ontology_label=self._ontology_display_label(),
                 session_id=self.session_id,
                 mode="sandbox" if self.mode == "sandbox" else "live",
                 clock_now=self._card_clock_now(),
@@ -692,7 +699,7 @@ class M0SessionWorker:
                 readonly_ops=readonly_ops,
                 entities=[],
             )
-            card["title"] = f"{self.runtime.ontology.name} · 公开服务台"
+            card["title"] = f"{self._ontology_display_label()} · 公开服务台"
             return card
 
         role_spec = self.runtime.ontology.roles.get(self.actor.role)
@@ -780,30 +787,49 @@ class M0SessionWorker:
                     "name": tool["name"],
                     "kind": kind,
                     "description": tool["description"],
+                    "requires_confirm": self._action_requires_confirm(aspec),
                     "input_schema": in_schema,
                 }
             )
 
         readonly_ops: list[dict[str, Any]] = []
+        scoped_ext_targets = {
+            t for r in self.runtime.ontology.roles.values() for t in r.can_delegate_to
+        }
         for sname, sspec in sorted(self.runtime.ontology.services.items()):
+            svc_lbl = self._display_label_from_doc(sspec.description, sname)
             for oname, ospec in sorted(sspec.operations.items()):
-                if ospec.readonly:
-                    readonly_ops.append(
-                        {
-                            "service": sname,
-                            "operation": oname,
-                            "kind": "internal_service",
-                            "description": ospec.description,
-                            "input_schema": ospec.input_schema(),
-                        }
-                    )
+                if not ospec.readonly:
+                    continue
+                if not self.runtime.ontology.is_service_op_allowed(self.actor.role, sspec, ospec, role_spec=role_spec):
+                    continue
+                readonly_ops.append(
+                    {
+                        "service": sname,
+                        "service_label": svc_lbl,
+                        "operation": oname,
+                        "display_label": self._display_label_from_doc(ospec.description, f"{svc_lbl}·{oname}"),
+                        "kind": "internal_service",
+                        "description": ospec.description,
+                        "input_schema": ospec.input_schema(),
+                    }
+                )
         for sname, sspec in sorted(self.runtime.ontology.service_interfaces.items()):
+            if (
+                self.actor.role != "admin"
+                and sname in scoped_ext_targets
+                and (role_spec is None or sname not in role_spec.can_delegate_to)
+            ):
+                continue
+            svc_lbl = self._display_label_from_doc(sspec.description, sname)
             for oname, ospec in sorted(sspec.operations.items()):
                 if ospec.readonly:
                     readonly_ops.append(
                         {
                             "service": sname,
+                            "service_label": svc_lbl,
                             "operation": oname,
+                            "display_label": self._display_label_from_doc(ospec.description, f"{svc_lbl}·{oname}"),
                             "kind": "external_service",
                             "description": ospec.description,
                             "input_schema": ospec.input_schema(),
@@ -853,12 +879,14 @@ class M0SessionWorker:
                     except Exception:
                         p_cnt = 0
                     if p_cnt > 0:
+                        st_lbl_map = getattr(ecls, "__oo_state_labels__", {}) or {}
                         pending_summary.append(
                             {
                                 "entity": ename,
                                 "entity_label": entity_labels_map.get(ename) or ename,
                                 "status_field": st_field,
                                 "status": init_st,
+                                "status_label": str(st_lbl_map.get(init_st) or ""),
                                 "count": p_cnt,
                             }
                         )
@@ -917,8 +945,9 @@ class M0SessionWorker:
     }
 
     def _entity_field_specs(self, ecls: type[Any]) -> dict[str, dict[str, Any]]:
-        return {
-            fname: {
+        out: dict[str, dict[str, Any]] = {}
+        for fname, fmeta in ecls.__oo_fields__.items():
+            spec: dict[str, Any] = {
                 "type": str(fmeta.base_type.__name__ if isinstance(fmeta.base_type, type) else fmeta.base_type),
                 "nullable": fmeta.nullable,
                 "masked": fname in ecls.__oo_masked__,
@@ -926,8 +955,10 @@ class M0SessionWorker:
                 "ref_target": fmeta.ref_target.__name__ if isinstance(fmeta.ref_target, type) else fmeta.ref_target,
                 "description": fmeta.description or self._COMMON_FIELD_ZH.get(fname, ""),
             }
-            for fname, fmeta in ecls.__oo_fields__.items()
-        }
+            if getattr(fmeta, "choice_labels", None):
+                spec["choice_labels"] = dict(fmeta.choice_labels)
+            out[fname] = spec
+        return out
 
     def _ref_pk_map(self) -> dict[str, str]:
         return {ename: ecls.primary_key_name() for ename, ecls in self.runtime.ontology.entities.items()}
@@ -1168,19 +1199,17 @@ class M0SessionWorker:
                         "type": str(cm.base_type.__name__ if isinstance(cm.base_type, type) else cm.base_type),
                         "masked": cf in child_masked,
                         "ref_target": cm.ref_target.__name__ if isinstance(cm.ref_target, type) else cm.ref_target,
+                        **({"choice_labels": dict(cm.choice_labels)} if getattr(cm, "choice_labels", None) else {}),
                     }
                     for cf, cm in child_cls.__oo_fields__.items()
                     if cf != fname and cf not in skip_cols and cf not in wi_plumbing
                 ]
-                # Drop duplicate claimed_by if WorkItem already has technician_name with same display value
-                if is_wi_child and any(c["name"] == "technician_name" for c in child_cols):
-                    child_cols = [c for c in child_cols if c["name"] != "claimed_by"]
                 # Keep status right after PK in child tables too
                 st_idx = next((i for i, c in enumerate(child_cols) if c["name"] == "status"), None)
                 if st_idx is not None and st_idx > 1:
                     child_cols.insert(1, child_cols.pop(st_idx))
                 safe_rows = [
-                    {k: ("***" if k in child_masked else v) for k, v in r.items()}
+                    dict(r) if self.actor.unmasked else {k: ("***" if k in child_masked else v) for k, v in r.items()}
                     for r in raw_rows
                 ]
                 child_ref_labels = self._resolve_ref_labels_for_rows(child_cls, safe_rows)
@@ -1224,6 +1253,7 @@ class M0SessionWorker:
                         "rows": safe_rows,
                         "count": len(safe_rows),
                         "ref_labels": child_ref_labels,
+                        "state_labels": dict(getattr(child_cls, "__oo_state_labels__", {}) or {}),
                     }
                 )
         tables.sort(key=lambda t: (0 if t["count"] > 0 else 1, t["entity_type"]))
@@ -1293,7 +1323,7 @@ class M0SessionWorker:
                             "to_target": to_tgt,
                             "to_target_label": str(role_lbls.get(to_tgt) or to_tgt),
                             "claimed_by": claimed,
-                            "claimed_by_label": str(act_lbls.get(claimed) or row.get("technician_name") or ""),
+                            "claimed_by_label": str(act_lbls.get(claimed) or ""),
                             "resolution": res_text,
                             "fields": fields_out,
                             "raw_result_payload": dict(rp),
@@ -1402,6 +1432,13 @@ class M0SessionWorker:
         raw_code = str(getattr(exc, "code", type(exc).__name__))
         raw_msg = str(exc)
         low = raw_msg.lower()
+        if raw_code == "STATE_DRIFT_SINCE_DRY_RUN" or "state drifted since dry_run" in low:
+            return (
+                "STATE_DRIFT_SINCE_DRY_RUN",
+                "单据数据在您预演后已被他人更新，为防止并发覆盖，本次提交已自动拦截。请核对最新单据状态后重新预演并提交。",
+            )
+        if raw_code == "PARAMS_HASH_MISMATCH":
+            return ("PARAMS_HASH_MISMATCH", "提交参数与预演快照不一致，请重新预演核对后再提交。")
         if "unique constraint failed" in low or "integrityerror" in low:
             return (
                 "DUPLICATE_KEY",
@@ -1413,20 +1450,18 @@ class M0SessionWorker:
         flat_fld_labels = dict(field_labels or {})
 
         _val_zh = {
-            "shop": "商铺",
-            "equipment": "设备",
             "low": "低",
             "normal": "普通",
             "urgent": "紧急",
             "high": "高",
             "open": "待处理",
-            "dispatched": "已派单",
             "in_progress": "处理中",
-            "resolved": "已完工",
-            "closed": "已关单",
+            "completed": "已完成",
+            "rejected": "已驳回",
             "cancelled": "已取消",
             "draft": "草稿",
             "confirmed": "已确认",
+            "approved": "已批准",
         }
         m_inv = re.search(r"Invalid\s+([a-zA-Z0-9_]+)\s+['\"]([^'\"]*)['\"];\s*expected one of\s*\(([^)]+)\)", raw_msg)
         if m_inv:
@@ -1492,6 +1527,8 @@ class M0SessionWorker:
                 prop["description"] = str(h["description"])
             if h.get("choices") and "enum" not in prop:
                 prop["enum"] = list(h["choices"])
+            if h.get("choice_labels") and "x-oo-choice-labels" not in prop:
+                prop["x-oo-choice-labels"] = dict(h["choice_labels"])
             if h.get("auto_id"):
                 prop["x-oo-auto-generated"] = True
                 prop["x-oo-auto-prefix"] = str(h["auto_id"].get("prefix") or "")
@@ -1503,6 +1540,19 @@ class M0SessionWorker:
                 prop["x-oo-options"] = self._query_ref_options(str(ref_ent))
             if h.get("advanced"):
                 prop["x-oo-advanced"] = True
+            if pname in self._all_masked:
+                prop["x-oo-masked"] = True
+
+        # Enrich nested $defs Value schemas with x-oo-options for Ref[T] subfields
+        defs = schema.get("$defs")
+        if isinstance(defs, dict) and self.surface != "public":
+            for def_schema in defs.values():
+                dprops = def_schema.get("properties") if isinstance(def_schema, dict) else None
+                if not isinstance(dprops, dict):
+                    continue
+                for sub_prop in dprops.values():
+                    if isinstance(sub_prop, dict) and sub_prop.get("x-oo-ref-entity") and "x-oo-options" not in sub_prop:
+                        sub_prop["x-oo-options"] = self._query_ref_options(str(sub_prop["x-oo-ref-entity"]))
 
         # Enrich personnel / assignee parameters from Runtime ActorDirectory (dropdown options)
         if self.surface == "role":
@@ -1516,23 +1566,15 @@ class M0SessionWorker:
                     continue
                 low = pname.lower()
                 is_actor_id_param = low == "assignee_actor_id" or low.endswith("_actor_id")
-                is_person_name_param = low in (
-                    "technician_name",
-                    "assignee_name",
-                    "operator_name",
-                    "handler_name",
-                    "worker_name",
-                    "engineer_name",
-                    "staff_name",
-                )
+                is_person_name_param = self._is_person_name_key(low)
                 if not (is_actor_id_param or (is_person_name_param and dispatched_targets)):
                     continue
                 cand_actors = []
                 if dispatched_targets:
                     for tgt in dispatched_targets:
-                        cand_actors.extend(self.runtime.actors.list(target_name=tgt))
+                        cand_actors.extend(self.runtime.actors.list(target_name=tgt, by_actor=self.actor))
                 if not cand_actors and is_actor_id_param:
-                    cand_actors = self.runtime.actors.list()
+                    cand_actors = self.runtime.actors.list(by_actor=self.actor)
                 if cand_actors:
                     workloads = self._active_actor_workloads()
                     prop["x-oo-ref-entity"] = "__actor__"
@@ -1682,6 +1724,7 @@ class M0SessionWorker:
                 continue
             seen_names.add(aspec.name)
             destructive = _is_destructive_method(aspec.method_name)
+            req_confirm = self._action_requires_confirm(aspec, ecls)
             desc = aspec.description
             if is_work_item and aspec.method_name in ("start", "release", "complete", "reject", "cancel"):
                 _wi_descs = {
@@ -1718,7 +1761,7 @@ class M0SessionWorker:
                 "action": aspec.name,
                 "description": desc,
                 "style": "danger" if destructive else "primary",
-                "requires_confirm": destructive,
+                "requires_confirm": req_confirm,
                 "prefill": prefill_map,
                 "input_schema": enriched_schema,
             }
@@ -1776,7 +1819,7 @@ class M0SessionWorker:
             extras.append(
                 CardActionIntent(
                     id=f"sim_complete_{item_id}",
-                    label=f"🧪 沙盘模拟「{to_target}」回传完工",
+                    label=f"🧪 沙盘模拟「{to_target}」回传完成回执",
                     style="primary",
                     execution=CardExecution(
                         tool="work_items",
@@ -1786,7 +1829,7 @@ class M0SessionWorker:
                             "item_id": item_id,
                         },
                     ),
-                    fallback_prompt=f"在沙盘模式下模拟 {to_target} 回传完工 {item_id}",
+                    fallback_prompt=f"在沙盘模式下模拟 {to_target} 回传完成回执 {item_id}",
                     requires_confirm=True,
                 )
             )
@@ -1842,38 +1885,6 @@ class M0SessionWorker:
             if self.emit_cards:
                 out_pub["card"] = self._build_role_workbench_card()
             return out_pub
-
-        if self.surface == "mailbox":
-            aspec = self.runtime.ontology.agent_interfaces.get(self.actor.role)
-            inbox = self.sdk.work_items.open(to_target=self.actor.role)
-            out_mb: dict[str, Any] = {
-                "ontology_name": self.runtime.ontology.name,
-                "ontology_label": self._ontology_display_label(),
-                "surface": "mailbox",
-                "ontology_aware": False,
-                "factory": self.resolved_factory,
-                "mode": self.mode,
-                "db_url": self.runtime.db_url,
-                "ephemeral_in_memory": self.ephemeral_in_memory,
-                "actor": {
-                    "actor_id": self.actor.actor_id,
-                    "display_name": self.actor_display_name,
-                    "role": self.actor.role,
-                    "rls_tags": dict(self.actor.rls_tags),
-                    "unmasked": False,
-                },
-                "target_summary": {
-                    "name": self.actor.role,
-                    "display_name": self._display_label_from_doc(aspec.description if aspec else "", self.actor.role),
-                    "description": aspec.description if aspec else self.actor.role,
-                    "trust": aspec.trust if aspec else "organ",
-                },
-                "open_work_items_count": len(inbox),
-                "clock_now": self._card_clock_now(),
-            }
-            if self.emit_cards:
-                out_mb["card"] = self._build_mailbox_workbench_card()
-            return out_mb
 
         role_spec = self.runtime.ontology.roles.get(self.actor.role)
         inbox = self.sdk.work_items.open(
@@ -1961,38 +1972,6 @@ class M0SessionWorker:
                 out_pub["card"] = self._build_role_workbench_card()
             return out_pub
 
-        if self.surface == "mailbox":
-            aspec = self.runtime.ontology.agent_interfaces.get(self.actor.role)
-            inbox = self.sdk.work_items.open(to_target=self.actor.role)
-            out_mb: dict[str, Any] = {
-                "ontology_name": self.runtime.ontology.name,
-                "ontology_label": self._ontology_display_label(),
-                "surface": "mailbox",
-                "ontology_aware": False,
-                "factory": self.resolved_factory,
-                "mode": self.mode,
-                "db_url": self.runtime.db_url,
-                "ephemeral_in_memory": self.ephemeral_in_memory,
-                "actor": {
-                    "actor_id": self.actor.actor_id,
-                    "display_name": self.actor_display_name,
-                    "role": self.actor.role,
-                    "rls_tags": dict(self.actor.rls_tags),
-                    "unmasked": False,
-                },
-                "target_summary": {
-                    "name": self.actor.role,
-                    "display_name": self._display_label_from_doc(aspec.description if aspec else "", self.actor.role),
-                    "description": aspec.description if aspec else self.actor.role,
-                    "trust": aspec.trust if aspec else "organ",
-                },
-                "open_work_items_count": len(inbox),
-                "clock_now": self._card_clock_now(),
-            }
-            if self.emit_cards:
-                out_mb["card"] = self._build_mailbox_workbench_card()
-            return out_mb
-
         role_spec = self.runtime.ontology.roles.get(self.actor.role)
         entities_view: dict[str, Any] = {}
         for ename, ecls in sorted(self.runtime.ontology.entities.items()):
@@ -2012,7 +1991,14 @@ class M0SessionWorker:
             }
 
         readonly_services: list[dict[str, Any]] = []
+        scoped_ext = {t for r in self.runtime.ontology.roles.values() for t in r.can_delegate_to}
         for sname, sspec in sorted(self.runtime.ontology.service_interfaces.items()):
+            if (
+                self.actor.role != "admin"
+                and sname in scoped_ext
+                and (role_spec is None or sname not in role_spec.can_delegate_to)
+            ):
+                continue
             for op_name, op_spec in sorted(sspec.operations.items()):
                 if op_spec.readonly:
                     readonly_services.append(
@@ -2225,6 +2211,7 @@ class M0SessionWorker:
                     entity_labels=self._entity_labels_map(),
                     state_labels=getattr(actual_cls, "__oo_state_labels__", None),
                     role_labels=self._role_labels_map(),
+                    unmasked=self.actor.unmasked,
                 )
             else:
                 out_q["card"] = build_entity_table_card(
@@ -2250,8 +2237,23 @@ class M0SessionWorker:
                     entity_label=self._entity_display_label(target_cls),
                     state_labels=getattr(target_cls, "__oo_state_labels__", None),
                     role_labels=self._role_labels_map(),
+                    unmasked=self.actor.unmasked,
                 )
         return out_q
+
+    def _svc_card_base(self, *, unmasked: bool | None = None) -> dict[str, Any]:
+        return {
+            "ontology": self.runtime.ontology.name,
+            "ontology_label": self._ontology_display_label(),
+            "session_id": self.session_id,
+            "mode": "sandbox" if self.mode == "sandbox" else "live",
+            "clock_now": self._card_clock_now(),
+            "actor": self._card_actor(),
+            "masked_fields": self._all_masked,
+            "unmasked": self.actor.unmasked if unmasked is None else unmasked,
+            "role_labels": self._role_labels_map(),
+            "state_labels": self._all_state_labels_map(),
+        }
 
     def _build_rejected_service_card(
         self,
@@ -2263,18 +2265,9 @@ class M0SessionWorker:
         t_kind: Literal["service_op", "entity_action", "external_readonly"] = (
             "service_op" if (aspec is not None and aspec.service_cls is not None) else "entity_action"
         )
-        flat_lbls: dict[str, str] = {}
-        for fld_map in self._all_field_labels_map().values():
-            for k, v in fld_map.items():
-                if k not in flat_lbls and v != k:
-                    flat_lbls[k] = v
-        err_code, err_msg = self._friendly_error(exc, field_labels=flat_lbls)
+        err_code, err_msg = self._friendly_error(exc, field_labels=self._all_flat_field_labels())
         return build_service_card(
-            ontology=self.runtime.ontology.name,
-            session_id=self.session_id,
-            mode="sandbox" if self.mode == "sandbox" else "live",
-            clock_now=self._card_clock_now(),
-            actor=self._card_actor(),
+            **self._svc_card_base(),
             phase="rejected",
             target_name=action_name,
             target_kind=t_kind,
@@ -2284,10 +2277,7 @@ class M0SessionWorker:
             run_id=getattr(exc, "run_id", None),
             error={"code": err_code, "message": err_msg},
             input_schema=self._enrich_action_schema(aspec.json_schema(), aspec) if aspec is not None else None,
-            masked_fields=self._all_masked,
-            unmasked=self.actor.unmasked,
-            role_labels=self._role_labels_map(),
-            ontology_label=self._ontology_display_label(),
+            requires_confirm=self._action_requires_confirm(aspec),
         )
 
     def _assert_public_action_allowed(self, action_name: str) -> None:
@@ -2317,6 +2307,9 @@ class M0SessionWorker:
         action_params = dict(params.get("params") or {})
         expected_hash = params.get("expected_params_hash")
         expected_diff_hash = params.get("expected_diff_hash")
+        if expected_hash and str(expected_hash) in self._preview_param_store:
+            stored_params = self._preview_param_store[str(expected_hash)]
+            action_params = restore_masked_placeholders(action_params, stored_params)
         if not expected_hash:
             action_params = self._fill_auto_id_params(action_name, action_params)
         try:
@@ -2329,32 +2322,70 @@ class M0SessionWorker:
                         code="PARAMS_HASH_MISMATCH",
                     )
             before_n = len(self.runtime.dispatch_log)
-            res = self.sdk.actions.invoke(
-                action_name,
-                expected_diff_hash=str(expected_diff_hash) if expected_diff_hash else None,
-                **action_params,
-            )
+            if self.surface == "public" and self.gateway is not None:
+                aspec_pub = self.runtime.ontology.actions.get(action_name)
+                assert aspec_pub is not None and aspec_pub.service_cls is not None
+                sname_pub = aspec_pub.service_cls.__name__
+                oname_pub = aspec_pub.method_name or ""
+                op_spec_pub = self.runtime.ontology.services[sname_pub].operations[oname_pub]
+                if op_spec_pub.is_webhook:
+                    gw_res = self.gateway.deliver_webhook(
+                        sname_pub,
+                        oname_pub,
+                        idempotency_key=params.get("idempotency_key"),
+                        **action_params,
+                    )
+                else:
+                    gw_res = self.gateway.invoke_service(
+                        sname_pub,
+                        oname_pub,
+                        expected_diff_hash=str(expected_diff_hash) if expected_diff_hash else None,
+                        **action_params,
+                    )
+                res_run_id = gw_res.run_id
+                res_diff_hash = None
+                res_staged_outbox: list[dict[str, Any]] = []
+                result_dict: dict[str, Any] = {
+                    "action": action_name,
+                    "run_id": res_run_id,
+                    "return_value": _json_safe(gw_res.result),
+                    "diff": [],
+                    "diff_hash": None,
+                    "staged_outbox": [],
+                }
+            else:
+                res = self.sdk.actions.invoke(
+                    action_name,
+                    expected_diff_hash=str(expected_diff_hash) if expected_diff_hash else None,
+                    **action_params,
+                )
+                res_run_id = res.run_id
+                res_diff_hash = res.diff_hash
+                res_staged_outbox = list(res.staged_outbox or ())
+                result_dict = res.model_dump(mode="json")
         except Exception as exc:
             if self.emit_cards:
                 setattr(exc, "_oo_card", self._build_rejected_service_card(action_name, action_params, exc))
             raise
+        if expected_hash:
+            self._preview_param_store.pop(str(expected_hash), None)
         dispatched = list(self.runtime.dispatch_log[before_n:])
-        result_dict = res.model_dump(mode="json")
         if not self.actor.unmasked:
             result_dict = _redact_masked(result_dict, self._all_masked)
         enriched_dispatched = self._enrich_post_commit_dispatches(dispatched, result_dict.get("diff") or ())
-        out: dict[str, Any] = {"result": result_dict, "dispatched": enriched_dispatched or dispatched}
+        formatted_outbox = self._format_staged_outbox(res_staged_outbox)
+        out: dict[str, Any] = {
+            "result": result_dict,
+            "dispatched": enriched_dispatched or dispatched,
+            "staged_outbox": formatted_outbox,
+        }
         if self.emit_cards:
             aspec = self.runtime.ontology.actions.get(action_name)
             t_kind: Literal["service_op", "entity_action", "external_readonly"] = (
                 "service_op" if (aspec is not None and aspec.service_cls is not None) else "entity_action"
             )
             out["card"] = build_service_card(
-                ontology=self.runtime.ontology.name,
-                session_id=self.session_id,
-                mode="sandbox" if self.mode == "sandbox" else "live",
-                clock_now=self._card_clock_now(),
-                actor=self._card_actor(),
+                **self._svc_card_base(),
                 phase="committed",
                 target_name=action_name,
                 target_kind=t_kind,
@@ -2362,18 +2393,20 @@ class M0SessionWorker:
                 description=aspec.description if aspec else action_name,
                 params=action_params,
                 return_value=result_dict.get("return_value"),
-                run_id=result_dict.get("run_id"),
+                return_field_labels=self._action_return_field_labels(aspec),
+                run_id=res_run_id,
                 raw_diffs=result_dict.get("diff") or (),
                 dispatched=enriched_dispatched or dispatched,
                 input_schema=self._enrich_action_schema(aspec.json_schema(), aspec) if aspec is not None else None,
-                masked_fields=self._all_masked,
-                unmasked=self.actor.unmasked,
                 ref_pk_map=self._ref_pk_map(),
                 work_item_types=self._work_item_types(),
                 entity_labels=self._entity_labels_map(),
                 field_labels=self._all_field_labels_map(),
-                role_labels=self._role_labels_map(),
-                ontology_label=self._ontology_display_label(),
+                diff_hash=res_diff_hash,
+                staged_outbox=formatted_outbox,
+                requires_confirm=self._action_requires_confirm(aspec),
+                state_labels_by_entity=self._state_labels_by_entity_map(),
+                choice_labels_by_entity=self._choice_labels_by_entity_map(),
             )
         return out
 
@@ -2383,6 +2416,7 @@ class M0SessionWorker:
         form_only = bool(params.get("form_only", False))
         aspec = self.runtime.ontology.actions.get(action_name)
         in_schema = self._enrich_action_schema(aspec.json_schema(), aspec) if aspec is not None else None
+        req_confirm = self._action_requires_confirm(aspec)
         t_kind: Literal["service_op", "entity_action", "external_readonly"] = (
             "service_op" if (aspec is not None and aspec.service_cls is not None) else "entity_action"
         )
@@ -2393,11 +2427,7 @@ class M0SessionWorker:
             out_form: dict[str, Any] = {"form": True, "action": action_name, "input_schema": in_schema}
             if self.emit_cards:
                 out_form["card"] = build_service_card(
-                    ontology=self.runtime.ontology.name,
-                    session_id=self.session_id,
-                    mode="sandbox" if self.mode == "sandbox" else "live",
-                    clock_now=self._card_clock_now(),
-                    actor=self._card_actor(),
+                    **self._svc_card_base(),
                     phase="form",
                     target_name=action_name,
                     target_kind=t_kind,
@@ -2405,10 +2435,7 @@ class M0SessionWorker:
                     description=aspec.description,
                     params=action_params,
                     input_schema=in_schema,
-                    masked_fields=self._all_masked,
-                    unmasked=self.actor.unmasked,
-                    role_labels=self._role_labels_map(),
-                    ontology_label=self._ontology_display_label(),
+                    requires_confirm=req_confirm,
                 )
             return out_form
         action_params = self._fill_auto_id_params(action_name, action_params)
@@ -2419,17 +2446,18 @@ class M0SessionWorker:
             if self.emit_cards:
                 setattr(exc, "_oo_card", self._build_rejected_service_card(action_name, action_params, exc))
             raise
+        p_hash = compute_params_hash(action_name, action_params)
+        self._preview_param_store[p_hash] = dict(action_params)
+        if len(self._preview_param_store) > 64:
+            self._preview_param_store.pop(next(iter(self._preview_param_store)))
         result_dict = res.model_dump(mode="json")
         if not self.actor.unmasked:
             result_dict = _redact_masked(result_dict, self._all_masked)
-        out: dict[str, Any] = {"dry_run": True, "result": result_dict}
+        formatted_outbox = self._format_staged_outbox(res.staged_outbox or ())
+        out: dict[str, Any] = {"dry_run": True, "result": result_dict, "staged_outbox": formatted_outbox}
         if self.emit_cards:
             out["card"] = build_service_card(
-                ontology=self.runtime.ontology.name,
-                session_id=self.session_id,
-                mode="sandbox" if self.mode == "sandbox" else "live",
-                clock_now=self._card_clock_now(),
-                actor=self._card_actor(),
+                **self._svc_card_base(),
                 phase="dry_run_preview",
                 target_name=action_name,
                 target_kind=t_kind,
@@ -2437,15 +2465,17 @@ class M0SessionWorker:
                 description=aspec.description if aspec else action_name,
                 params=action_params,
                 return_value=result_dict.get("return_value"),
+                return_field_labels=self._action_return_field_labels(aspec),
                 run_id=result_dict.get("run_id"),
                 raw_diffs=result_dict.get("diff") or (),
                 input_schema=in_schema,
-                masked_fields=self._all_masked,
-                unmasked=self.actor.unmasked,
                 entity_labels=self._entity_labels_map(),
                 field_labels=self._all_field_labels_map(),
-                role_labels=self._role_labels_map(),
-                ontology_label=self._ontology_display_label(),
+                diff_hash=res.diff_hash,
+                staged_outbox=formatted_outbox,
+                requires_confirm=req_confirm,
+                state_labels_by_entity=self._state_labels_by_entity_map(),
+                choice_labels_by_entity=self._choice_labels_by_entity_map(),
             )
         return out
 
@@ -2517,6 +2547,10 @@ class M0SessionWorker:
                     extra_interactions=wi_extras,
                     entity_label=self._entity_display_label(actual_cls),
                     entity_labels=self._entity_labels_map(),
+                    state_labels=getattr(actual_cls, "__oo_state_labels__", None),
+                    role_labels=self._role_labels_map(),
+                    ontology_label=self._ontology_display_label(),
+                    unmasked=self.actor.unmasked,
                 )
             return out_g
         if op in ("sandbox_simulate_start", "sandbox_simulate_complete", "sandbox_simulate_reject"):
@@ -2546,7 +2580,7 @@ class M0SessionWorker:
             if op == "sandbox_simulate_start":
                 res = sim_sdk.work_items.start(item_id)
             elif op == "sandbox_simulate_complete":
-                sim_resolution = str(params.get("resolution") or "沙盘模拟外勤完工回传")
+                sim_resolution = str(params.get("resolution") or "沙盘模拟外部回执完成")
                 sim_payload = params.get("result_payload")
                 if sim_payload is None:
                     rschema = self._work_item_result_schema(wi_dict_pre)
@@ -2589,16 +2623,17 @@ class M0SessionWorker:
                     wi_notice, wi_extras = self._work_item_card_extras(actual_cls, wi_after_dict)
                     sim_verb = {
                         "sandbox_simulate_start": "接单开工",
-                        "sandbox_simulate_complete": "回传完工",
+                        "sandbox_simulate_complete": "回传完成回执",
                         "sandbox_simulate_reject": "拒单",
                     }[op]
                     sim_hint = (
                         f"🧪 已在沙盘中模拟外部协作者「{to_target}」{sim_verb}。"
-                        "下一步：请点击下方「查看关联…」按钮返回原业务单据，核对并推进后续状态（如开工/完工/关单）。"
+                        "下一步：请点击下方「查看关联…」按钮返回原业务单据，核对并推进后续状态。"
                     )
                     combined_notice = f"{sim_hint} {wi_notice}".strip() if wi_notice else sim_hint
                     out_sim["card"] = build_entity_detail_card(
                         ontology=self.runtime.ontology.name,
+                        ontology_label=self._ontology_display_label(),
                         session_id=self.session_id,
                         mode="sandbox",
                         clock_now=self._card_clock_now(),
@@ -2619,6 +2654,9 @@ class M0SessionWorker:
                         extra_interactions=wi_extras,
                         entity_label=self._entity_display_label(actual_cls),
                         entity_labels=self._entity_labels_map(),
+                        state_labels=getattr(actual_cls, "__oo_state_labels__", None),
+                        role_labels=self._role_labels_map(),
+                        unmasked=self.actor.unmasked,
                     )
             return out_sim
         if self.surface == "mailbox":
@@ -2688,6 +2726,22 @@ class M0SessionWorker:
         in_schema: dict[str, Any] | None = None
         ret_field_labels: dict[str, str] = {}
 
+        def _enrich_ro_schema(raw_s: Mapping[str, Any] | None) -> dict[str, Any] | None:
+            if not isinstance(raw_s, Mapping):
+                return None
+            sc = json.loads(json.dumps(raw_s))
+            props = sc.get("properties")
+            if isinstance(props, dict):
+                flat_lbls = self._all_flat_field_labels()
+                for pk, prop in props.items():
+                    if not isinstance(prop, dict):
+                        continue
+                    if not prop.get("description") and pk in flat_lbls:
+                        prop["description"] = flat_lbls[pk]
+                    if self.surface != "public" and prop.get("x-oo-ref-entity") and "x-oo-options" not in prop:
+                        prop["x-oo-options"] = self._query_ref_options(str(prop["x-oo-ref-entity"]))
+            return sc
+
         if self.surface == "public":
             svc_spec = self.runtime.ontology.services.get(service)
             if svc_spec is None:
@@ -2709,31 +2763,8 @@ class M0SessionWorker:
                 )
             desc = op_spec.description
             t_kind = "service_op"
-            in_schema = op_spec.input_schema()
-            ret_field_labels = _extract_return_field_labels(op_spec.return_type)
-            if form_only:
-                resp_f: dict[str, Any] = {"form": True, "service": service, "operation": operation, "input_schema": in_schema}
-                if self.emit_cards:
-                    resp_f["card"] = build_service_card(
-                        ontology=self.runtime.ontology.name,
-                        session_id=self.session_id,
-                        mode="sandbox" if self.mode == "sandbox" else "live",
-                        clock_now=self._card_clock_now(),
-                        actor=self._card_actor(),
-                        phase="form",
-                        target_name=f"{service}.{operation}",
-                        target_kind=t_kind,
-                        readonly=True,
-                        description=desc,
-                        params=svc_params,
-                        input_schema=in_schema,
-                        masked_fields=self._all_masked,
-                        unmasked=False,
-                    )
-                return resp_f
-            assert self.gateway is not None
-            gw_res = self.gateway.invoke_service(service, operation, **svc_params)
-            out = gw_res.result
+            in_schema = _enrich_ro_schema(op_spec.input_schema())
+            ret_field_labels = {**self._all_flat_field_labels(), **_extract_return_field_labels(op_spec.return_type)}
         elif service in self.runtime.ontology.services:
             svc_spec = self.runtime.ontology.services[service]
             op_spec = svc_spec.operations.get(operation)
@@ -2743,65 +2774,48 @@ class M0SessionWorker:
                 )
             desc = op_spec.description
             t_kind = "service_op"
-            in_schema = op_spec.input_schema()
-            ret_field_labels = _extract_return_field_labels(op_spec.return_type)
-            if form_only:
-                resp_f = {"form": True, "service": service, "operation": operation, "input_schema": in_schema}
-                if self.emit_cards:
-                    resp_f["card"] = build_service_card(
-                        ontology=self.runtime.ontology.name,
-                        session_id=self.session_id,
-                        mode="sandbox" if self.mode == "sandbox" else "live",
-                        clock_now=self._card_clock_now(),
-                        actor=self._card_actor(),
-                        phase="form",
-                        target_name=f"{service}.{operation}",
-                        target_kind=t_kind,
-                        readonly=True,
-                        description=desc,
-                        params=svc_params,
-                        input_schema=in_schema,
-                        masked_fields=self._all_masked,
-                        unmasked=self.actor.unmasked,
-                    )
-                return resp_f
-            out = self.sdk.services.invoke(service, operation, **svc_params)
+            in_schema = _enrich_ro_schema(op_spec.input_schema())
+            ret_field_labels = {**self._all_flat_field_labels(), **_extract_return_field_labels(op_spec.return_type)}
         else:
             if service in self.runtime.ontology.service_interfaces:
                 op_s = self.runtime.ontology.service_interfaces[service].operations.get(operation)
                 if op_s is not None:
                     desc = op_s.description
-                    in_schema = op_s.input_model.model_json_schema()
-            if form_only:
-                resp_f = {"form": True, "service": service, "operation": operation, "input_schema": in_schema}
-                if self.emit_cards:
-                    resp_f["card"] = build_service_card(
-                        ontology=self.runtime.ontology.name,
-                        session_id=self.session_id,
-                        mode="sandbox" if self.mode == "sandbox" else "live",
-                        clock_now=self._card_clock_now(),
-                        actor=self._card_actor(),
-                        phase="form",
-                        target_name=f"{service}.{operation}",
-                        target_kind=t_kind,
-                        readonly=True,
-                        description=desc,
-                        params=svc_params,
-                        input_schema=in_schema,
-                        masked_fields=self._all_masked,
-                        unmasked=self.actor.unmasked,
-                    )
-                return resp_f
+                    in_schema = _enrich_ro_schema(op_s.input_model.model_json_schema())
+                    ret_field_labels = {
+                        **self._all_flat_field_labels(),
+                        **_extract_return_field_labels(getattr(op_s, "output_model", None)),
+                    }
+
+        if form_only:
+            resp_f: dict[str, Any] = {"form": True, "service": service, "operation": operation, "input_schema": in_schema}
+            if self.emit_cards:
+                resp_f["card"] = build_service_card(
+                    **self._svc_card_base(unmasked=(False if self.surface == "public" else self.actor.unmasked)),
+                    phase="form",
+                    target_name=f"{service}.{operation}",
+                    target_kind=t_kind,
+                    readonly=True,
+                    description=desc,
+                    params=svc_params,
+                    input_schema=in_schema,
+                )
+            return resp_f
+
+        if self.surface == "public":
+            assert self.gateway is not None
+            out = self.gateway.invoke_service(service, operation, **svc_params).result
+        elif service in self.runtime.ontology.services:
+            out = self.sdk.services.invoke(service, operation, **svc_params)
+        else:
             out = self.sdk.call_readonly(service, operation, **svc_params)
         safe_out = _json_safe(out)
+        if not self.actor.unmasked:
+            safe_out = _redact_masked(safe_out, self._all_masked)
         resp: dict[str, Any] = {"service": service, "operation": operation, "result": safe_out}
         if self.emit_cards:
             resp["card"] = build_service_card(
-                ontology=self.runtime.ontology.name,
-                session_id=self.session_id,
-                mode="sandbox" if self.mode == "sandbox" else "live",
-                clock_now=self._card_clock_now(),
-                actor=self._card_actor(),
+                **self._svc_card_base(),
                 phase="readonly_result",
                 target_name=f"{service}.{operation}",
                 target_kind=t_kind,
@@ -2811,36 +2825,19 @@ class M0SessionWorker:
                 return_value=safe_out,
                 return_field_labels=ret_field_labels,
                 input_schema=in_schema,
-                masked_fields=self._all_masked,
-                unmasked=self.actor.unmasked,
             )
         return resp
 
     def world_ops(self, params: Mapping[str, Any]) -> dict[str, Any]:
         op = str(params["op"])
+        if self.surface in ("public", "mailbox"):
+            raise PermissionDeniedError(
+                f"world_ops op={op!r} is forbidden on surface={self.surface!r}",
+                code="MAILBOX_SURFACE_ONTOLOGY_FORBIDDEN" if self.surface == "mailbox" else "PERMISSION_DENIED",
+            )
         if op == "ledger":
             limit = int(params.get("limit") or 50)
-            # Fetch a slightly wider window when filtering by role/actor so limit stays meaningful.
-            raw_entries = self.sdk.ledger(limit=min(limit * 4, 500) if self.actor.role != "admin" else limit)
-            filtered: list[dict[str, Any]] = []
-            for entry in raw_entries:
-                if self.actor.role != "admin":
-                    same_actor_or_role = (
-                        entry.get("actor_id") == self.actor.actor_id
-                        or entry.get("actor_role") == self.actor.role
-                    )
-                    if not same_actor_or_role:
-                        continue
-                    entry_rls = {str(k): str(v) for k, v in dict(entry.get("actor_rls_tags") or {}).items()}
-                    if entry_rls != dict(self.actor.rls_tags):
-                        continue
-                clean_entry = dict(entry)
-                if not self.actor.unmasked:
-                    clean_entry["params"] = _redact_masked(clean_entry.get("params"), self._all_masked)
-                    clean_entry["diff"] = _redact_masked(clean_entry.get("diff"), self._all_masked)
-                filtered.append(clean_entry)
-                if len(filtered) >= limit:
-                    break
+            filtered = self.sdk.ledger(limit=limit)
             return {"count": len(filtered), "entries": _json_safe(filtered)}
 
         if op == "clock_status":
@@ -2867,16 +2864,6 @@ class M0SessionWorker:
             }
 
         if op in ("list_actors", "register_actor", "update_actor", "disable_actor", "enable_actor"):
-            if self.surface == "mailbox":
-                raise PermissionDeniedError(
-                    "Mailbox surface is ontology-unaware and cannot manage Runtime ActorDirectory",
-                    code="MAILBOX_SURFACE_ONTOLOGY_FORBIDDEN",
-                )
-            if self.surface == "public":
-                raise PermissionDeniedError(
-                    "Public surface cannot access internal Runtime ActorDirectory",
-                    code="PERMISSION_DENIED",
-                )
             if op == "list_actors":
                 t_name = params.get("target_name")
                 t_kind = params.get("target_kind")
@@ -2885,6 +2872,7 @@ class M0SessionWorker:
                     target_name=str(t_name) if t_name else None,
                     target_kind=t_kind,  # type: ignore[arg-type]
                     include_disabled=inc_dis,
+                    by_actor=self.actor,
                 )
                 return {
                     "count": len(recs),
@@ -2967,15 +2955,7 @@ class M0SessionWorker:
             return {"count": len(pending), "pending": pending}
 
         if op == "sandbox_intercepts":
-            items: list[dict[str, Any]] = []
-            for rec in self.runtime.sandbox_intercepted_calls:
-                item_id = rec.get("item_id")
-                if item_id and self.actor.role != "admin" and self.sdk.work_items.get(str(item_id)) is None:
-                    continue
-                safe_rec = dict(rec)
-                if not self.actor.unmasked:
-                    safe_rec["payload"] = _redact_masked(safe_rec.get("payload"), self._all_masked)
-                items.append(_json_safe(safe_rec))
+            items = _json_safe(self.runtime.sandbox_intercepts(actor=self.actor))
             return {
                 "sandbox_isolated": self.runtime._sandbox_isolated,
                 "count": len(items),
@@ -3003,7 +2983,7 @@ class M0SessionWorker:
                 base_url=params.get("base_url"),
             )
             sim = BrainSimulator(self.runtime.ontology, model=resolved_model, snapshot_db_path=snap_path)
-            return sim.run_matrix(parsed_scenarios)
+            return sim.run_matrix(parsed_scenarios, viewer_actor=self.actor)
 
         raise ValueError(f"Unsupported worker world_ops op {op!r}")
 
@@ -3064,7 +3044,8 @@ def _main() -> int:
             _emit({"ok": True, "data": data})
         except Exception as exc:
             err_code = getattr(exc, "code", type(exc).__name__)
-            err_payload: dict[str, Any] = {"ok": False, "error": err_code, "message": str(exc)}
+            err_msg = sanitize_error_message(str(exc)) if (worker is None or not worker.actor.unmasked) else str(exc)
+            err_payload: dict[str, Any] = {"ok": False, "error": err_code, "message": err_msg}
             card = getattr(exc, "_oo_card", None)
             if card is not None:
                 err_payload["card"] = card

@@ -96,31 +96,19 @@ def _format_rls_subtitle(ontology: str, rls_tags: Mapping[str, str], mode: str) 
 
 _FILTER_VALUE_ZH: dict[str, str] = {
     "open": "待处理",
-    "dispatched": "已派单",
     "in_progress": "处理中",
-    "resolved": "已完工",
-    "closed": "已关单",
+    "completed": "已完成",
+    "rejected": "已驳回",
     "cancelled": "已取消",
     "draft": "草稿",
+    "pending": "待处理",
     "confirmed": "已确认",
-    "delivered": "已交付",
-    "issued": "已开票",
-    "settled": "已结清",
-    "cleared": "已核销",
-    "bounced": "已退票",
-    "bank_transfer": "银行转账",
-    "wire": "电汇",
-    "alipay": "支付宝",
-    "wechat": "微信支付",
-    "card": "刷卡",
-    "cash": "现金",
-    "HQ": "总部",
+    "approved": "已批准",
+    "active": "生效中",
     "urgent": "紧急",
     "normal": "普通",
     "low": "低",
     "high": "高",
-    "shop": "商铺",
-    "equipment": "设备",
     "OPEN": "待处理",
     "IN_PROGRESS": "处理中",
     "COMPLETED": "已完成",
@@ -440,7 +428,7 @@ def build_mailbox_card(
             wi_actions.append(
                 CardActionIntent(
                     id=f"mb_complete_{iid}",
-                    label="提交完工回执",
+                    label="提交处理回执",
                     style="primary",
                     execution=CardExecution(
                         tool="work_items",
@@ -578,6 +566,7 @@ def build_entity_detail_card(
     work_item_receipts: Sequence[Mapping[str, Any]] = (),
     role_labels: Mapping[str, str] | None = None,
     ontology_label: str = "",
+    unmasked: bool = False,
 ) -> dict[str, Any]:
     """Build an ``entity`` detail card with FSM progress, masked badges, Ref links, child tables & available actions."""
     pk_val = item.get(primary_key_field)
@@ -589,11 +578,12 @@ def build_entity_detail_card(
 
     for fname, fmeta in field_specs.items():
         is_masked = bool(fmeta.get("masked", False))
+        hide_val = is_masked and (not unmasked)
         raw_val = item.get(fname)
-        val = "***" if (is_masked and raw_val is not None) else raw_val
+        val = "***" if (hide_val and raw_val is not None) else raw_val
         ref_target = fmeta.get("ref_target")
         disp_val: str | None = None
-        if ref_target and val is not None and not is_masked and ref_labels:
+        if ref_target and val is not None and not hide_val and ref_labels:
             disp_val = (ref_labels.get(fname) or {}).get(str(val))
         field_entry: dict[str, Any] = {
             "name": fname,
@@ -605,10 +595,12 @@ def build_entity_detail_card(
             "ref_target": ref_target,
             "ref_target_label": ((entity_labels or {}).get(str(ref_target)) if ref_target else None),
         }
+        if fmeta.get("choice_labels"):
+            field_entry["choice_labels"] = dict(fmeta["choice_labels"])
         if disp_val:
             field_entry["display_value"] = disp_val
         fields_list.append(field_entry)
-        if ref_target and val is not None and str(val) != "" and not is_masked:
+        if ref_target and val is not None and str(val) != "" and not hide_val:
             target_pk = (ref_pk_map or {}).get(str(ref_target))
             where_clause = {target_pk: val} if target_pk else {}
             btn_ref_text = disp_val or str(val)
@@ -637,9 +629,12 @@ def build_entity_detail_card(
             "transitions": {str(k): list(v) for k, v in transitions.items()},
         }
 
+    st_lbls = state_labels or {}
+    cur_st = fsm_block["current"] if fsm_block is not None else ""
+    cur_st_disp = str(st_lbls.get(cur_st) or _FILTER_VALUE_ZH.get(cur_st) or _FILTER_VALUE_ZH.get(cur_st.lower()) or cur_st)
     subtitle = (
-        f"当前状态：{fsm_block['current']}"
-        if fsm_block is not None and fsm_block["current"]
+        f"当前状态：{cur_st_disp}"
+        if cur_st
         else f"编号：{pk_val}"
     )
 
@@ -708,6 +703,7 @@ def build_entity_table_card(
     state_labels: Mapping[str, str] | None = None,
     role_labels: Mapping[str, str] | None = None,
     ontology_label: str = "",
+    unmasked: bool = False,
 ) -> dict[str, Any]:
     """Build an ``entity`` table card for multi-row, searched, filtered, or empty ``query_objects`` results."""
     disp_entity = entity_label or entity_type
@@ -718,6 +714,7 @@ def build_entity_table_card(
             "type": str(fmeta.get("type") or "Any"),
             "masked": bool(fmeta.get("masked", False)),
             "ref_target": fmeta.get("ref_target"),
+            **({"choice_labels": dict(fmeta["choice_labels"])} if fmeta.get("choice_labels") else {}),
         }
         for fname, fmeta in field_specs.items()
     ]
@@ -727,7 +724,7 @@ def build_entity_table_card(
         columns.insert(1, columns.pop(status_idx))
     masked_cols = {c["name"] for c in columns if c["masked"]}
     safe_rows = [
-        {k: ("***" if k in masked_cols else v) for k, v in dict(r).items()}
+        dict(r) if unmasked else {k: ("***" if k in masked_cols else v) for k, v in dict(r).items()}
         for r in rows
     ]
 
@@ -846,11 +843,17 @@ def _format_entity_diffs(
     unmasked: bool = False,
     entity_labels: Mapping[str, str] | None = None,
     field_labels: Mapping[str, Mapping[str, str]] | None = None,
+    state_labels_by_entity: Mapping[str, Mapping[str, str]] | None = None,
+    choice_labels_by_entity: Mapping[str, Mapping[str, Mapping[str, str]]] | None = None,
 ) -> list[dict[str, Any]]:
     formatted: list[dict[str, Any]] = []
     for d in raw_diffs:
         et = str(d.get("entity_type") or "")
         et_field_map = (field_labels or {}).get(et) or {}
+        et_state_map = dict((state_labels_by_entity or {}).get(et) or {})
+        et_choice_map = {
+            k: dict(v) for k, v in ((choice_labels_by_entity or {}).get(et) or {}).items()
+        }
         before_map = dict(d.get("before") or {})
         after_map = dict(d.get("after") or {})
         op = str(d.get("op") or "UPDATE")
@@ -877,15 +880,18 @@ def _format_entity_diffs(
                     "masked": is_masked,
                 }
             )
-        formatted.append(
-            {
-                "entity_type": et,
-                "entity_label": (entity_labels or {}).get(et) or et,
-                "entity_id": str(d.get("entity_id") or ""),
-                "op": op,
-                "changes": changes,
-            }
-        )
+        entry: dict[str, Any] = {
+            "entity_type": et,
+            "entity_label": (entity_labels or {}).get(et) or et,
+            "entity_id": str(d.get("entity_id") or ""),
+            "op": op,
+            "changes": changes,
+        }
+        if et_state_map:
+            entry["state_labels"] = et_state_map
+        if et_choice_map:
+            entry["choice_labels"] = et_choice_map
+        formatted.append(entry)
     op_order = {"UPDATE": 0, "CREATE": 1, "DELETE": 2}
     formatted.sort(key=lambda item: (op_order.get(item["op"], 9), item["entity_type"], item["entity_id"]))
     return formatted
@@ -932,19 +938,34 @@ def build_service_card(
     return_field_labels: Mapping[str, str] | None = None,
     role_labels: Mapping[str, str] | None = None,
     ontology_label: str = "",
+    diff_hash: str | None = None,
+    staged_outbox: Sequence[Mapping[str, Any]] = (),
+    requires_confirm: bool = False,
+    state_labels: Mapping[str, str] | None = None,
+    state_labels_by_entity: Mapping[str, Mapping[str, str]] | None = None,
+    choice_labels_by_entity: Mapping[str, Mapping[str, Mapping[str, str]]] | None = None,
 ) -> dict[str, Any]:
     """Build a ``service`` card covering readonly results, editable forms, dry_run Diff previews, commits & rejections."""
     m_set = masked_fields or set()
     p_hash = None if (readonly or phase == "form") else compute_params_hash(target_name, params)
-    d_hash = compute_diff_hash(raw_diffs) if (not readonly and phase in ("dry_run_preview", "committed")) else None
+    if not readonly and phase in ("dry_run_preview", "committed"):
+        d_hash = diff_hash or compute_diff_hash(raw_diffs, staged_outbox=staged_outbox)
+    else:
+        d_hash = None
     safe_params = dict(params) if unmasked else _redact_card_value(dict(params), m_set)
     safe_return = return_value if unmasked else _redact_card_value(return_value, m_set)
+    safe_outbox = [
+        (dict(item) if unmasked else _redact_card_value(dict(item), m_set))
+        for item in staged_outbox
+    ]
     diffs = _format_entity_diffs(
         raw_diffs,
         m_set,
         unmasked=unmasked,
         entity_labels=entity_labels,
         field_labels=field_labels,
+        state_labels_by_entity=state_labels_by_entity,
+        choice_labels_by_entity=choice_labels_by_entity,
     )
 
     nice_target = _short_zh_action_label(target_name, description)
@@ -958,7 +979,11 @@ def build_service_card(
     phase_subtitles = {
         "readonly_result": "只读查询（不修改业务数据）",
         "form": "请填写业务参数后提交",
-        "dry_run_preview": "提交前变更预演（尚未生效，请核对以下数据变更）",
+        "dry_run_preview": (
+            "提交前变更预演（尚未生效，含待外发外部系统指令，请核对后确认）"
+            if safe_outbox
+            else "提交前变更预演（尚未生效，请核对以下数据变更）"
+        ),
         "committed": f"已提交生效 · 流水号 {run_id}" if run_id else "已提交生效",
         "rejected": "未通过业务规则校验",
     }
@@ -1074,6 +1099,8 @@ def build_service_card(
             "phase": phase,
             "ontology_label": ontology_label,
             "role_labels": dict(role_labels or {}),
+            "state_labels": dict(state_labels or {}),
+            "requires_confirm": bool(requires_confirm),
             "target": {
                 "name": target_name,
                 "kind": target_kind,
@@ -1090,6 +1117,7 @@ def build_service_card(
             "return_field_labels": dict(return_field_labels or {}),
             "diffs": diffs,
             "dispatched": list(dispatched),
+            "staged_outbox": safe_outbox,
             "error": dict(error) if error is not None else None,
         },
         interactions=interactions,

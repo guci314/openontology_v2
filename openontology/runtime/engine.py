@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 import uuid
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -28,14 +30,17 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    and_,
     create_engine,
     event as sa_event,
     inspect as sa_inspect,
+    or_,
     select,
     text,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine.url import make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -67,11 +72,26 @@ from .clock import Clock
 from .directory import ActorDirectory, ActorRecord, SQLActorDirectory, build_actors_table, resolve_session_actor
 from .orm_compiler import compile_ontology_tables, runtime_metadata
 from .osdk import OSDK
+from .security import (
+    RESERVED_SYSTEM_ROLES,
+    collect_masked_fields,
+    collect_sensitive_values,
+    decimal_sort_key,
+    json_safe as _json_safe,
+    redact_masked_data,
+    rls_scope_matches,
+    sanitize_error_message,
+    validate_and_rewrite_read_sql,
+)
 
 if TYPE_CHECKING:
     from .runner import LLMClient
 
 TEntity = TypeVar("TEntity", bound=Entity)
+
+_IN_TX_DEPTH_VAR: ContextVar[int] = ContextVar("oo_in_tx_depth", default=0)
+_DISPATCH_DEPTH_VAR: ContextVar[int] = ContextVar("oo_dispatch_depth", default=0)
+_BEGIN_IMMEDIATE_VAR: ContextVar[bool] = ContextVar("oo_begin_immediate", default=False)
 
 
 class InboxHandlerProtocol(Protocol):
@@ -80,503 +100,15 @@ class InboxHandlerProtocol(Protocol):
     def handle_work_item(self, runtime: "OntologyRuntime", work_item: dict[str, Any]) -> Any: ...
 
 
-def _build_system_tables(meta: MetaData) -> tuple[Table, Table, Table]:
-    registry_tbl = Table(
-        "ontology_registry",
-        meta,
-        Column("key", String, primary_key=True),
-        Column("payload_json", Text, nullable=False),
-        Column("updated_at", DateTime, nullable=False),
-    )
-    ledger_tbl = Table(
-        "ontology_ledger",
-        meta,
-        Column("run_id", String, primary_key=True),
-        Column("actor_id", String, nullable=False, index=True),
-        Column("actor_role", String, nullable=False, index=True),
-        Column("actor_rls_tags_json", Text, nullable=False, default="{}"),
-        Column("action_name", String, nullable=False, index=True),
-        Column("params_json", Text, nullable=False),
-        Column("diff_json", Text, nullable=False),
-        Column("status", String, nullable=False, index=True),
-        Column("error_code", String, nullable=True),
-        Column("error_message", Text, nullable=True),
-        Column("created_at", DateTime, nullable=False),
-    )
-    outbox_tbl = Table(
-        "ontology_outbox",
-        meta,
-        Column("call_id", String, primary_key=True),
-        Column("actor_id", String, nullable=False, index=True),
-        Column("actor_role", String, nullable=False, index=True),
-        Column("target", String, nullable=False, index=True),
-        Column("operation", String, nullable=False),
-        Column("params_json", Text, nullable=False),
-        Column("status", String, nullable=False, index=True),
-        Column("result_json", Text, nullable=False),
-        Column("error_code", String, nullable=True),
-        Column("error_message", Text, nullable=True),
-        Column("mode", String, nullable=False, default="sync"),
-        Column("attempts", Integer, nullable=False, default=0),
-        Column("max_retries", Integer, nullable=False, default=3),
-        Column("dead_letter_role", String, nullable=False, default=""),
-        Column("rls_tags_json", Text, nullable=False, default="{}"),
-        Column("created_at", DateTime, nullable=False),
-        Column("updated_at", DateTime, nullable=False),
-    )
-    webhook_tbl = Table(
-        "ontology_webhook_receipts",
-        meta,
-        Column("webhook_key", String, primary_key=True),
-        Column("service_name", String, nullable=False, index=True),
-        Column("operation", String, nullable=False),
-        Column("run_id", String, nullable=False),
-        Column("result_json", Text, nullable=False),
-        Column("created_at", DateTime, nullable=False),
-    )
-    actors_tbl = build_actors_table(meta)
-    return registry_tbl, ledger_tbl, outbox_tbl, webhook_tbl, actors_tbl
-
-
-def _json_safe(val: Any) -> Any:
-    if isinstance(val, Value):
-        return val.model_dump(mode="json")
-    if isinstance(val, Decimal):
-        return float(val)
-    if isinstance(val, (datetime, date)):
-        return val.isoformat()
-    if isinstance(val, BaseModel):
-        return val.model_dump(mode="json")
-    if isinstance(val, dict):
-        return {str(k): _json_safe(v) for k, v in val.items()}
-    if isinstance(val, (list, tuple, set)):
-        return [_json_safe(v) for v in val]
-    return val
-
-
-class _TxChangeTracker:
-    """Accumulates entity CREATE/UPDATE/DELETE diffs across all flushes in a single TX.
-
-    SQLAlchemy's default ``autoflush=True`` flushes pending changes whenever an action runs
-    ``tx.query(...)`` after a mutation, which resets ``session.dirty``/``history`` and
-    ``session.new``. Listening to ``before_flush`` preserves the true pre-TX baseline and every
-    newly created ``WorkItem`` regardless of query/write interleaving inside ``@action``.
-    """
-
-    def __init__(self) -> None:
-        self._created: dict[tuple[str, str], Entity] = {}
-        self._updated: dict[tuple[str, str], tuple[Entity, dict[str, Any]]] = {}
-        self._deleted: dict[tuple[str, str], dict[str, Any]] = {}
-
-    def capture(self, session: Session, _flush_context: Any = None, _instances: Any = None) -> None:
-        for obj in session.new:
-            if not isinstance(obj, Entity):
-                continue
-            key = (type(obj).__name__, str(obj.primary_key_value()))
-            self._deleted.pop(key, None)
-            self._created[key] = obj
-
-        for obj in session.dirty:
-            if not isinstance(obj, Entity) or not session.is_modified(obj, include_collections=False):
-                continue
-            key = (type(obj).__name__, str(obj.primary_key_value()))
-            if key in self._created:
-                continue
-            state = sa_inspect(obj)
-            _, before_map = self._updated.setdefault(key, (obj, {}))
-            for col in state.mapper.column_attrs:
-                attr_key = col.key
-                if attr_key == "_entity_type":
-                    continue
-                hist = state.attrs[attr_key].history
-                if hist.has_changes() and attr_key not in before_map:
-                    old_val = hist.deleted[0] if hist.deleted else None
-                    before_map[attr_key] = _json_safe(old_val)
-
-        for obj in session.deleted:
-            if not isinstance(obj, Entity):
-                continue
-            key = (type(obj).__name__, str(obj.primary_key_value()))
-            if key in self._created:
-                self._created.pop(key, None)
-                continue
-            snap = obj.to_dict(mask=False)
-            prev_upd = self._updated.pop(key, None)
-            if prev_upd is not None:
-                snap.update(prev_upd[1])
-            self._deleted[key] = snap
-
-    def finalize(self, session: Session) -> tuple[list[EntityDiff], list[dict[str, Any]], list[dict[str, Any]]]:
-        self.capture(session)
-        diffs: list[EntityDiff] = []
-        created_open_items: list[dict[str, Any]] = []
-        replied_work_items: list[dict[str, Any]] = []
-
-        for (etype, eid), obj in self._created.items():
-            snap = obj.to_dict(mask=False)
-            diffs.append(
-                EntityDiff(
-                    entity_type=etype,
-                    entity_id=eid,
-                    op="CREATE",
-                    before={},
-                    after=snap,
-                )
-            )
-            if isinstance(obj, WorkItem) and obj.status == "OPEN" and obj.to_target:
-                created_open_items.append(snap)
-
-        for (etype, eid), (obj, before_map) in self._updated.items():
-            before: dict[str, Any] = {}
-            after: dict[str, Any] = {}
-            for attr_key, old_val in before_map.items():
-                new_val = _json_safe(getattr(obj, attr_key))
-                if old_val != new_val:
-                    before[attr_key] = old_val
-                    after[attr_key] = new_val
-            if before or after:
-                diffs.append(
-                    EntityDiff(
-                        entity_type=etype,
-                        entity_id=eid,
-                        op="UPDATE",
-                        before=before,
-                        after=after,
-                    )
-                )
-                if (
-                    isinstance(obj, WorkItem)
-                    and before.get("status") in ("OPEN", "IN_PROGRESS")
-                    and after.get("status") in ("COMPLETED", "REJECTED")
-                ):
-                    replied_work_items.append(obj.to_dict(mask=False))
-
-        for (etype, eid), snap in self._deleted.items():
-            diffs.append(
-                EntityDiff(
-                    entity_type=etype,
-                    entity_id=eid,
-                    op="DELETE",
-                    before=snap,
-                    after={},
-                )
-            )
-
-        return diffs, created_open_items, replied_work_items
-
-
-def _extract_session_diffs(session: Session) -> tuple[list[EntityDiff], list[dict[str, Any]]]:
-    """Extract exact diffs + newly created OPEN WorkItems for Post-Commit push dispatch."""
-    tracker = _TxChangeTracker()
-    diffs, created_open, _ = tracker.finalize(session)
-    return diffs, created_open
-
-
-def _validate_fsm_transitions(diffs: Sequence[EntityDiff], ontology: Ontology) -> None:
-    for d in diffs:
-        cls = ontology.entities.get(d.entity_type)
-        if cls is None:
-            continue
-        transitions = cls.__oo_transitions__
-        if not transitions:
-            continue
-        st_field = cls.__oo_status_field__
-        if d.op == "CREATE":
-            st = d.after.get(st_field)
-            if st not in transitions:
-                raise InvariantError(
-                    f"{d.entity_type}:{d.entity_id} invalid initial status {st!r}",
-                    code="ILLEGAL_INITIAL_STATUS",
-                )
-        elif d.op == "UPDATE" and st_field in d.after:
-            old_st = d.before.get(st_field)
-            new_st = d.after.get(st_field)
-            if old_st != new_st:
-                allowed = transitions.get(old_st, ())
-                if new_st not in allowed:
-                    raise InvariantError(
-                        f"{d.entity_type}:{d.entity_id} illegal FSM transition {old_st!r} -> {new_st!r}",
-                        code="ILLEGAL_FSM_TRANSITION",
-                    )
-
-
-class _ReadOnlyEntityView:
-    """Read-only proxy over a domain ``Entity`` inside ``@query`` execution.
-
-    Enforces two security invariants simultaneously:
-    * Masked fields are redacted to ``"***"`` when ``not unmasked``.
-    * Any attempt to mutate an attribute raises ``GovernanceViolationError('READONLY_QUERY_MUTATION')``.
-    """
-
-    def __init__(self, obj: Entity, *, unmasked: bool) -> None:
-        object.__setattr__(self, "_obj", obj)
-        object.__setattr__(self, "_unmasked", unmasked)
-
-    def __getattr__(self, name: str) -> Any:
-        obj: Entity = object.__getattribute__(self, "_obj")
-        unmasked: bool = object.__getattribute__(self, "_unmasked")
-        cls = type(obj)
-        if not unmasked and name in cls.__oo_masked__:
-            return "***"
-        prop = getattr(cls, name, None)
-        if isinstance(prop, property) and prop.fget is not None:
-            return prop.fget(self)
-        if name == "primary_key_value":
-            return obj.primary_key_value
-        if name == "to_dict":
-            return lambda *, mask=None: obj.to_dict(mask=(not unmasked) if mask is None else bool(mask))
-        val = getattr(obj, name)
-        if isinstance(val, dict):
-            return dict(val)
-        if isinstance(val, list):
-            return list(val)
-        return val
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        obj: Entity = object.__getattribute__(self, "_obj")
-        raise GovernanceViolationError(
-            f"Read-only Service operation cannot mutate {type(obj).__name__}.{name}",
-            code="READONLY_SERVICE_MUTATION",
-        )
-
-    def __delattr__(self, name: str) -> None:
-        obj: Entity = object.__getattribute__(self, "_obj")
-        raise GovernanceViolationError(
-            f"Read-only Service operation cannot delete attribute {type(obj).__name__}.{name}",
-            code="READONLY_SERVICE_MUTATION",
-        )
-
-    def __repr__(self) -> str:
-        obj: Entity = object.__getattribute__(self, "_obj")
-        return f"<ReadOnlyView {type(obj).__name__}:{obj.primary_key_value()}>"
-
-
-class _ReadOnlySessionContext:
-    """Concrete ``ReadContext`` backed by a read-only SQLAlchemy Session."""
-
-    def __init__(self, runtime: "OntologyRuntime", session: Session, actor: Actor) -> None:
-        self._runtime = runtime
-        self._session = session
-        self.actor = actor
-        self.ontology = runtime.ontology
-        self._staged_outbox: list[dict[str, Any]] = []
-
-    @property
-    def now(self) -> datetime:
-        return self._runtime.clock.now
-
-    def _wrap(self, obj: TEntity) -> Any:
-        return _ReadOnlyEntityView(obj, unmasked=self.actor.unmasked)
-
-    def get(self, entity_cls: type[TEntity], pk: Any) -> Any:
-        obj = self._session.get(entity_cls, pk)
-        if obj is None or not self._runtime._rls_allows(self.actor, obj):
-            return None
-        return self._wrap(obj)
-
-    def require(self, entity_cls: type[TEntity], pk: Any) -> Any:
-        obj = self.get(entity_cls, pk)
-        if obj is None:
-            raise NotFoundError(f"{entity_cls.__name__}:{pk} not found")
-        return obj
-
-    def follow(self, entity: Any, ref_field: str) -> Any:
-        raw = object.__getattribute__(entity, "_obj") if isinstance(entity, _ReadOnlyEntityView) else entity
-        target_name = type(raw).__oo_refs__.get(ref_field)
-        if not target_name:
-            raise ValueError(f"{type(raw).__name__}.{ref_field} is not a Ref[T] field")
-        target_cls = self.ontology.entities.get(target_name)
-        if target_cls is None:
-            raise NotFoundError(f"Referenced entity type {target_name!r} is not registered")
-        return self.require(target_cls, getattr(raw, ref_field))
-
-    def query(self, entity_cls: type[TEntity], **filters: Any) -> list[Any]:
-        self._runtime._check_no_masked_filter(entity_cls, filters)
-        stmt = select(entity_cls)
-        for col_name, val in filters.items():
-            stmt = stmt.where(getattr(entity_cls, col_name) == val)
-        rows = list(self._session.scalars(stmt).all())
-        return [self._wrap(r) for r in rows if self._runtime._rls_allows(self.actor, r)]
-
-
-class _SessionTxContext:
-    """Concrete ``TxContext`` backed by an active SQLAlchemy 2.0 Session."""
-
-    def __init__(self, runtime: "OntologyRuntime", session: Session, actor: Actor) -> None:
-        self._runtime = runtime
-        self._session = session
-        self.actor = actor
-        self.ontology = runtime.ontology
-        self._staged_outbox: list[dict[str, Any]] = []
-
-    @property
-    def now(self) -> datetime:
-        return self._runtime.clock.now
-
-    def get(self, entity_cls: type[TEntity], pk: Any) -> TEntity | None:
-        obj = self._session.get(entity_cls, pk)
-        if obj is not None and not self._runtime._rls_allows(self.actor, obj):
-            return None
-        return obj
-
-    def require(self, entity_cls: type[TEntity], pk: Any) -> TEntity:
-        obj = self.get(entity_cls, pk)
-        if obj is None:
-            raise NotFoundError(f"{entity_cls.__name__}:{pk} not found")
-        return obj
-
-    def follow(self, entity: Entity, ref_field: str) -> Entity:
-        target_name = type(entity).__oo_refs__.get(ref_field)
-        if not target_name:
-            raise ValueError(f"{type(entity).__name__}.{ref_field} is not a Ref[T] field")
-        target_cls = self.ontology.entities.get(target_name)
-        if target_cls is None:
-            raise NotFoundError(f"Referenced entity type {target_name!r} is not registered")
-        return self.require(target_cls, getattr(entity, ref_field))
-
-    def query(self, entity_cls: type[TEntity], **filters: Any) -> list[TEntity]:
-        self._runtime._check_no_masked_filter(entity_cls, filters)
-        stmt = select(entity_cls)
-        for col_name, val in filters.items():
-            stmt = stmt.where(getattr(entity_cls, col_name) == val)
-        rows = list(self._session.scalars(stmt).all())
-        return [r for r in rows if self._runtime._rls_allows(self.actor, r)]
-
-    def next_id(self, entity_cls: type[Entity], *, prefix: str = "") -> str:
-        """Generate a collision-free sequential ID (supports ``{YYYY}/{YY}/{MM}``) inside this transaction."""
-        return self._runtime.generate_next_id(entity_cls, prefix=prefix)
-
-    def generate_id(self, entity_cls: type[Entity], *, prefix: str = "") -> str:
-        """Alias for ``next_id``: generate a collision-free sequential ID for ``entity_cls``."""
-        return self._runtime.generate_next_id(entity_cls, prefix=prefix)
-
-    def add(self, *entities: Entity) -> None:
-        for obj in entities:
-            if type(obj).__name__ not in self.ontology.entities:
-                raise GovernanceViolationError(
-                    f"Entity {type(obj).__name__!r} is not registered in ontology {self.ontology.name!r}"
-                )
-            pk_name = type(obj).primary_key_name()
-            pk_meta = type(obj).__oo_fields__.get(pk_name)
-            if pk_meta is not None and pk_meta.auto_generate and not str(getattr(obj, pk_name, "") or "").strip():
-                setattr(obj, pk_name, self.next_id(type(obj)))
-            if isinstance(obj, WorkItem):
-                obj.created_at = self._runtime.clock.now
-                scope = dict(getattr(obj, "rls_scope", None) or {})
-                for col in type(obj).__oo_rls__:
-                    val = getattr(obj, col, None)
-                    if val is not None and col not in scope:
-                        scope[col] = str(val)
-                for k, v in self.actor.rls_tags.items():
-                    scope.setdefault(str(k), str(v))
-                obj.rls_scope = scope
-            if not self._runtime._rls_allows(self.actor, obj):
-                raise PermissionDeniedError(
-                    f"Actor {self.actor.actor_id!r} cannot write {type(obj).__name__} outside RLS scope {self.actor.rls_tags!r}",
-                    code="RLS_WRITE_FORBIDDEN",
-                )
-            self._session.add(obj)
-
-    def save(self, *entities: Entity) -> None:
-        for obj in entities:
-            if obj not in self._session:
-                self.add(obj)
-
-    def delete(self, *entities: Entity) -> None:
-        for obj in entities:
-            self._session.delete(obj)
-
-    def emit_service_call(
-        self,
-        target: type[ServiceInterface] | str,
-        operation: str,
-        *,
-        params: Mapping[str, Any] | None = None,
-        idempotency_key: str | None = None,
-        dead_letter_role: str = "",
-        max_retries: int = 3,
-    ) -> str:
-        """Stage a symbolic asynchronous ``ServiceInterface.@op`` command in ``ontology_outbox``.
-
-        Committed atomically with the entity transaction and dispatched strictly Post-Commit
-        (ZERO in-transaction external IO; never pollutes A2A ``work_items``).
-        """
-        svc_name = target.__name__ if isinstance(target, type) else str(target)
-        svc_spec = self.ontology.service_interfaces.get(svc_name)
-        if svc_spec is None:
-            raise NotFoundError(
-                f"Unknown external ServiceInterface {svc_name!r} for ServiceOutbox",
-                code="UNKNOWN_SERVICE",
-            )
-        op_spec = svc_spec.operations.get(operation)
-        if op_spec is None:
-            raise NotFoundError(
-                f"Unknown operation {svc_name}.{operation} for ServiceOutbox",
-                code="UNKNOWN_OPERATION",
-            )
-        if op_spec.readonly:
-            raise GovernanceViolationError(
-                f"{svc_name}.{operation} is @readonly; call sdk.call_readonly() instead of ServiceOutbox",
-                code="READONLY_OP_USE_CALL_READONLY",
-            )
-        if dead_letter_role and dead_letter_role not in self.ontology.roles:
-            raise GovernanceViolationError(
-                f"ServiceOutbox dead_letter_role {dead_letter_role!r} must be a declared internal Role",
-                code="INVALID_DEAD_LETTER_ROLE",
-            )
-        raw_params = dict(params or {})
-        try:
-            validated = op_spec.input_model.model_validate(raw_params)
-            clean_params = {k: getattr(validated, k) for k in op_spec.input_model.model_fields}
-        except ValidationError as exc:
-            raise InvariantError(
-                f"Invalid parameters for ServiceOutbox {svc_name}.{operation}: {exc}",
-                code="INVALID_PARAMS",
-            ) from exc
-
-        call_id = idempotency_key or f"outbox:{svc_name}:{operation}:{uuid.uuid4().hex[:12]}"
-        now = self._runtime.clock.now
-        rec = {
-            "call_id": call_id,
-            "actor_id": self.actor.actor_id,
-            "actor_role": self.actor.role,
-            "target": svc_name,
-            "operation": operation,
-            "params": _json_safe(clean_params),
-            "dead_letter_role": dead_letter_role,
-            "max_retries": max(1, int(max_retries)),
-            "rls_tags": dict(self.actor.rls_tags),
-            "created_at": now,
-        }
-        conn = self._session.connection()
-        existing = conn.execute(
-            select(self._runtime._outbox_tbl).where(self._runtime._outbox_tbl.c.call_id == call_id)
-        ).mappings().first()
-        if existing is not None:
-            return call_id
-        conn.execute(
-            self._runtime._outbox_tbl.insert().values(
-                call_id=call_id,
-                actor_id=self.actor.actor_id,
-                actor_role=self.actor.role,
-                target=svc_name,
-                operation=operation,
-                params_json=json.dumps(rec["params"], ensure_ascii=False),
-                status="PENDING",
-                result_json="{}",
-                error_code=None,
-                error_message=None,
-                mode="async_outbox",
-                attempts=0,
-                max_retries=rec["max_retries"],
-                dead_letter_role=dead_letter_role,
-                rls_tags_json=json.dumps(rec["rls_tags"], ensure_ascii=False, sort_keys=True),
-                created_at=now,
-                updated_at=now,
-            )
-        )
-        self._staged_outbox.append(rec)
-        return call_id
+from ._tx_context import (
+    _ReadOnlyEntityView,
+    _ReadOnlySessionContext,
+    _SessionTxContext,
+    _TxChangeTracker,
+    _build_system_tables,
+    _extract_session_diffs,
+    _validate_fsm_transitions,
+)
 
 
 class OntologyRuntime:
@@ -597,8 +129,7 @@ class OntologyRuntime:
         self.db_url = db_url
         self.auto_dispatch = auto_dispatch
         self._max_dispatch_depth = max_dispatch_depth
-        self._dispatch_depth = 0
-        self._in_tx_depth = 0
+        self._write_lock = threading.RLock()
         self._strict_schema = strict_schema
         self.sync_agent_timeout_seconds = sync_agent_timeout_seconds
 
@@ -618,16 +149,29 @@ class OntologyRuntime:
             if not self._is_file_sqlite:
                 engine_kwargs["poolclass"] = StaticPool
         self.engine: Engine = create_engine(db_url, **engine_kwargs)
-        if self._is_file_sqlite:
+        if url_obj.drivername.startswith("sqlite"):
+            is_file_sq = self._is_file_sqlite
+
             @sa_event.listens_for(self.engine, "connect")
-            def _configure_sqlite_pragmas(dbapi_conn: Any, _conn_record: Any) -> None:
-                cur = dbapi_conn.cursor()
-                try:
-                    cur.execute("PRAGMA journal_mode=WAL")
-                    cur.execute("PRAGMA busy_timeout=5000")
-                    cur.execute("PRAGMA foreign_keys=ON")
-                finally:
-                    cur.close()
+            def _configure_sqlite_conn(dbapi_conn: Any, _conn_record: Any) -> None:
+                dbapi_conn.create_function("oo_dec_key", 1, decimal_sort_key)
+                if is_file_sq:
+                    dbapi_conn.isolation_level = None
+                    cur = dbapi_conn.cursor()
+                    try:
+                        cur.execute("PRAGMA journal_mode=WAL")
+                        cur.execute("PRAGMA busy_timeout=5000")
+                        cur.execute("PRAGMA foreign_keys=ON")
+                    finally:
+                        cur.close()
+
+            if is_file_sq:
+                @sa_event.listens_for(self.engine, "begin")
+                def _sqlite_begin(conn: Any) -> None:
+                    if _BEGIN_IMMEDIATE_VAR.get():
+                        conn.exec_driver_sql("BEGIN IMMEDIATE")
+                    else:
+                        conn.exec_driver_sql("BEGIN")
 
         self._session_factory = sessionmaker(bind=self.engine, expire_on_commit=False, future=True)
         self._sys_meta = MetaData()
@@ -705,8 +249,15 @@ class OntologyRuntime:
     def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
         self.close()
 
-    def generate_next_id(self, entity_cls: type[Entity], *, prefix: str = "") -> str:
-        """Generate a collision-free sequential ID across the full entity table.
+    def generate_next_id(
+        self,
+        entity_cls: type[Entity],
+        *,
+        prefix: str = "",
+        session: Session | None = None,
+        extra_existing: set[str] | None = None,
+    ) -> str:
+        """Generate a collision-free sequential ID across committed + in-flight entities.
 
         Supports dynamic date placeholders (``{YYYY}``, ``{YY}``, ``{MM}``) in ``id_prefix``
         and infers the dominant existing ``<PREFIX>-<SEQ>`` pattern when no explicit prefix is configured.
@@ -724,8 +275,19 @@ class OntologyRuntime:
                 .replace("{YY}", f"{now_dt.year % 100:02d}")
                 .replace("{MM}", f"{now_dt.month:02d}")
             )
-        with self._session_factory() as session:
-            existing = {str(getattr(row, pk_name, "")) for row in session.query(entity_cls).all()}
+        pk_col = getattr(entity_cls, pk_name)
+        existing: set[str] = set(extra_existing or ())
+        if session is not None:
+            with session.no_autoflush:
+                existing.update(str(v) for v in session.scalars(select(pk_col)).all() if v is not None)
+                for obj in session.new:
+                    if isinstance(obj, entity_cls):
+                        pv = getattr(obj, pk_name, None)
+                        if pv:
+                            existing.add(str(pv))
+        else:
+            with self._session_factory() as own_session:
+                existing.update(str(v) for v in own_session.scalars(select(pk_col)).all() if v is not None)
         if not eff_prefix and existing:
             pat_counts: _Counter[str] = _Counter()
             for eid in existing:
@@ -975,9 +537,24 @@ class OntologyRuntime:
         """Register a read-only Post-Commit listener (runs outside the DB transaction)."""
         self._commit_listeners.append(listener)
 
-    def sandbox_intercepts(self) -> list[dict[str, Any]]:
-        """Return a snapshot list of external write calls blocked by sandbox isolation."""
-        return list(self.sandbox_intercepted_calls)
+    def sandbox_intercepts(self, *, actor: Actor | None = None) -> list[dict[str, Any]]:
+        """Return a snapshot list of external write calls blocked by sandbox isolation (RLS & masked governed)."""
+        by_ent, all_masked = collect_masked_fields(self.ontology)
+        out: list[dict[str, Any]] = []
+        for rec in self.sandbox_intercepted_calls:
+            if actor is not None and actor.role != "admin":
+                scope = rec.get("rls_tags") if isinstance(rec.get("rls_tags"), Mapping) else None
+                if scope is not None and not rls_scope_matches(actor, scope):
+                    continue
+                if scope is None and rec.get("item_id"):
+                    wi_scope = self._work_item_rls_scope(str(rec["item_id"]))
+                    if not rls_scope_matches(actor, wi_scope):
+                        continue
+            item = dict(rec)
+            if actor is None or not actor.unmasked:
+                item = redact_masked_data(item, masked_keys=all_masked, by_entity=by_ent, match_sensitive_tokens=True)
+            out.append(item)
+        return out
 
     def attach_gateway(self, gateway: Any) -> Any:
         """Attach a configured ``RuntimeGateway`` to this runtime for FDE pre-flight verification."""
@@ -1113,6 +690,7 @@ class OntologyRuntime:
                 ("max_retries", "INTEGER NOT NULL DEFAULT 3"),
                 ("dead_letter_role", "VARCHAR NOT NULL DEFAULT ''"),
                 ("rls_tags_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("lease_until", "DATETIME"),
             ]
             missing_ob = [(c, ddl) for c, ddl in outbox_migrations if c not in outbox_cols]
             if missing_ob:
@@ -1196,6 +774,43 @@ class OntologyRuntime:
                 code="MASKED_PREDICATE_FORBIDDEN",
             )
 
+    def _enforce_registered_actor(self, actor: Actor) -> None:
+        if not self.require_registered_actors:
+            return
+        if actor.role in RESERVED_SYSTEM_ROLES:
+            return
+        aid = str(actor.actor_id or "")
+        if aid.startswith(("system:", "__")):
+            return
+        if aid.startswith(("adapter:", "organ:", "agent_ext:", "counterparty:", "ext:")) and (
+            actor.role in self.ontology.service_interfaces
+            or actor.role in self.ontology.agent_interfaces
+            or actor.role == "ExternalConsumer"
+        ):
+            return
+        rec = self._actor_directory.get(aid)
+        if rec is None:
+            raise PermissionDeniedError(
+                f"Actor {aid!r} is not registered in ActorDirectory",
+                code="ACTOR_NOT_REGISTERED",
+            )
+        if rec.status != "active":
+            raise PermissionDeniedError(
+                f"Actor {aid!r} ({rec.display_name}) is disabled and cannot execute actions",
+                code="ACTOR_DISABLED",
+            )
+        if rec.target_name != actor.role:
+            raise PermissionDeniedError(
+                f"Actor {aid!r} belongs to role {rec.target_name!r}, not {actor.role!r}",
+                code="ACTOR_ROLE_MISMATCH",
+            )
+        for rk, rv in rec.rls_tags.items():
+            if str(actor.rls_tags.get(rk, "")) != str(rv):
+                raise PermissionDeniedError(
+                    f"Actor {aid!r} RLS tags do not match registered directory scope",
+                    code="ACTOR_RLS_MISMATCH",
+                )
+
     def _append_ledger(
         self,
         *,
@@ -1209,6 +824,9 @@ class OntologyRuntime:
         error_message: str | None = None,
         conn: Any = None,
     ) -> None:
+        _, all_masked = collect_masked_fields(self.ontology)
+        sens_vals = collect_sensitive_values(params, all_masked)
+        safe_err = sanitize_error_message(error_message, sensitive_values=sens_vals) if error_message else error_message
         row = {
             "run_id": run_id,
             "actor_id": actor.actor_id,
@@ -1216,10 +834,10 @@ class OntologyRuntime:
             "actor_rls_tags_json": json.dumps(dict(actor.rls_tags), sort_keys=True, ensure_ascii=False),
             "action_name": action_name,
             "params_json": json.dumps(_json_safe(params), ensure_ascii=False),
-            "diff_json": json.dumps([d.model_dump(mode="json") for d in diffs], ensure_ascii=False),
+            "diff_json": json.dumps([_json_safe(d.model_dump(mode="python")) for d in diffs], ensure_ascii=False),
             "status": status,
             "error_code": error_code,
-            "error_message": error_message,
+            "error_message": safe_err,
             "created_at": datetime.now(timezone.utc),
         }
         if conn is not None:
@@ -1246,12 +864,21 @@ class OntologyRuntime:
         if not op_spec.readonly:
             return self.execute(actor, op_spec.full_name, dry_run=dry_run, **kwargs)
 
+        self._enforce_registered_actor(actor)
+        role_spec = self.ontology.roles.get(actor.role)
+        if not self.ontology.is_service_op_allowed(actor.role, svc_spec, op_spec, role_spec=role_spec):
+            raise PermissionDeniedError(
+                f"Role {actor.role!r} is not allowed to invoke readonly service op {op_spec.full_name!r}",
+                code="PERMISSION_DENIED",
+            )
+
         try:
             validated = op_spec.params_model.model_validate(kwargs)
             clean_params = {k: getattr(validated, k) for k in op_spec.params_model.model_fields}
         except ValidationError as exc:
             raise InvariantError(
-                f"Invalid parameters for {op_spec.full_name}: {exc}", code="INVALID_PARAMS"
+                f"Invalid parameters for {op_spec.full_name}: {sanitize_error_message(str(exc))}",
+                code="INVALID_PARAMS",
             ) from exc
 
         with self._session_factory() as session:
@@ -1276,7 +903,11 @@ class OntologyRuntime:
                         code="READONLY_SERVICE_MUTATION",
                     )
                 if op_spec.return_type is not Any and op_spec.return_type is not None:
-                    return TypeAdapter(op_spec.return_type).validate_python(ret_val)
+                    ret_val = TypeAdapter(op_spec.return_type).validate_python(ret_val)
+                if not actor.unmasked:
+                    by_ent, all_masked = collect_masked_fields(self.ontology)
+                    if all_masked and isinstance(ret_val, (dict, list)):
+                        ret_val = redact_masked_data(ret_val, masked_keys=all_masked, by_entity=by_ent)
                 return ret_val
             finally:
                 session.rollback()
@@ -1304,6 +935,7 @@ class OntologyRuntime:
         *,
         dry_run: bool = False,
         expected_diff_hash: str | None = None,
+        _webhook_receipt: tuple[str, str, str] | None = None,
         **kwargs: Any,
     ) -> ActionResult:
         run_id = f"run_{uuid.uuid4().hex[:12]}"
@@ -1313,7 +945,10 @@ class OntologyRuntime:
             raise NotFoundError(str(exc), code="ACTION_NOT_FOUND") from exc
 
         action_name = spec.name
+        self._enforce_registered_actor(actor)
         role_spec = self.ontology.roles.get(actor.role)
+        by_entity_masked, all_masked_fields = collect_masked_fields(self.ontology)
+        param_sens_vals = collect_sensitive_values(kwargs, all_masked_fields)
 
         if spec.entity_cls is None:
             if not self.ontology.is_role_allowed(actor.role, spec, role_spec=role_spec):
@@ -1338,7 +973,8 @@ class OntologyRuntime:
             validated = spec.params_model.model_validate(kwargs)
             clean_params = {k: getattr(validated, k) for k in spec.params_model.model_fields}
         except ValidationError as exc:
-            err = InvariantError(f"Invalid parameters for {action_name}: {exc}", code="INVALID_PARAMS")
+            safe_val_msg = sanitize_error_message(f"Invalid parameters for {action_name}: {exc}", sensitive_values=param_sens_vals)
+            err = InvariantError(safe_val_msg, code="INVALID_PARAMS")
             if not dry_run:
                 self._append_ledger(
                     run_id=run_id,
@@ -1348,177 +984,284 @@ class OntologyRuntime:
                     diffs=(),
                     status="REJECTED",
                     error_code=err.code,
-                    error_message=str(err),
+                    error_message=safe_val_msg,
                 )
             setattr(err, "run_id", run_id)
             raise err from exc
 
         created_open_items: list[dict[str, Any]] = []
+        replied_work_items: list[dict[str, Any]] = []
+        staged_outbox: list[dict[str, Any]] = []
         result: ActionResult
+        webhook_deduped = False
 
         # Pure local DB transaction — NEVER holds a DB lock across external network calls!
-        with self._session_factory() as session:
-            self._in_tx_depth += 1
-            try:
-                with session.begin():
-                    savepoint = session.begin_nested()
-                    tx = _SessionTxContext(self, session, actor)
-                    tracker = _TxChangeTracker()
-                    sa_event.listen(session, "before_flush", tracker.capture)
+        depth_token = _IN_TX_DEPTH_VAR.set(_IN_TX_DEPTH_VAR.get() + 1)
+        imm_token = _BEGIN_IMMEDIATE_VAR.set(self._is_file_sqlite and not dry_run)
+        try:
+            lock_ctx = self._write_lock if not dry_run else threading.RLock()
+            with lock_ctx:
+                with self._session_factory() as session:
                     try:
-                        if spec.entity_cls is not None and spec.method_name is not None:
-                            pk_name = spec.entity_cls.primary_key_name()
-                            pk_val = clean_params.pop(pk_name)
-                            instance = session.get(spec.entity_cls, pk_val)
-                            if instance is None or not self._rls_allows(actor, instance):
-                                raise NotFoundError(
-                                    f"{spec.entity_cls.__name__}:{pk_val} not found",
-                                    code="ENTITY_NOT_FOUND",
-                                )
-                            runtime_action_name = f"{type(instance).__name__}.{spec.method_name}"
-                            eff_spec = self.ontology.actions.get(runtime_action_name, spec)
-                            action_name = eff_spec.name
-                            if not self.ontology.is_role_allowed(actor.role, eff_spec, role_spec=role_spec):
-                                raise PermissionDeniedError(
-                                    f"Role {actor.role!r} is not allowed to invoke {eff_spec.name!r}"
-                                )
-                            if isinstance(instance, WorkItem) and actor.role != "admin":
-                                if not instance.to_target:
-                                    raise PermissionDeniedError(
-                                        f"WorkItem:{instance.item_id} has no assigned target and may only be mutated by admin",
-                                        code="WORK_ITEM_TARGET_MISMATCH",
+                        with session.begin():
+                            if _webhook_receipt is not None and not dry_run:
+                                wh_key, _wh_svc, _wh_op = _webhook_receipt
+                                existing_wh = session.connection().execute(
+                                    select(self._webhook_tbl).where(self._webhook_tbl.c.webhook_key == wh_key)
+                                ).mappings().first()
+                                if existing_wh is not None:
+                                    stored = json.loads(existing_wh["result_json"]) if existing_wh["result_json"] else {}
+                                    cached_val = (
+                                        stored.get("value", stored)
+                                        if isinstance(stored, dict) and list(stored.keys()) == ["value"]
+                                        else stored
                                     )
-                                if instance.to_target:
-                                    allowed_roles = (
-                                        {instance.to_target, instance.from_role}
-                                        if spec.method_name == "cancel"
-                                        else {instance.to_target}
-                                    )
-                                    if actor.role not in allowed_roles:
-                                        raise PermissionDeniedError(
-                                            f"WorkItem:{instance.item_id} targets {instance.to_target!r}, "
-                                            f"not {actor.role!r}"
+                                    if not actor.unmasked and all_masked_fields:
+                                        cached_val = redact_masked_data(
+                                            cached_val, masked_keys=all_masked_fields, by_entity=by_entity_masked
                                         )
-                            call_kwargs = dict(clean_params)
-                            if eff_spec.tx_param_name:
-                                call_kwargs[eff_spec.tx_param_name] = tx
-                            if eff_spec.injects_actor:
-                                call_kwargs["actor"] = actor
-                            ret_val = getattr(instance, spec.method_name)(**call_kwargs)
-                        elif spec.service_cls is not None and spec.method_name is not None:
-                            call_kwargs = dict(clean_params)
-                            if spec.tx_param_name:
-                                call_kwargs[spec.tx_param_name] = tx
-                            if spec.injects_actor:
-                                call_kwargs["actor"] = actor
-                            svc_inst = spec.service_cls()
-                            ret_val = getattr(svc_inst, spec.method_name)(**call_kwargs)
-                        else:
-                            call_kwargs = dict(clean_params)
-                            if spec.tx_param_name:
-                                call_kwargs[spec.tx_param_name] = tx
-                            if spec.injects_actor:
-                                call_kwargs["actor"] = actor
-                            ret_val = spec.fn(**call_kwargs)
+                                    webhook_deduped = True
+                                    return ActionResult(
+                                        run_id=str(existing_wh["run_id"]),
+                                        action=action_name,
+                                        status="COMMITTED",
+                                        diff=(),
+                                        return_value=cached_val,
+                                    )
 
-                        diffs, created_open_items, replied_work_items = tracker.finalize(session)
-                    finally:
-                        sa_event.remove(session, "before_flush", tracker.capture)
-                    staged_outbox = list(tx._staged_outbox)
+                            savepoint = session.begin_nested()
+                            tx = _SessionTxContext(self, session, actor)
+                            tracker = _TxChangeTracker()
+                            sa_event.listen(session, "before_flush", tracker.capture)
+                            orig_exc: Exception | None = None
+                            try:
+                                if spec.entity_cls is not None and spec.method_name is not None:
+                                    pk_name = spec.entity_cls.primary_key_name()
+                                    pk_val = clean_params.pop(pk_name)
+                                    instance = session.get(spec.entity_cls, pk_val)
+                                    if instance is None or not self._rls_allows(actor, instance):
+                                        raise NotFoundError(
+                                            f"{spec.entity_cls.__name__}:{pk_val} not found",
+                                            code="ENTITY_NOT_FOUND",
+                                        )
+                                    runtime_action_name = f"{type(instance).__name__}.{spec.method_name}"
+                                    eff_spec = self.ontology.actions.get(runtime_action_name, spec)
+                                    action_name = eff_spec.name
+                                    if not self.ontology.is_role_allowed(actor.role, eff_spec, role_spec=role_spec):
+                                        raise PermissionDeniedError(
+                                            f"Role {actor.role!r} is not allowed to invoke {eff_spec.name!r}"
+                                        )
+                                    if isinstance(instance, WorkItem) and actor.role != "admin":
+                                        if not instance.to_target:
+                                            raise PermissionDeniedError(
+                                                f"WorkItem:{instance.item_id} has no assigned target and may only be mutated by admin",
+                                                code="WORK_ITEM_TARGET_MISMATCH",
+                                            )
+                                        if instance.to_target:
+                                            allowed_roles = (
+                                                {instance.to_target, instance.from_role}
+                                                if spec.method_name == "cancel"
+                                                else {instance.to_target}
+                                            )
+                                            if actor.role not in allowed_roles:
+                                                raise PermissionDeniedError(
+                                                    f"WorkItem:{instance.item_id} targets {instance.to_target!r}, "
+                                                    f"not {actor.role!r}"
+                                                )
+                                    call_kwargs = dict(clean_params)
+                                    if eff_spec.tx_param_name:
+                                        call_kwargs[eff_spec.tx_param_name] = tx
+                                    if eff_spec.injects_actor:
+                                        call_kwargs["actor"] = actor
+                                    ret_val = getattr(instance, spec.method_name)(**call_kwargs)
+                                elif spec.service_cls is not None and spec.method_name is not None:
+                                    call_kwargs = dict(clean_params)
+                                    if spec.tx_param_name:
+                                        call_kwargs[spec.tx_param_name] = tx
+                                    if spec.injects_actor:
+                                        call_kwargs["actor"] = actor
+                                    svc_inst = spec.service_cls()
+                                    ret_val = getattr(svc_inst, spec.method_name)(**call_kwargs)
+                                else:
+                                    call_kwargs = dict(clean_params)
+                                    if spec.tx_param_name:
+                                        call_kwargs[spec.tx_param_name] = tx
+                                    if spec.injects_actor:
+                                        call_kwargs["actor"] = actor
+                                    ret_val = spec.fn(**call_kwargs)
 
-                    _validate_fsm_transitions(diffs, self.ontology)
-                    session.flush()
+                                diffs, created_open_items, replied_work_items = tracker.finalize(session)
+                            except Exception as inner_exc:
+                                orig_exc = inner_exc
+                                raise
+                            finally:
+                                sa_event.remove(session, "before_flush", tracker.capture)
+                                if orig_exc is not None:
+                                    try:
+                                        if savepoint.is_active:
+                                            savepoint.rollback()
+                                    except Exception:
+                                        pass
+                            staged_outbox = list(tx._staged_outbox)
 
-                    inv_tx = _SessionTxContext(
-                        self,
-                        session,
-                        Actor(actor_id="__invariant__", role="admin", unmasked=True),
-                    )
-                    for inv in self.ontology.invariants.values():
-                        if inv.fn(inv_tx) is False:
-                            raise InvariantError(f"Invariant {inv.name!r} failed", code=inv.code)
+                            # Re-verify RLS ownership on ALL mutated/created entities before commit (prevents rls_tag tampering)
+                            if actor.role != "admin":
+                                for (_et, _eid), (upd_obj, _bmap) in tracker._updated.items():
+                                    if not self._rls_allows(actor, upd_obj):
+                                        raise PermissionDeniedError(
+                                            f"Actor {actor.actor_id!r} cannot mutate RLS scope of {type(upd_obj).__name__}:{_eid}",
+                                            code="RLS_WRITE_FORBIDDEN",
+                                        )
+                                for (_et, _eid), new_obj in tracker._created.items():
+                                    if not self._rls_allows(actor, new_obj):
+                                        raise PermissionDeniedError(
+                                            f"Actor {actor.actor_id!r} cannot create {type(new_obj).__name__}:{_eid} outside RLS scope",
+                                            code="RLS_WRITE_FORBIDDEN",
+                                        )
 
-                    visible_diffs = diffs
-                    if not actor.unmasked:
-                        all_masked_fields: set[str] = set()
-                        for ecls in self.ontology.entities.values():
-                            all_masked_fields.update(ecls.__oo_masked__)
-                        if all_masked_fields:
-                            visible_diffs = [
-                                EntityDiff(
-                                    entity_type=d.entity_type,
-                                    entity_id=d.entity_id,
-                                    op=d.op,
-                                    before={
-                                        k: ("***" if k in all_masked_fields else v)
-                                        for k, v in d.before.items()
-                                    },
-                                    after={
-                                        k: ("***" if k in all_masked_fields else v)
-                                        for k, v in d.after.items()
-                                    },
-                                )
-                                for d in diffs
+                            _validate_fsm_transitions(diffs, self.ontology)
+                            session.flush()
+
+                            inv_tx = _SessionTxContext(
+                                self,
+                                session,
+                                Actor(actor_id="__invariant__", role="admin", unmasked=True),
+                            )
+                            for inv in self.ontology.invariants.values():
+                                if inv.fn(inv_tx) is False:
+                                    raise InvariantError(f"Invariant {inv.name!r} failed", code=inv.code)
+
+                            # Compute TOCTOU hash over UNMASKED raw diffs + staged_outbox so masked-field tampering flips the hash!
+                            raw_diff_hash = compute_diff_hash(diffs, staged_outbox=staged_outbox)
+
+                            visible_diffs = diffs
+                            if not actor.unmasked and all_masked_fields:
+                                visible_diffs = []
+                                for d in diffs:
+                                    ent_m = by_entity_masked.get(d.entity_type, set())
+                                    visible_diffs.append(
+                                        EntityDiff(
+                                            entity_type=d.entity_type,
+                                            entity_id=d.entity_id,
+                                            op=d.op,
+                                            before=redact_masked_data(
+                                                d.before, masked_keys=ent_m, by_entity=by_entity_masked, entity_type=d.entity_type
+                                            ),
+                                            after=redact_masked_data(
+                                                d.after, masked_keys=ent_m, by_entity=by_entity_masked, entity_type=d.entity_type
+                                            ),
+                                        )
+                                    )
+
+                            safe_ret = _json_safe(ret_val)
+                            if not actor.unmasked and all_masked_fields:
+                                safe_ret = redact_masked_data(safe_ret, masked_keys=all_masked_fields, by_entity=by_entity_masked)
+
+                            visible_outbox = [
+                                {
+                                    "call_id": str(ob.get("call_id") or ""),
+                                    "target": str(ob.get("target") or ""),
+                                    "operation": str(ob.get("operation") or ""),
+                                    "params": (
+                                        ob.get("params") or {}
+                                        if actor.unmasked
+                                        else redact_masked_data(
+                                            ob.get("params") or {},
+                                            masked_keys=all_masked_fields,
+                                            by_entity=by_entity_masked,
+                                            match_sensitive_tokens=True,
+                                        )
+                                    ),
+                                    "dead_letter_role": str(ob.get("dead_letter_role") or ""),
+                                }
+                                for ob in staged_outbox
                             ]
 
-                    if dry_run:
-                        savepoint.rollback()
-                        return ActionResult(
-                            run_id=run_id,
-                            action=action_name,
-                            status="DRY_RUN",
-                            diff=tuple(visible_diffs),
-                            return_value=_json_safe(ret_val),
-                        )
+                            if dry_run:
+                                savepoint.rollback()
+                                return ActionResult(
+                                    run_id=run_id,
+                                    action=action_name,
+                                    status="DRY_RUN",
+                                    diff=tuple(visible_diffs),
+                                    diff_hash=raw_diff_hash,
+                                    staged_outbox=tuple(visible_outbox),
+                                    return_value=safe_ret,
+                                )
 
-                    if expected_diff_hash is not None:
-                        actual_diff_hash = compute_diff_hash(visible_diffs)
-                        if str(expected_diff_hash) != actual_diff_hash:
-                            raise GovernanceViolationError(
-                                f"State drifted since dry_run preview for {action_name!r}: "
-                                f"expected diff_hash {expected_diff_hash!r}, got {actual_diff_hash!r}",
-                                code="STATE_DRIFT_SINCE_DRY_RUN",
+                            if expected_diff_hash is not None:
+                                legacy_visible_hash = compute_diff_hash(visible_diffs)
+                                exp_s = str(expected_diff_hash)
+                                # Reject unless matches true raw_diff_hash (or legacy hash ONLY when no masked field/outbox changed)
+                                raw_matches = exp_s == raw_diff_hash
+                                legacy_safe = (
+                                    not staged_outbox
+                                    and visible_diffs == diffs
+                                    and exp_s == legacy_visible_hash
+                                )
+                                if not (raw_matches or legacy_safe):
+                                    raise GovernanceViolationError(
+                                        f"State drifted since dry_run preview for {action_name!r}: "
+                                        f"expected diff_hash {expected_diff_hash!r}, got {raw_diff_hash!r}",
+                                        code="STATE_DRIFT_SINCE_DRY_RUN",
+                                    )
+
+                            if _webhook_receipt is not None:
+                                wh_key, wh_svc, wh_op = _webhook_receipt
+                                serialized_wh = _json_safe(ret_val)
+                                res_doc = serialized_wh if isinstance(serialized_wh, dict) else {"value": serialized_wh}
+                                session.connection().execute(
+                                    self._webhook_tbl.insert().values(
+                                        webhook_key=wh_key,
+                                        service_name=wh_svc,
+                                        operation=wh_op,
+                                        run_id=run_id,
+                                        result_json=json.dumps(res_doc, ensure_ascii=False),
+                                        created_at=self.clock.now,
+                                    )
+                                )
+
+                            self._append_ledger(
+                                run_id=run_id,
+                                actor=actor,
+                                action_name=action_name,
+                                params=kwargs,
+                                diffs=diffs,
+                                status="COMMITTED",
+                                conn=session.connection(),
                             )
-
-                    self._append_ledger(
-                        run_id=run_id,
-                        actor=actor,
-                        action_name=action_name,
-                        params=kwargs,
-                        diffs=diffs,
-                        status="COMMITTED",
-                        conn=session.connection(),
-                    )
-                    savepoint.commit()
-                    result = ActionResult(
-                        run_id=run_id,
-                        action=action_name,
-                        status="COMMITTED",
-                        diff=tuple(visible_diffs),
-                        return_value=_json_safe(ret_val),
-                    )
-            except Exception as exc:
-                err_code = getattr(exc, "code", type(exc).__name__)
-                raw_err_msg = str(exc)
-                # Anti-side-channel: scrub SQLAlchemy bound parameter dumps so masked=True plaintext never leaks!
-                safe_err_msg = re.sub(r"\[parameters:.*?\]", "[parameters: <redacted>]", raw_err_msg, flags=re.S)
-                if not dry_run:
-                    self._append_ledger(
-                        run_id=run_id,
-                        actor=actor,
-                        action_name=action_name,
-                        params=kwargs,
-                        diffs=(),
-                        status="REJECTED",
-                        error_code=err_code,
-                        error_message=safe_err_msg,
-                    )
-                setattr(exc, "run_id", run_id)
-                if safe_err_msg != raw_err_msg:
-                    raise GovernanceViolationError(safe_err_msg, code=str(err_code)) from None
-                raise
-            finally:
-                self._in_tx_depth -= 1
+                            savepoint.commit()
+                            result = ActionResult(
+                                run_id=run_id,
+                                action=action_name,
+                                status="COMMITTED",
+                                diff=tuple(visible_diffs),
+                                diff_hash=raw_diff_hash,
+                                staged_outbox=tuple(visible_outbox),
+                                return_value=safe_ret,
+                            )
+                    except Exception as exc:
+                        err_code = getattr(exc, "code", type(exc).__name__)
+                        raw_err_msg = str(exc)
+                        safe_err_msg = sanitize_error_message(raw_err_msg, sensitive_values=param_sens_vals)
+                        if not dry_run:
+                            self._append_ledger(
+                                run_id=run_id,
+                                actor=actor,
+                                action_name=action_name,
+                                params=kwargs,
+                                diffs=(),
+                                status="REJECTED",
+                                error_code=err_code,
+                                error_message=safe_err_msg,
+                            )
+                        setattr(exc, "run_id", run_id)
+                        if safe_err_msg != raw_err_msg:
+                            raise GovernanceViolationError(safe_err_msg, code=str(err_code)) from None
+                        raise
+        finally:
+            _IN_TX_DEPTH_VAR.reset(depth_token)
+            _BEGIN_IMMEDIATE_VAR.reset(imm_token)
 
         # --- POST-COMMIT (outside DB transaction!) ---
         for listener in self._commit_listeners:
@@ -1560,8 +1303,8 @@ class OntologyRuntime:
         }
         handler = self._bindings.get(reply_target)
         if self.auto_dispatch and handler is not None and hasattr(handler, "handle_work_item_reply"):
-            if self._dispatch_depth < self._max_dispatch_depth:
-                self._dispatch_depth += 1
+            if _DISPATCH_DEPTH_VAR.get() < self._max_dispatch_depth:
+                d_tok = _DISPATCH_DEPTH_VAR.set(_DISPATCH_DEPTH_VAR.get() + 1)
                 try:
                     out = handler.handle_work_item_reply(self, item_dict)
                     rec["delivered_to_runner"] = True
@@ -1573,7 +1316,7 @@ class OntologyRuntime:
                     self.reply_log.append(rec)
                     return None
                 finally:
-                    self._dispatch_depth -= 1
+                    _DISPATCH_DEPTH_VAR.reset(d_tok)
         self.reply_log.append(rec)
         return None
 
@@ -1605,7 +1348,20 @@ class OntologyRuntime:
             row = conn.execute(
                 select(self._outbox_tbl).where(self._outbox_tbl.c.call_id == call_id)
             ).mappings().first()
-            if row is None or row["status"] in ("ACKNOWLEDGED", "COMPLETED", "DEAD_LETTER", "DISPATCHED"):
+            lease_expired = bool(
+                row is not None
+                and row["status"] == "DISPATCHED"
+                and row.get("lease_until") is not None
+                and (
+                    row["lease_until"].replace(tzinfo=timezone.utc)
+                    if isinstance(row["lease_until"], datetime) and row["lease_until"].tzinfo is None
+                    else row["lease_until"]
+                )
+                <= ts
+            )
+            if row is None or (row["status"] in ("ACKNOWLEDGED", "COMPLETED", "DEAD_LETTER")) or (
+                row["status"] == "DISPATCHED" and not lease_expired
+            ):
                 return {
                     "call_id": call_id,
                     "target": target,
@@ -1620,13 +1376,15 @@ class OntologyRuntime:
                 except Exception:
                     pass
             attempts = int(row.get("attempts") or 0) + 1
+            lease_until = ts + timedelta(seconds=300)
+            allowed_from = ("PENDING", "FAILED", "DISPATCHED") if lease_expired else ("PENDING", "FAILED")
             upd_res = conn.execute(
                 self._outbox_tbl.update()
                 .where(
                     self._outbox_tbl.c.call_id == call_id,
-                    self._outbox_tbl.c.status.in_(("PENDING", "FAILED")),
+                    self._outbox_tbl.c.status.in_(allowed_from),
                 )
-                .values(status="DISPATCHED", attempts=attempts, updated_at=ts)
+                .values(status="DISPATCHED", attempts=attempts, lease_until=lease_until, updated_at=ts)
             )
             if (upd_res.rowcount or 0) != 1:
                 return {
@@ -1636,8 +1394,21 @@ class OntologyRuntime:
                     "status": "ALREADY_CLAIMED",
                 }
 
+        by_ent, all_masked = collect_masked_fields(self.ontology)
+        sens_vals = collect_sensitive_values(params, all_masked)
         try:
-            raw_out = adapter.invoke_sync(operation, params, idempotency_key=call_id)
+            from .adapters import SandboxAdapterGuard
+
+            if isinstance(adapter, SandboxAdapterGuard):
+                raw_out = adapter.invoke_sync(
+                    operation,
+                    params,
+                    idempotency_key=call_id,
+                    dispatch_mode="service_outbox",
+                    rls_tags=rls_tags,
+                )
+            else:
+                raw_out = adapter.invoke_sync(operation, params, idempotency_key=call_id)
             serialized = _json_safe(raw_out)
             res_payload = serialized if isinstance(serialized, dict) else {"value": serialized}
             with self.engine.begin() as conn:
@@ -1649,6 +1420,7 @@ class OntologyRuntime:
                         result_json=json.dumps(res_payload, ensure_ascii=False),
                         error_code=None,
                         error_message=None,
+                        lease_until=None,
                         updated_at=self.clock.now,
                     )
                 )
@@ -1659,13 +1431,14 @@ class OntologyRuntime:
                 "operation": operation,
                 "status": "ACKNOWLEDGED",
                 "attempts": attempts,
-                "result": serialized,
+                "result": redact_masked_data(serialized, masked_keys=all_masked, by_entity=by_ent),
                 "timestamp": self.clock.now.isoformat(),
             }
             self.outbox_log.append(entry)
             return entry
         except Exception as exc:
             err_code = str(getattr(exc, "code", type(exc).__name__))
+            safe_err = sanitize_error_message(str(exc), sensitive_values=sens_vals)
             is_dead = attempts >= max_retries
             new_status = "DEAD_LETTER" if is_dead else "FAILED"
             with self.engine.begin() as conn:
@@ -1675,7 +1448,8 @@ class OntologyRuntime:
                     .values(
                         status=new_status,
                         error_code=err_code,
-                        error_message=str(exc),
+                        error_message=safe_err,
+                        lease_until=None,
                         updated_at=self.clock.now,
                     )
                 )
@@ -1688,12 +1462,19 @@ class OntologyRuntime:
                 "attempts": attempts,
                 "max_retries": max_retries,
                 "error_code": err_code,
-                "error_message": str(exc),
+                "error_message": safe_err,
                 "timestamp": self.clock.now.isoformat(),
             }
             self.outbox_log.append(entry)
-            # Symbolic -> Connectionist escalation: dead-lettered machine calls spawn an A2A WorkItem alert for a Role
+            # Symbolic -> Connectionist escalation: dead-lettered machine calls spawn a REDACTED A2A WorkItem alert
             if is_dead and dead_letter_role and dead_letter_role in self.ontology.roles:
+                safe_params = redact_masked_data(
+                    params,
+                    masked_keys=all_masked,
+                    by_entity=by_ent,
+                    sensitive_values=sens_vals,
+                    match_sensitive_tokens=True,
+                )
                 alert_item_id = f"DLQ-{uuid.uuid4().hex[:10].upper()}"
                 alert_snap = self._create_inbound_work_item(
                     actor=Actor(actor_id="system:service_outbox", role="ServiceOutbox", rls_tags=rls_tags),
@@ -1704,10 +1485,10 @@ class OntologyRuntime:
                         "call_id": call_id,
                         "target": target,
                         "operation": operation,
-                        "params": params,
+                        "params": safe_params,
                         "attempts": attempts,
                         "error_code": err_code,
-                        "error_message": str(exc),
+                        "error_message": safe_err,
                     },
                     rls_tags=rls_tags,
                     auto_push=self.auto_dispatch,
@@ -1723,48 +1504,181 @@ class OntologyRuntime:
         target: str | None = None,
         mode: str | None = "async_outbox",
         limit: int = 100,
+        actor: Actor | None = None,
+        unmasked: bool = False,
     ) -> list[dict[str, Any]]:
-        """Inspect persisted ``ontology_outbox`` records."""
-        stmt = select(self._outbox_tbl).order_by(self._outbox_tbl.c.created_at.desc()).limit(limit)
+        """Inspect persisted ``ontology_outbox`` records (RLS-filtered & masked-redacted)."""
+        stmt = select(self._outbox_tbl).order_by(self._outbox_tbl.c.created_at.desc())
         if mode is not None:
             stmt = stmt.where(self._outbox_tbl.c.mode == mode)
         if status is not None:
             stmt = stmt.where(self._outbox_tbl.c.status == status)
         if target is not None:
             stmt = stmt.where(self._outbox_tbl.c.target == target)
+        if actor is None or actor.role == "admin":
+            stmt = stmt.limit(limit)
         with self.engine.connect() as conn:
             rows = conn.execute(stmt).mappings().all()
-        return [
-            {
+
+        eff_unmasked = bool(unmasked or (actor is not None and actor.unmasked))
+        by_ent, all_masked = collect_masked_fields(self.ontology)
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            rls_t = json.loads(r["rls_tags_json"]) if r.get("rls_tags_json") else {}
+            if actor is not None and actor.role != "admin" and not rls_scope_matches(actor, rls_t):
+                continue
+            p_val = json.loads(r["params_json"]) if r["params_json"] else {}
+            res_val = json.loads(r["result_json"]) if r["result_json"] else {}
+            err_msg = r["error_message"]
+            if not eff_unmasked:
+                sens = collect_sensitive_values(p_val, all_masked)
+                p_val = redact_masked_data(p_val, masked_keys=all_masked, by_entity=by_ent, sensitive_values=sens, match_sensitive_tokens=True)
+                res_val = redact_masked_data(res_val, masked_keys=all_masked, by_entity=by_ent, sensitive_values=sens, match_sensitive_tokens=True)
+                if err_msg:
+                    err_msg = sanitize_error_message(str(err_msg), sensitive_values=sens)
+            out.append(
+                {
+                    "call_id": r["call_id"],
+                    "actor_id": r["actor_id"],
+                    "actor_role": r["actor_role"],
+                    "target": r["target"],
+                    "operation": r["operation"],
+                    "params": p_val,
+                    "status": r["status"],
+                    "result": res_val,
+                    "error_code": r["error_code"],
+                    "error_message": err_msg,
+                    "mode": r.get("mode", "sync"),
+                    "attempts": int(r.get("attempts") or 0),
+                    "max_retries": int(r.get("max_retries") or 3),
+                    "dead_letter_role": r.get("dead_letter_role") or "",
+                    "rls_tags": rls_t,
+                    "created_at": r["created_at"].isoformat() if hasattr(r["created_at"], "isoformat") else str(r["created_at"]),
+                    "updated_at": r["updated_at"].isoformat() if hasattr(r["updated_at"], "isoformat") else str(r["updated_at"]),
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+    def requeue_outbox(
+        self,
+        call_id: str,
+        *,
+        actor: Actor | None = None,
+        reset_attempts: bool = True,
+        dispatch: bool = False,
+    ) -> dict[str, Any]:
+        """Requeue a ``DEAD_LETTER``, ``FAILED``, or stale ``DISPATCHED`` outbox command back to ``PENDING``."""
+        if actor is not None:
+            self._enforce_registered_actor(actor)
+        with self.engine.begin() as conn:
+            row = conn.execute(
+                select(self._outbox_tbl).where(self._outbox_tbl.c.call_id == str(call_id))
+            ).mappings().first()
+            if row is None:
+                raise NotFoundError(f"Outbox record {call_id!r} not found", code="OUTBOX_NOT_FOUND")
+            rls_t = json.loads(row["rls_tags_json"]) if row.get("rls_tags_json") else {}
+            if actor is not None and actor.role != "admin" and not rls_scope_matches(actor, rls_t):
+                raise PermissionDeniedError(
+                    f"Actor {actor.actor_id!r} cannot requeue outbox {call_id!r} outside RLS scope",
+                    code="RLS_WRITE_FORBIDDEN",
+                )
+            if row["status"] in ("ACKNOWLEDGED", "COMPLETED"):
+                raise InvariantError(
+                    f"Outbox record {call_id!r} is already {row['status']!r}",
+                    code="OUTBOX_ALREADY_ACKNOWLEDGED",
+                )
+            updates: dict[str, Any] = {
+                "status": "PENDING",
+                "error_code": None,
+                "error_message": None,
+                "lease_until": None,
+                "updated_at": self.clock.now,
+            }
+            if reset_attempts:
+                updates["attempts"] = 0
+            conn.execute(
+                self._outbox_tbl.update().where(self._outbox_tbl.c.call_id == str(call_id)).values(**updates)
+            )
+            rec = {
+                "call_id": row["call_id"],
+                "target": row["target"],
+                "operation": row["operation"],
+                "params": json.loads(row["params_json"]) if row["params_json"] else {},
+                "dead_letter_role": row.get("dead_letter_role") or "",
+                "max_retries": int(row.get("max_retries") or 3),
+                "rls_tags": rls_t,
+            }
+        if dispatch:
+            return self._dispatch_service_outbox(rec)
+        return {"call_id": str(call_id), "status": "PENDING", "attempts": 0 if reset_attempts else int(row.get("attempts") or 0)}
+
+    def dispatch_pending_outbox(
+        self,
+        target: type | str | None = None,
+        *,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Dispatch eligible ``PENDING``/``FAILED`` (and lease-expired ``DISPATCHED``) outbox records without head-of-line starvation."""
+        tname = target.__name__ if isinstance(target, type) else target
+        now = self.clock.now
+        stmt = (
+            select(self._outbox_tbl)
+            .where(
+                self._outbox_tbl.c.mode == "async_outbox",
+                or_(
+                    self._outbox_tbl.c.status.in_(("PENDING", "FAILED")),
+                    and_(
+                        self._outbox_tbl.c.status == "DISPATCHED",
+                        self._outbox_tbl.c.lease_until.is_not(None),
+                        self._outbox_tbl.c.lease_until <= now,
+                    ),
+                ),
+            )
+            .order_by(self._outbox_tbl.c.attempts.asc(), self._outbox_tbl.c.created_at.asc())
+        )
+        if tname is not None:
+            stmt = stmt.where(self._outbox_tbl.c.target == tname)
+        if limit > 0:
+            stmt = stmt.limit(limit)
+        with self.engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+        results: list[dict[str, Any]] = []
+        for r in rows:
+            rec = {
                 "call_id": r["call_id"],
-                "actor_id": r["actor_id"],
-                "actor_role": r["actor_role"],
                 "target": r["target"],
                 "operation": r["operation"],
                 "params": json.loads(r["params_json"]) if r["params_json"] else {},
-                "status": r["status"],
-                "result": json.loads(r["result_json"]) if r["result_json"] else {},
-                "error_code": r["error_code"],
-                "error_message": r["error_message"],
-                "mode": r.get("mode", "sync"),
-                "attempts": int(r.get("attempts") or 0),
-                "max_retries": int(r.get("max_retries") or 3),
                 "dead_letter_role": r.get("dead_letter_role") or "",
+                "max_retries": int(r.get("max_retries") or 3),
                 "rls_tags": json.loads(r["rls_tags_json"]) if r.get("rls_tags_json") else {},
-                "created_at": r["created_at"].isoformat() if hasattr(r["created_at"], "isoformat") else str(r["created_at"]),
-                "updated_at": r["updated_at"].isoformat() if hasattr(r["updated_at"], "isoformat") else str(r["updated_at"]),
             }
-            for r in rows
-        ]
-
-    def dispatch_pending_outbox(self, target: type | str | None = None) -> list[dict[str, Any]]:
-        """Dispatch all PENDING/FAILED retryable ``async_outbox`` records."""
-        tname = target.__name__ if isinstance(target, type) else target
-        results: list[dict[str, Any]] = []
-        for rec in self.outbox_records(target=tname, mode="async_outbox", limit=200):
-            if rec["status"] in ("PENDING", "FAILED"):
-                results.append(self._dispatch_service_outbox(rec))
+            results.append(self._dispatch_service_outbox(rec))
         return results
+
+    @staticmethod
+    def _extract_webhook_idempotency_value(field_path: str, params: Mapping[str, Any]) -> Any:
+        if field_path in params:
+            return params[field_path]
+        if "." in field_path:
+            cur: Any = params
+            for part in field_path.split("."):
+                if isinstance(cur, Mapping) and part in cur:
+                    cur = cur[part]
+                elif hasattr(cur, part):
+                    cur = getattr(cur, part)
+                else:
+                    return None
+            return cur
+        if len(params) == 1:
+            only_val = next(iter(params.values()))
+            if isinstance(only_val, Mapping) and field_path in only_val:
+                return only_val[field_path]
+            if hasattr(only_val, field_path):
+                return getattr(only_val, field_path)
+        return None
 
     def _deliver_webhook(
         self,
@@ -1775,7 +1689,7 @@ class OntologyRuntime:
         idempotency_key: str | None = None,
         params: Mapping[str, Any],
     ) -> tuple[Any, str | None, bool]:
-        """Idempotently execute a public ``Service.@webhook`` and record its receipt."""
+        """Atomically execute a public ``Service.@webhook`` and record its receipt inside the same DB transaction."""
         svc_spec = self.ontology.services.get(service_name)
         if svc_spec is None:
             raise NotFoundError(f"Unknown Service {service_name!r}", code="UNKNOWN_SERVICE")
@@ -1783,11 +1697,15 @@ class OntologyRuntime:
         if op_spec is None or not op_spec.is_webhook:
             raise NotFoundError(f"Unknown webhook {service_name}.{webhook_name}", code="UNKNOWN_WEBHOOK")
 
-        eff_key = idempotency_key
-        if not eff_key and op_spec.idempotency_field and op_spec.idempotency_field in params:
-            raw_k = params[op_spec.idempotency_field]
+        ns_prefix = f"{service_name}.{webhook_name}:"
+        eff_key: str | None = None
+        if idempotency_key and str(idempotency_key).strip():
+            raw_ik = str(idempotency_key).strip()
+            eff_key = raw_ik if raw_ik.startswith(ns_prefix) else f"{ns_prefix}{raw_ik}"
+        elif op_spec.idempotency_field:
+            raw_k = self._extract_webhook_idempotency_value(op_spec.idempotency_field, params)
             if raw_k is not None and str(raw_k).strip():
-                eff_key = f"{service_name}.{webhook_name}:{raw_k}"
+                eff_key = f"{ns_prefix}{raw_k}"
 
         if eff_key:
             with self.engine.connect() as conn:
@@ -1799,34 +1717,33 @@ class OntologyRuntime:
                 val = stored.get("value", stored) if isinstance(stored, dict) and list(stored.keys()) == ["value"] else stored
                 return val, str(existing["run_id"]), True
 
-        act_res = self.execute(actor, op_spec.full_name, **dict(params))
-        serialized = _json_safe(act_res.return_value)
-        res_doc = serialized if isinstance(serialized, dict) else {"value": serialized}
-        if eff_key:
-            with self.engine.begin() as conn:
-                conn.execute(
-                    self._webhook_tbl.insert().values(
-                        webhook_key=eff_key,
-                        service_name=service_name,
-                        operation=webhook_name,
-                        run_id=act_res.run_id,
-                        result_json=json.dumps(res_doc, ensure_ascii=False),
-                        created_at=self.clock.now,
-                    )
-                )
-        return act_res.return_value, act_res.run_id, False
+        wh_tuple = (eff_key, service_name, webhook_name) if eff_key else None
+        try:
+            act_res = self.execute(actor, op_spec.full_name, _webhook_receipt=wh_tuple, **dict(params))
+            return act_res.return_value, act_res.run_id, False
+        except IntegrityError:
+            if eff_key:
+                with self.engine.connect() as conn:
+                    existing = conn.execute(
+                        select(self._webhook_tbl).where(self._webhook_tbl.c.webhook_key == eff_key)
+                    ).mappings().first()
+                if existing is not None:
+                    stored = json.loads(existing["result_json"]) if existing["result_json"] else {}
+                    val = stored.get("value", stored) if isinstance(stored, dict) and list(stored.keys()) == ["value"] else stored
+                    return val, str(existing["run_id"]), True
+            raise
 
     def _push_work_item(self, item_dict: dict[str, Any], *, run_id: str | None = None) -> Any:
         target = str(item_dict.get("to_target") or "")
         handler = self._bindings.get(target)
         if handler is None:
             return None
-        if self._dispatch_depth >= self._max_dispatch_depth:
+        if _DISPATCH_DEPTH_VAR.get() >= self._max_dispatch_depth:
             raise GovernanceViolationError(
                 f"WorkItem dispatch recursion limit ({self._max_dispatch_depth}) exceeded for {target!r}",
                 code="DISPATCH_DEPTH_EXCEEDED",
             )
-        self._dispatch_depth += 1
+        d_tok = _DISPATCH_DEPTH_VAR.set(_DISPATCH_DEPTH_VAR.get() + 1)
         ts = self.clock.now.isoformat()
         try:
             out = handler.handle_work_item(self, item_dict)
@@ -1854,7 +1771,7 @@ class OntologyRuntime:
                 "status": "FAILED",
                 "error_type": type(gexc).__name__,
                 "error_code": str(getattr(gexc, "code", type(gexc).__name__)),
-                "error_message": str(gexc),
+                "error_message": sanitize_error_message(str(gexc)),
                 "retryable": False,
                 "timestamp": ts,
             }
@@ -1873,7 +1790,7 @@ class OntologyRuntime:
                 "status": "FAILED",
                 "error_type": type(exc).__name__,
                 "error_code": str(getattr(exc, "code", type(exc).__name__)),
-                "error_message": str(exc),
+                "error_message": sanitize_error_message(str(exc)),
                 "retryable": True,
                 "timestamp": ts,
             }
@@ -1881,7 +1798,7 @@ class OntologyRuntime:
             self.failed_dispatches.append(rec)
             return None
         finally:
-            self._dispatch_depth -= 1
+            _DISPATCH_DEPTH_VAR.reset(d_tok)
 
     def dispatch_pending(self, target: type | str | None = None) -> list[dict[str, Any]]:
         """Replay any unconsumed OPEN WorkItems (useful after restart or when auto_dispatch=False)."""
@@ -2019,11 +1936,12 @@ class OntologyRuntime:
         Persists intent & reconciliation state in Runtime's internal ``ontology_outbox`` table
         plus ``ontology_ledger`` — zero pollution of domain ``work_items``.
         """
-        if self._in_tx_depth > 0:
+        if _IN_TX_DEPTH_VAR.get() > 0:
             raise GovernanceViolationError(
                 "Managed external sync calls are forbidden inside an @action DB transaction (Gate 3)",
                 code="EXTERNAL_IO_FORBIDDEN_IN_TX",
             )
+        self._enforce_registered_actor(actor)
 
         name, kind, contract = self._resolve_external_contract(target_ref)
         role_spec = self.ontology.roles.get(actor.role)
@@ -2114,6 +2032,7 @@ class OntologyRuntime:
                     target=name,
                     operation=operation,
                     params_json=json.dumps(_json_safe(clean_payload), ensure_ascii=False),
+                    rls_tags_json=json.dumps(dict(actor.rls_tags), ensure_ascii=False, sort_keys=True),
                     status="OPEN",
                     result_json="{}",
                     error_code=None,
@@ -2132,12 +2051,27 @@ class OntologyRuntime:
                 conn=conn,
             )
 
+        _, all_masked_ext = collect_masked_fields(self.ontology)
+        ext_sens_vals = collect_sensitive_values(clean_payload, all_masked_ext)
+
         # Phase 2: Outside DB transaction — synchronous external call with idempotency_key
         try:
-            raw_out = adapter.invoke_sync(operation, clean_payload, idempotency_key=call_id)
+            from .adapters import SandboxAdapterGuard
+
+            if isinstance(adapter, SandboxAdapterGuard):
+                raw_out = adapter.invoke_sync(
+                    operation,
+                    clean_payload,
+                    idempotency_key=call_id,
+                    dispatch_mode="sync_external",
+                    rls_tags=actor.rls_tags,
+                )
+            else:
+                raw_out = adapter.invoke_sync(operation, clean_payload, idempotency_key=call_id)
             serialized = _json_safe(raw_out)
             res_payload = serialized if isinstance(serialized, dict) else {"value": serialized}
         except TimeoutError as exc:
+            safe_err = sanitize_error_message(str(exc), sensitive_values=ext_sens_vals)
             with self.engine.begin() as conn:
                 conn.execute(
                     self._outbox_tbl.update()
@@ -2145,7 +2079,7 @@ class OntologyRuntime:
                     .values(
                         status="IN_PROGRESS",
                         error_code="AMBIGUOUS_TIMEOUT",
-                        error_message=str(exc),
+                        error_message=safe_err,
                         updated_at=datetime.now(timezone.utc),
                     )
                 )
@@ -2157,7 +2091,7 @@ class OntologyRuntime:
                     diffs=(),
                     status="REJECTED",
                     error_code="AMBIGUOUS_TIMEOUT",
-                    error_message=str(exc),
+                    error_message=safe_err,
                     conn=conn,
                 )
             return ExternalCallResult(
@@ -2166,10 +2100,11 @@ class OntologyRuntime:
                 operation=operation,
                 status="AMBIGUOUS",
                 error_code="AMBIGUOUS_TIMEOUT",
-                error_message=str(exc),
+                error_message=safe_err,
             )
         except Exception as exc:
             err_code = getattr(exc, "code", type(exc).__name__)
+            safe_err = sanitize_error_message(str(exc), sensitive_values=ext_sens_vals)
             with self.engine.begin() as conn:
                 conn.execute(
                     self._outbox_tbl.update()
@@ -2177,7 +2112,7 @@ class OntologyRuntime:
                     .values(
                         status="REJECTED",
                         error_code=err_code,
-                        error_message=str(exc),
+                        error_message=safe_err,
                         updated_at=datetime.now(timezone.utc),
                     )
                 )
@@ -2189,7 +2124,7 @@ class OntologyRuntime:
                     diffs=(),
                     status="REJECTED",
                     error_code=err_code,
-                    error_message=str(exc),
+                    error_message=safe_err,
                     conn=conn,
                 )
             return ExternalCallResult(
@@ -2198,7 +2133,7 @@ class OntologyRuntime:
                 operation=operation,
                 status="REJECTED",
                 error_code=err_code,
-                error_message=str(exc),
+                error_message=safe_err,
             )
 
         # Phase 3: Short local DB transaction — mark COMPLETED & append ledger
@@ -2289,125 +2224,63 @@ class OntologyRuntime:
             return obj.to_dict(mask=not actor.unmasked)
 
     def read_sql(self, actor: Actor, sql: str) -> list[dict[str, Any]]:
-        cleaned = sql.strip().rstrip(";")
-        upper = cleaned.upper()
-        if not (upper.startswith("SELECT ") or upper.startswith("WITH ")):
-            raise GovernanceViolationError("read_sql only allows read-only SELECT statements")
-        if re.search(r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|PRAGMA)\b", upper):
-            raise GovernanceViolationError("Mutation SQL keywords are forbidden in read_sql")
-
-        if actor.role != "admin":
-            sys_tbls = (
-                "ontology_ledger",
-                "ontology_outbox",
-                "ontology_actors",
-                "ontology_webhook_receipts",
-                "ontology_registry",
-            )
-            for stbl in sys_tbls:
-                if re.search(rf"\b{stbl}\b", cleaned, flags=re.I):
-                    raise PermissionDeniedError(
-                        f"Direct SQL access to system table {stbl!r} requires role='admin'",
-                        code="SYSTEM_TABLE_SQL_FORBIDDEN",
-                    )
-
-        all_masked: set[str] = set()
-        for cls in self.ontology.entities.values():
-            all_masked.update(cls.__oo_masked__)
-
-        if not actor.unmasked and all_masked:
-            clause_match = re.search(r"\b(WHERE|HAVING|ORDER\s+BY|GROUP\s+BY)\b(.*)", cleaned, flags=re.I | re.S)
-            if clause_match:
-                clause_body = clause_match.group(2)
-                for mcol in sorted(all_masked):
-                    if re.search(rf"\b{re.escape(mcol)}\b", clause_body, flags=re.I):
-                        raise SideChannelViolationError(
-                            f"SQL predicate/ordering on masked column {mcol!r} is forbidden",
-                            code="SQL_MASKED_SIDE_CHANNEL",
-                        )
-            for mcol in sorted(all_masked):
-                # Block aliasing (`SELECT tax_id AS x`) or wrapping masked columns in functions/CASE
-                if re.search(rf"\b{re.escape(mcol)}\s+AS\b", cleaned, flags=re.I) or re.search(
-                    rf"\b[a-zA-Z_][a-zA-Z0-9_]*\s*\([^)]*\b{re.escape(mcol)}\b", cleaned, flags=re.I
-                ) or re.search(rf"\bCASE\b[^;]*\b{re.escape(mcol)}\b", cleaned, flags=re.I | re.S):
-                    raise SideChannelViolationError(
-                        f"Aliasing or transforming masked column {mcol!r} in SQL is forbidden",
-                        code="SQL_MASKED_SIDE_CHANNEL",
-                    )
-
-        exec_sql = cleaned
-        bind_params: dict[str, Any] = {}
-        if actor.role != "admin":
-            p_idx = 0
-            for cls in self.ontology.entities.values():
-                if not cls.__oo_rls__:
-                    continue
-                tname = cls.__oo_tablename__
-                if not re.search(rf"\b{re.escape(tname)}\b", exec_sql, flags=re.I):
-                    continue
-                conds: list[str] = []
-                for rcol in sorted(cls.__oo_rls__):
-                    if rcol not in actor.rls_tags:
-                        return []
-                    pkey = f"_oo_rls_{p_idx}"
-                    p_idx += 1
-                    bind_params[pkey] = str(actor.rls_tags[rcol])
-                    conds.append(f'"{rcol}" = :{pkey}')
-                subq = f'(SELECT * FROM "{tname}" WHERE ' + " AND ".join(conds) + f') AS "{tname}"'
-                exec_sql = re.sub(
-                    rf"\b(FROM|JOIN)\s+\"?{re.escape(tname)}\"?\b",
-                    lambda m, sq=subq: f"{m.group(1)} {sq}",
-                    exec_sql,
-                    flags=re.I,
-                )
+        exec_sql, bind_params, all_masked, force_empty = validate_and_rewrite_read_sql(
+            sql, actor=actor, ontology=self.ontology
+        )
+        if force_empty:
+            return []
 
         with self.engine.connect() as conn:
             result = conn.execute(text(exec_sql), bind_params)
             cols = list(result.keys())
+            lower_masked = {m.lower() for m in all_masked}
             out: list[dict[str, Any]] = []
             for row in result.fetchall():
                 item = dict(zip(cols, row))
-                if not actor.unmasked:
-                    for mcol in all_masked:
-                        if mcol in item:
-                            item[mcol] = "***"
+                if not actor.unmasked and lower_masked:
+                    for c in list(item.keys()):
+                        if c.lower() in lower_masked:
+                            item[c] = "***"
                 out.append(item)
             return out
 
-    @staticmethod
-    def _redact_masked_obj(obj: Any, masked_keys: set[str]) -> Any:
-        if not masked_keys:
-            return obj
-        if isinstance(obj, dict):
-            return {
-                k: ("***" if str(k) in masked_keys else OntologyRuntime._redact_masked_obj(v, masked_keys))
-                for k, v in obj.items()
-            }
-        if isinstance(obj, list):
-            return [OntologyRuntime._redact_masked_obj(item, masked_keys) for item in obj]
-        return obj
-
-    def ledger(self, *, limit: int = 100, unmasked: bool = False) -> list[dict[str, Any]]:
-        all_masked: set[str] = set()
-        if not unmasked:
-            for ecls in self.ontology.entities.values():
-                all_masked.update(ecls.__oo_masked__)
+    def ledger(
+        self,
+        *,
+        limit: int = 100,
+        unmasked: bool = False,
+        actor: Actor | None = None,
+    ) -> list[dict[str, Any]]:
+        eff_unmasked = bool(unmasked or (actor is not None and actor.unmasked))
+        by_ent, all_masked = collect_masked_fields(self.ontology)
+        stmt = select(self._ledger_tbl).order_by(self._ledger_tbl.c.created_at.desc())
+        if actor is None or actor.role == "admin":
+            stmt = stmt.limit(limit)
+        ontology_has_rls = any(bool(e.__oo_rls__) for e in self.ontology.entities.values())
         with self.engine.connect() as conn:
-            stmt = (
-                select(self._ledger_tbl)
-                .order_by(self._ledger_tbl.c.created_at.desc())
-                .limit(limit)
-            )
             rows = conn.execute(stmt).mappings().all()
             out: list[dict[str, Any]] = []
             for r in rows:
                 d = dict(r)
-                d["actor_rls_tags"] = json.loads(d.pop("actor_rls_tags_json", "{}") or "{}")
+                rls_t = json.loads(d.pop("actor_rls_tags_json", "{}") or "{}")
+                if actor is not None and actor.role != "admin":
+                    if rls_t:
+                        if not rls_scope_matches(actor, rls_t):
+                            continue
+                    elif ontology_has_rls or actor.rls_tags:
+                        if d.get("actor_id") != actor.actor_id:
+                            continue
+                    elif d.get("actor_id") != actor.actor_id and d.get("actor_role") != actor.role:
+                        continue
+                d["actor_rls_tags"] = rls_t
                 params_val = json.loads(d.pop("params_json"))
                 diff_val = json.loads(d.pop("diff_json"))
-                if all_masked:
-                    params_val = self._redact_masked_obj(params_val, all_masked)
-                    diff_val = self._redact_masked_obj(diff_val, all_masked)
+                if not eff_unmasked and all_masked:
+                    sens_vals = collect_sensitive_values(params_val, all_masked) | collect_sensitive_values(diff_val, all_masked)
+                    params_val = redact_masked_data(params_val, masked_keys=all_masked, by_entity=by_ent, sensitive_values=sens_vals)
+                    diff_val = redact_masked_data(diff_val, masked_keys=all_masked, by_entity=by_ent, sensitive_values=sens_vals)
+                    if d.get("error_message"):
+                        d["error_message"] = sanitize_error_message(str(d["error_message"]), sensitive_values=sens_vals)
                 d["params"] = params_val
                 d["diff"] = diff_val
                 ca = d.get("created_at")
@@ -2416,4 +2289,6 @@ class OntologyRuntime:
                         ca = ca.replace(tzinfo=timezone.utc)
                     d["created_at"] = ca.isoformat()
                 out.append(d)
+                if len(out) >= limit:
+                    break
             return out

@@ -67,7 +67,7 @@ def test_builder_mcp_happy_path_and_gate_falsification(tmp_path: Path) -> None:
     assert "LegacyCrmService" in insp["data"]["service_interfaces"]
     assert "FinanceHuman" in insp["data"]["agent_interfaces"]
     mermaid = insp["data"]["mermaid"]
-    assert mermaid["overview"].startswith("flowchart LR")
+    assert "flowchart LR" in mermaid["overview"]
     assert "E_SalesOrder" in mermaid["overview"] and "R_SalesManager" in mermaid["overview"]
     assert "S_LegacyCrmService" in mermaid["overview"] and "A_FinanceHuman" in mermaid["overview"]
     assert "SalesOrder <|-- ExportOrder" in mermaid["class_diagram"]

@@ -612,10 +612,10 @@ rt.bind(dom.SupplierPortalAgent, supplier_adapter)
   ```
   Gateway 严格执行 Gate 6：只能调用 `public=True` 契约上声明的服务操作或柜台岗位，且**物理禁止**解析出 `role="admin"` 或 `unmasked=True` 的身份（违例直接抛出 `GovernanceViolationError`）。
 - **审计账本查询**：Python 侧直接调用 `rt.ledger(limit=50, unmasked=False)`（返回 JSON 安全的字典列表，`created_at` 为 UTC ISO 字符串，敏感字段默认已脱敏为 `***`）。
-- **行级隔离（RLS）与跨厂区通配符**：
-  - 厂区专员配置精确标签：`rls_tags={"plant_code": "HZ-01"}`；
-  - 总部管理岗（如跨厂区采购总监）可使用通配符：`rls_tags={"plant_code": "*"}`（在 `sdk.objects(Cls).all()` / `.where()` / `.get()` 及 `tx.query()` 中全链路一致生效）；
-  - `ClockDaemon` 定时扫描任务传入 `rls_tags={}` 时天然拥有跨全厂视野；若需按单厂独立巡检，也可显式传 `rls_tags={"plant_code": "HZ-01"}`。
+- **行级隔离（RLS）与零信任租户边界**：
+  - 业务专员与外周接口配置精确标签：`rls_tags={"plant_code": "HZ-01"}`；
+  - **严守零信任红线**：系统物理禁止对非 `admin` 岗位或 `RuntimeGateway` / `ActorDirectory` 赋予通配符 `rls_tags={"plant_code": "*"}`（任何 `*` 通配请求均按 fail-closed 拦截）；跨法人/跨厂区总部巡检与全库审计请显式按具体法人切换上下文，或使用受控的 `role="admin"` 审计会话；
+  - `ClockDaemon` 仅限内核定时调度器在受控内部进程中实例化，严禁通过公开网关或 `ActorDirectory` 冒充。
 - **内部工作台真实员工身份（`actor_id`）**：启动内部 M0 会话时，通过 `open_session(..., role="Buyer", actor_id="human:zhangsan", rls_tags=...)` 传入具体员工账号，所有审计账本与业务经办人字段均精确记录到个人。
 - **持久化库表结构演进边界**：重启连接已有 `brain.sqlite3` 时，新增 `Entity` 实体表会自动平滑建表（`CREATE TABLE IF NOT EXISTS`），老数据零丢失；若对已有实体新增列或变更列类型，需在上线前通过标准 SQL `ALTER TABLE` 或迁移脚本平滑演进。
 - **虚拟时钟与定时推进**：

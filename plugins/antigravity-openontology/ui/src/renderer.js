@@ -23,6 +23,7 @@ export const PHASE_LABELS = {
   rejected: "校验未通过",
 };
 
+// Universal framework & WorkItem states only (domain states come from M1 state_labels / choice_labels)
 export const STATUS_LABELS = {
   OPEN: "待处理",
   IN_PROGRESS: "处理中",
@@ -30,154 +31,48 @@ export const STATUS_LABELS = {
   REJECTED: "已驳回",
   CANCELLED: "已取消",
   open: "待处理",
-  dispatched: "已派单",
   in_progress: "处理中",
-  resolved: "已完工",
-  closed: "已关单",
+  completed: "已完成",
+  done: "已完成",
+  rejected: "已驳回",
   cancelled: "已取消",
   DRAFT: "草稿",
   draft: "草稿",
-  confirmed: "已确认",
-  delivered: "已交付",
-  overdue: "已逾期",
-  pending: "待处理",
-  done: "已完成",
-  issued: "已开票",
-  settled: "已结清",
-  voided: "已作废",
-  received: "已到账",
-  allocated: "已分摊",
-  cleared: "已核销",
-  requested: "待审批",
-  pending_approval: "待审批",
-  approved: "已批准",
-  rejected: "已驳回",
-  credited: "已退款",
-  acknowledged: "已确认回执",
-  escalated: "超时已升级",
-  suspended: "已暂停",
-  blacklisted: "已拉黑",
   PENDING: "待审批",
+  pending: "待处理",
+  pending_approval: "待审批",
+  confirmed: "已确认",
   APPROVED: "已批准",
-  PAID: "已付款",
-  SHIPPED: "已发货",
+  approved: "已批准",
   ACTIVE: "生效中",
   active: "正常",
+  suspended: "已暂停",
   frozen: "已冻结",
-  discontinued: "已停用",
   archived: "已归档",
-  deprecated: "已停售",
-  in_stock: "在库",
-  quarantined: "隔离冻结",
-  recalled: "已召回",
-  depleted: "已耗尽",
-  pending_qa: "待质控审批",
-  recorded: "已登记",
-  recalled_alerted: "已发召回预警",
-  follow_up_closed: "随访已闭环",
-  trial: "试用中",
-  past_due: "逾期宽限",
-  payment_failed: "扣款失败",
-  paid: "已付款",
-  partially_refunded: "部分退款",
-  refunded: "已退款",
   void: "已作废",
-  factory_preparing: "工厂备货中",
-  customs_declaring: "出口报关中",
-  risk_held: "风控拦截中",
-  customs_cleared: "海关已放行",
-  bonded_warehouse_in: "已入海外保税仓",
-  ambient: "常温",
-  cold_2_8c: "2-8℃冷链",
-  basic: "基础版",
-  pro: "专业版",
-  enterprise: "企业版",
-  cycle: "周期账单",
-  proration: "折算账单",
-  credit_memo: "信用减免",
-  refund: "原路退款",
-  base_fee: "基础月费",
-  seat_fee: "额外席位费",
-  overage: "超额用量费",
+  voided: "已作废",
+  closed: "已关闭",
+  overdue: "已逾期",
+  escalated: "超时已升级",
+  SUCCEEDED: "已成功",
+  FAILED: "已失败",
+  DEAD_LETTER: "死信待处理",
   low: "低",
   normal: "普通",
-  urgent: "紧急",
   high: "高",
-  shop: "商铺",
-  equipment: "设备",
-  bounced: "已退票",
-  bank_transfer: "银行转账",
-  wire: "电汇",
-  alipay: "支付宝",
-  wechat: "微信支付",
-  card: "刷卡",
-  cash: "现金",
-  direct: "直营",
-  franchise: "加盟",
-  online: "线上",
-  VIP: "VIP大客户",
-  GOLD: "金牌客户",
-  STANDARD: "标准客户",
-  HQ: "总部",
-  receive_dispatch: "外勤维修派单",
-  review_order: "订单复核",
+  urgent: "紧急",
 };
 
 export const COMMON_ENTITY_LABELS = {
-  SalesOrder: "销售订单",
-  CustomerProfile: "客户档案",
-  Delivery: "发货单",
-  Invoice: "发票",
-  Payment: "收款单",
-  PaymentAllocation: "回款核销",
-  SalesReturn: "退货单",
-  RetailStore: "门店",
-  CreditApprovalCard: "授信审批单",
-  RetailApprovalCard: "零售审批单",
-  Product: "商品",
-  ExportOrder: "出口订单",
-  OnlineOrder: "线上订单",
-  AssetUnit: "商铺与设备单元",
-  RepairTicket: "报修工单",
-  DispatchWorkOrder: "外勤派单任务",
   WorkItem: "协作待办",
 };
 
 export const COMMON_FIELD_LABELS = {
-  order_id: "订单编号",
-  customer_id: "客户",
   org: "所属组织",
-  amount_total: "订单总额",
-  paid_amount: "已收金额",
-  amount: "金额",
-  price: "金额",
-  ai_risk_note: "风控备注",
-  arrival_note: "到场说明",
-  technician_note: "维修说明",
-  parts_replaced: "更换配件",
-  technician_name: "指派维修工",
-  delivery_id: "发货单号",
-  invoice_id: "发票编号",
-  payment_id: "收款单号",
-  return_id: "退货单号",
-  allocation_id: "核销单号",
-  store_id: "门店编号",
-  unit_code: "单元编号",
-  unit_id: "所属单元",
-  ticket_id: "工单编号",
   item_id: "任务编号",
   status: "状态",
   priority: "优先级",
-  channel: "渠道",
-  level: "客户等级",
-  tax_id: "税号",
-  phone: "联系电话",
   name: "名称",
-  credit_limit: "信用额度",
-  ai_churn_risk: "流失风险",
-  region: "区域",
-  due_date: "到期日",
-  due_days: "账期天数",
   created_at: "创建时间",
   updated_at: "更新时间",
   reason: "原因说明",
@@ -189,28 +84,13 @@ export const COMMON_FIELD_LABELS = {
   summary: "任务摘要",
   claimed_by: "经办人",
   assignee_actor_id: "指定经办人",
-  building: "楼栋",
-  tenant_name: "租户名称",
-  floor: "楼层",
-  unit_type: "单元类型",
   cancel_reason: "取消原因",
   lines: "明细行",
   items: "明细项",
 };
 
 const COMMON_ACTION_LABELS = {
-  create_order: "新建销售订单",
-  sync_customer_from_crm: "同步客户档案",
-  open_retail_store: "新开门店",
-  create_delivery: "创建发货单",
-  complete_delivery: "确认发货完成",
-  issue_invoice: "开具发票",
-  register_payment: "登记收款",
-  allocate_payment: "回款核销",
-  create_return: "登记退货单",
   send_work_item: "发起内部协作",
-  "LawRagService.search_policy": "查询合规政策",
-  search_policy: "查询合规政策",
 };
 
 export function formatEntityLabel(entityName, entityLabelsMap = null) {
@@ -252,22 +132,26 @@ const _PILL_DANGER_VALS = new Set([
   "REJECTED",
   "cancelled",
   "CANCELLED",
-  "bounced",
-  "payment_failed",
-  "recalled",
-  "risk_held",
-  "blacklisted",
   "escalated",
+  "failed",
+  "FAILED",
+  "dead_letter",
+  "DEAD_LETTER",
+  "suspended",
+  "frozen",
+  "void",
+  "voided",
 ]);
 const _PILL_WARN_VALS = new Set([
-  "dispatched",
-  "pending_approval",
-  "requested",
+  "pending",
   "PENDING",
-  "past_due",
-  "quarantined",
-  "pending_qa",
-  "customs_declaring",
+  "pending_approval",
+  "draft",
+  "DRAFT",
+  "requested",
+  "retrying",
+  "open",
+  "OPEN",
 ]);
 const _PILL_INFO_VALS = new Set([
   "in_progress",
@@ -275,28 +159,17 @@ const _PILL_INFO_VALS = new Set([
   "confirmed",
   "approved",
   "APPROVED",
-  "issued",
-  "received",
-  "allocated",
-  "trial",
-  "factory_preparing",
+  "processing",
 ]);
 const _PILL_OK_VALS = new Set([
-  "resolved",
-  "closed",
   "completed",
   "COMPLETED",
-  "delivered",
-  "paid",
-  "PAID",
-  "settled",
-  "cleared",
+  "done",
   "active",
   "ACTIVE",
-  "customs_cleared",
-  "bonded_warehouse_in",
-  "follow_up_closed",
-  "in_stock",
+  "closed",
+  "succeeded",
+  "SUCCEEDED",
 ]);
 
 export function semanticPillClass(fieldName, rawVal) {
@@ -350,32 +223,20 @@ const GENERIC_METHOD_LABELS = {
   cancel: "取消",
   approve: "审批通过",
   reject: "驳回",
-  close: "关单",
+  close: "关闭",
   void: "作废",
-  clear: "核销",
   start: "开始",
   complete: "完成",
-  resolve: "完工",
-  dispatch: "派单",
 };
 
 const ENUM_VALUE_FIELDS = new Set([
   "status",
   "priority",
-  "unit_type",
-  "channel",
-  "level",
   "org",
   "decision",
-  "approval_type",
-  "storage_zone",
-  "billing_type",
-  "adjustment_type",
-  "line_type",
-  "tier",
 ]);
 
-const LONG_TEXT_FIELD_RE = /(description|note|notes|remark|reason|resolution|summary|comment|parts_replaced|detail|content)/i;
+const LONG_TEXT_FIELD_RE = /(description|note|notes|remark|reason|resolution|summary|comment|detail|content)/i;
 
 export function formatActorRole(role) {
   if (!role) return "";
@@ -392,10 +253,10 @@ export function formatStatus(status, customLabels = null) {
   return STATUS_LABELS[s] || STATUS_LABELS[s.toLowerCase()] || s;
 }
 
-export function formatSubtitle(subtitle) {
+export function formatSubtitle(subtitle, stateLabels = null) {
   if (!subtitle) return "";
   const s = String(subtitle);
-  return s.replace(/当前状态：([A-Za-z0-9_]+)/g, (_m, st) => `当前状态：${formatStatus(st)}`);
+  return s.replace(/当前状态：([A-Za-z0-9_]+)/g, (_m, st) => `当前状态：${formatStatus(st, stateLabels)}`);
 }
 
 /**
@@ -423,39 +284,112 @@ export function formatActionLabel(name, description) {
 }
 
 const CURRENCY_SYMBOLS = { CNY: "¥", RMB: "¥", USD: "$", EUR: "€", HKD: "HK$", GBP: "£", JPY: "¥" };
-const ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/;
-const MONEY_FIELD_RE = /(?:amount|price|credit|balance|limit|fee|cost|paid|allocated|subtotal|revenue|tariff|refund|total_amount|total_price|total_value)/i;
+const ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
+const DECIMAL_STR_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const MONEY_FIELD_RE = /(?:amount|price|credit|balance|limit|fee|cost|paid|allocated|subtotal|revenue|tariff|refund|budget|debit|quota|cap|committed|spent|remaining|available|payable|receivable|total_amount|total_price|total_value|tax_amount|net_amount|gross_amount)/i;
 const COUNT_FIELD_RE = /(?:qty|quantity|count|seats|calls|days|weight|hours|attempts|retries|lines)/i;
+const YEAR_FIELD_RE = /(?:^year$|_year$|^fiscal_year$|^tax_year$|年份|年度|财年)/i;
+const RATE_FIELD_RE = /(?:^rate$|_rate$|^ratio$|税率|比率|利率|折扣率)/i;
+const CODE_OR_ID_FIELD_RE = /(?:^id$|_id$|^code$|_code$|^no$|_no$|account|phone|mobile|iban|card|zip|postal)/i;
+
+function formatDecimalString(rawStr, forceDecimals = false) {
+  const s = String(rawStr ?? "").trim();
+  if (!DECIMAL_STR_RE.test(s)) return s;
+  const neg = s.startsWith("-");
+  const body = neg ? s.slice(1) : s;
+  const dotIdx = body.indexOf(".");
+  let intPart = dotIdx >= 0 ? body.slice(0, dotIdx) : body;
+  let decPart = dotIdx >= 0 ? body.slice(dotIdx + 1) : "";
+  if (forceDecimals) {
+    if (decPart.length === 0) decPart = "00";
+    else if (decPart.length === 1) decPart = `${decPart}0`;
+  }
+  const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const signed = neg ? `-${withCommas}` : withCommas;
+  return decPart.length > 0 ? `${signed}.${decPart}` : signed;
+}
 
 function formatNumberWithCommas(num, forceDecimals = false) {
   if (!Number.isFinite(num)) return String(num);
   const fixed = forceDecimals || !Number.isInteger(num) ? num.toFixed(2) : String(num);
-  const [intPart, decPart] = fixed.split(".");
-  const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  return decPart !== undefined ? `${withCommas}.${decPart}` : withCommas;
+  return formatDecimalString(fixed, forceDecimals);
 }
 
-export function formatValue(val, fieldName = "") {
+function formatIsoTimestampLocal(trimmed) {
+  const m = ISO_TS_RE.exec(trimmed);
+  if (!m) return null;
+  const tz = m[3];
+  if (tz) {
+    const dt = new Date(trimmed);
+    if (!Number.isNaN(dt.getTime())) {
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+    }
+  }
+  return `${m[1]} ${m[2]}`;
+}
+
+function _parseScaledDecimal(raw, scale = 4) {
+  const s = String(raw ?? "").trim();
+  if (!DECIMAL_STR_RE.test(s)) return null;
+  const neg = s.startsWith("-");
+  const body = neg ? s.slice(1) : s;
+  const [intP, decP = ""] = body.split(".");
+  const padded = (decP + "0".repeat(scale)).slice(0, scale);
+  const big = BigInt(intP) * BigInt(10 ** scale) + BigInt(padded);
+  return neg ? -big : big;
+}
+
+function _formatScaledDecimal(bigVal, scale = 4) {
+  const neg = bigVal < 0n;
+  const abs = neg ? -bigVal : bigVal;
+  const factor = BigInt(10 ** scale);
+  const intPart = abs / factor;
+  const fracRaw = String(abs % factor).padStart(scale, "0");
+  // Round half-up to 2 decimals for display
+  const roundFactor = BigInt(10 ** Math.max(0, scale - 2));
+  const cents = (abs + roundFactor / 2n) / roundFactor;
+  const cInt = cents / 100n;
+  const cFrac = String(cents % 100n).padStart(2, "0");
+  const str = `${neg ? "-" : ""}${cInt}.${cFrac}`;
+  return formatDecimalString(str, true);
+}
+
+export function formatValue(val, fieldName = "", fieldLabel = "") {
   if (val === null || val === undefined) return "—";
   if (val === "") return "（空）";
   if (typeof val === "boolean") return val ? "是" : "否";
+  const fnStr = String(fieldName || "");
+  const flStr = String(fieldLabel || "");
+  const isYearField = YEAR_FIELD_RE.test(fnStr) || YEAR_FIELD_RE.test(flStr);
+  const isMoneyField = MONEY_FIELD_RE.test(fnStr) && !COUNT_FIELD_RE.test(fnStr) && !RATE_FIELD_RE.test(fnStr);
   if (typeof val === "number") {
-    const fnStr = String(fieldName || "");
-    if (MONEY_FIELD_RE.test(fnStr) && !COUNT_FIELD_RE.test(fnStr)) {
-      return formatNumberWithCommas(val, true);
-    }
+    if (isYearField) return String(val);
+    if (isMoneyField) return formatNumberWithCommas(val, true);
     if (Math.abs(val) >= 1000) return formatNumberWithCommas(val, false);
     return String(val);
   }
   if (typeof val === "string") {
-    const m = ISO_TS_RE.exec(val.trim());
-    if (m) return `${m[1]} ${m[2]}`;
+    const trimmed = val.trim();
+    const tsFmt = formatIsoTimestampLocal(trimmed);
+    if (tsFmt) return tsFmt;
+    if (DECIMAL_STR_RE.test(trimmed) && !CODE_OR_ID_FIELD_RE.test(fnStr)) {
+      if (isYearField) return trimmed;
+      if (isMoneyField) return formatDecimalString(trimmed, true);
+      if (trimmed.includes(".")) {
+        return RATE_FIELD_RE.test(fnStr) ? trimmed : formatDecimalString(trimmed, true);
+      }
+    }
     return val;
   }
   if (typeof val === "object" && !Array.isArray(val)) {
-    if (typeof val.amount === "number" && typeof val.currency === "string") {
+    if ((typeof val.amount === "number" || typeof val.amount === "string") && typeof val.currency === "string") {
       const sym = CURRENCY_SYMBOLS[val.currency.toUpperCase()] || `${val.currency} `;
-      return `${sym}${formatNumberWithCommas(val.amount, true)}`;
+      const amtFmt =
+        typeof val.amount === "string"
+          ? formatDecimalString(val.amount, true)
+          : formatNumberWithCommas(val.amount, true);
+      return `${sym}${amtFmt}`;
     }
     if (Object.keys(val).length === 0) return "—";
     try {
@@ -541,8 +475,12 @@ export function resolvePropType(propSchema) {
   if (!propSchema || typeof propSchema !== "object") return "string";
   if (Array.isArray(propSchema["x-oo-options"]) && propSchema["x-oo-options"].length > 0) return "ref_select";
   if (Array.isArray(propSchema.enum) && propSchema.enum.length > 0) return "enum";
+  if (propSchema.format === "decimal") return "decimal";
   if (propSchema.type) return String(propSchema.type);
   if (Array.isArray(propSchema.anyOf)) {
+    const hasNum = propSchema.anyOf.some((s) => s && s.type === "number");
+    const hasPatternStr = propSchema.anyOf.some((s) => s && s.type === "string" && typeof s.pattern === "string");
+    if (hasNum && hasPatternStr) return "decimal";
     const nonNull = propSchema.anyOf.find((s) => s && s.type && s.type !== "null");
     if (nonNull) return String(nonNull.type);
   }
@@ -916,6 +854,12 @@ export function createM0CardController({ root, doc, bridge }) {
     const controls = new Map();
     const hiddenLockedValues = {};
     let advCount = 0;
+    const errBox = el("div", "oo-form-err", "");
+    errBox.style.display = "none";
+    const clearFormErr = () => {
+      errBox.textContent = "";
+      errBox.style.display = "none";
+    };
 
     for (const [fname, fschema] of Object.entries(props)) {
       const isLocked = fname in locked && locked[fname] !== undefined && locked[fname] !== null;
@@ -943,7 +887,10 @@ export function createM0CardController({ root, doc, bridge }) {
 
       const ftype = resolvePropType(fschema);
       const itemObjSchema = resolveArrayItemObjectSchema(fschema, schema);
-      const rawInit = fname in init ? init[fname] : fschema.default;
+      const isMaskedField = Boolean(fschema && fschema["x-oo-masked"]);
+      const rawInitCandidate = fname in init ? init[fname] : fschema.default;
+      const maskedRedactedInit = isMaskedField && rawInitCandidate === "***";
+      const rawInit = maskedRedactedInit ? "" : rawInitCandidate;
       if (itemObjSchema) {
         fieldBox.className = "oo-field oo-field-wide";
         const itemProps = itemObjSchema.properties || {};
@@ -971,50 +918,109 @@ export function createM0CardController({ root, doc, bridge }) {
         const tbody = documentRef.createElement("tbody");
         const rowEntries = [];
         const qtyKey = Object.keys(itemProps).find((k) => /^(qty|quantity|count|num)$/i.test(k));
-        const priceKey = Object.keys(itemProps).find((k) => /(unit_price|price|rate)/i.test(k));
+        const priceKey = Object.keys(itemProps).find((k) => /(unit_price|price|unit_cost)/i.test(k) && !RATE_FIELD_RE.test(k));
+        const taxKey = Object.keys(itemProps).find((k) => /^(?:tax_amount|vat_amount|tax)$/i.test(k) || /_tax_amount$/i.test(k));
+        const taxRateKey = Object.keys(itemProps).find((k) => /(?:^tax_rate$|_tax_rate$|^vat_rate$|^rate$)/i.test(k));
+        const amountKey =
+          Object.keys(itemProps).find(
+            (k) =>
+              k !== taxKey &&
+              k !== taxRateKey &&
+              /(?:amount|subtotal|net_value|unit_price|price|cost|fee|total)/i.test(k) &&
+              !RATE_FIELD_RE.test(k) &&
+              !COUNT_FIELD_RE.test(k)
+          ) || null;
         const summaryLine = el("div", "oo-line-summary", "");
 
         const updateLineSummary = () => {
+          if (rowEntries.length === 0) {
+            summaryLine.textContent = "共 0 行明细";
+            return;
+          }
           if (qtyKey && priceKey) {
-            let total = 0;
+            let totalScaled = 0n;
             for (const re of rowEntries) {
-              const q = parseFloat(String(re.cellCtrls.get(qtyKey)?.ctrl?.value ?? "0"));
-              const p = parseFloat(String(re.cellCtrls.get(priceKey)?.ctrl?.value ?? "0"));
-              if (Number.isFinite(q) && Number.isFinite(p) && q > 0 && p > 0) total += q * p;
+              const q = _parseScaledDecimal(re.cellCtrls.get(qtyKey)?.ctrl?.value ?? "0", 4);
+              const p = _parseScaledDecimal(re.cellCtrls.get(priceKey)?.ctrl?.value ?? "0", 4);
+              if (q !== null && p !== null && q > 0n && p > 0n) {
+                totalScaled += (q * p) / 10000n;
+              }
             }
-            summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：¥${formatNumberWithCommas(total, true)}`;
+            summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：¥${_formatScaledDecimal(totalScaled, 4)}`;
+          } else if (amountKey) {
+            let amtScaled = 0n;
+            let taxScaled = 0n;
+            for (const re of rowEntries) {
+              const a = _parseScaledDecimal(re.cellCtrls.get(amountKey)?.ctrl?.value ?? "0", 4);
+              if (a !== null) amtScaled += a;
+              if (taxKey) {
+                const t = _parseScaledDecimal(re.cellCtrls.get(taxKey)?.ctrl?.value ?? "0", 4);
+                if (t !== null) taxScaled += t;
+              } else if (taxRateKey && a !== null) {
+                const r = _parseScaledDecimal(re.cellCtrls.get(taxRateKey)?.ctrl?.value ?? "0", 4);
+                if (r !== null && r > 0n) {
+                  taxScaled += (a * r + 5000n) / 10000n;
+                }
+              }
+            }
+            if (taxKey || taxRateKey) {
+              const grand = amtScaled + taxScaled;
+              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 不含税合计：¥${_formatScaledDecimal(amtScaled, 4)} · 预估税额：¥${_formatScaledDecimal(taxScaled, 4)} · 价税合计：¥${_formatScaledDecimal(grand, 4)}`;
+            } else {
+              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：¥${_formatScaledDecimal(amtScaled, 4)}`;
+            }
           } else {
             summaryLine.textContent = `共 ${rowEntries.length} 行明细`;
           }
         };
 
         const addLineRow = (seedObj = {}) => {
+          clearFormErr();
           const tr = documentRef.createElement("tr");
           const cellCtrls = new Map();
           for (const [subK, subS] of Object.entries(itemProps)) {
             const td = documentRef.createElement("td");
             const subType = resolvePropType(subS);
+            const subChoiceLabels = (subS && subS["x-oo-choice-labels"]) || null;
             let subCtrl;
-            if (subType === "enum") {
+            if (subType === "ref_select") {
+              subCtrl = el("select", "oo-input oo-line-input");
+              const opts = subS["x-oo-options"] || [];
+              const blank = el("option", "", "-- 请选择 --");
+              blank.value = "";
+              subCtrl.appendChild(blank);
+              for (const item of opts) {
+                const o = el("option", "", String(item.label || item.value));
+                o.value = String(item.value);
+                if (seedObj && seedObj[subK] !== undefined && String(seedObj[subK]) === String(item.value)) o.selected = true;
+                subCtrl.appendChild(o);
+              }
+            } else if (subType === "enum") {
               subCtrl = el("select", "oo-input oo-line-input");
               for (const ov of subS.enum) {
-                const o = el("option", "", formatStatus(ov));
+                const o = el("option", "", formatStatus(ov, subChoiceLabels));
                 o.value = String(ov);
                 if (seedObj && seedObj[subK] !== undefined && String(seedObj[subK]) === String(ov)) o.selected = true;
                 subCtrl.appendChild(o);
               }
             } else {
               subCtrl = el("input", "oo-input oo-line-input");
-              subCtrl.type = subType === "integer" || subType === "number" ? "number" : "text";
-              if (subType === "integer") subCtrl.step = "1";
-              else if (subType === "number") subCtrl.step = "any";
+              if (subType === "decimal") {
+                subCtrl.type = "text";
+                subCtrl.setAttribute("inputmode", "decimal");
+              } else {
+                subCtrl.type = subType === "integer" || subType === "number" ? "number" : "text";
+                if (subType === "integer") subCtrl.step = "1";
+                else if (subType === "number") subCtrl.step = "any";
+              }
               const initCell = seedObj && seedObj[subK] !== undefined ? seedObj[subK] : subS.default;
               if (initCell !== undefined && initCell !== null) subCtrl.value = String(initCell);
               if (subS && subS.description) subCtrl.placeholder = String(subS.description);
             }
             subCtrl.setAttribute("data-oo-sub-field", subK);
-            if (subK === qtyKey || subK === priceKey) {
+            if (subK === qtyKey || subK === priceKey || subK === amountKey || subK === taxKey || subK === taxRateKey) {
               subCtrl.addEventListener("input", () => updateLineSummary());
+              subCtrl.addEventListener("change", () => updateLineSummary());
             }
             if (isLocked) subCtrl.disabled = true;
             cellCtrls.set(subK, { ctrl: subCtrl, ftype: subType, required: itemReqSet.has(subK), label: subS.description || subK });
@@ -1030,6 +1036,7 @@ export function createM0CardController({ root, doc, bridge }) {
             const idx = rowEntries.indexOf(entryObj);
             if (idx >= 0) rowEntries.splice(idx, 1);
             tr.remove();
+            clearFormErr();
             updateLineSummary();
           });
           tdAct.appendChild(delBtn);
@@ -1039,8 +1046,10 @@ export function createM0CardController({ root, doc, bridge }) {
           updateLineSummary();
         };
 
-        const seedRows = Array.isArray(rawInit) && rawInit.length > 0 ? rawInit : [{}];
+        const isOptionalArray = !requiredSet.has(fname) || (Array.isArray(fschema.default) && fschema.default.length === 0);
+        const seedRows = Array.isArray(rawInit) && rawInit.length > 0 ? rawInit : isOptionalArray ? [] : [{}];
         for (const sr of seedRows) addLineRow(sr && typeof sr === "object" ? sr : {});
+        updateLineSummary();
         tbl.appendChild(tbody);
         const tblWrap = el("div", "oo-table-wrap");
         tblWrap.appendChild(tbl);
@@ -1090,8 +1099,9 @@ export function createM0CardController({ root, doc, bridge }) {
         if (isLocked) ctrl.disabled = true;
       } else if (ftype === "enum") {
         ctrl = el("select", "oo-input");
+        const chLabels = (fschema && fschema["x-oo-choice-labels"]) || null;
         for (const optVal of fschema.enum) {
-          const opt = el("option", "", formatStatus(optVal));
+          const opt = el("option", "", formatStatus(optVal, chLabels));
           opt.value = String(optVal);
           if (rawInit !== undefined && String(rawInit) === String(optVal)) opt.selected = true;
           ctrl.appendChild(opt);
@@ -1102,6 +1112,15 @@ export function createM0CardController({ root, doc, bridge }) {
         ctrl.type = "checkbox";
         ctrl.checked = Boolean(rawInit);
         if (isLocked) ctrl.disabled = true;
+      } else if (ftype === "decimal") {
+        ctrl = el("input", "oo-input");
+        ctrl.type = "text";
+        ctrl.setAttribute("inputmode", "decimal");
+        if (rawInit !== undefined && rawInit !== null) ctrl.value = String(rawInit);
+        if (isLocked) {
+          ctrl.readOnly = true;
+          ctrl.setAttribute("readonly", "readonly");
+        }
       } else if (ftype === "integer" || ftype === "number") {
         ctrl = el("input", "oo-input");
         ctrl.type = "number";
@@ -1145,16 +1164,12 @@ export function createM0CardController({ root, doc, bridge }) {
           const stem = rawPfx ? (rawPfx.endsWith("-") || rawPfx.endsWith("_") ? rawPfx : `${rawPfx}-`) : "";
           const pfx = stem ? `${stem}001` : "自动编号";
           ctrl.placeholder = `留空则系统自动生成（如 ${pfx}）`;
+        } else if (maskedRedactedInit) {
+          ctrl.placeholder = "为保障数据安全，请重新输入新值";
         } else if (fschema && fschema["x-oo-ref-entity"] && (!fschema["x-oo-options"] || fschema["x-oo-options"].length === 0)) {
           ctrl.placeholder = "暂无可选对象，请先登记对应记录或手动输入编号";
         } else if (fschema && fschema.description) {
-          const _EXAMPLE_HINTS = {
-            unit_code: "例如：B-205",
-            building: "例如：A栋 / B栋",
-            floor: "例如：1F / 2F",
-            tenant_name: "例如：星巴克臻选",
-          };
-          ctrl.placeholder = _EXAMPLE_HINTS[fname] || `请输入${fieldTitle}`;
+          ctrl.placeholder = `请输入${fieldTitle}`;
         }
       }
       controls.set(fname, { ctrl, ftype, required: requiredSet.has(fname), label: fieldTitle });
@@ -1190,8 +1205,6 @@ export function createM0CardController({ root, doc, bridge }) {
       form.appendChild(advWrap);
     }
 
-    const errBox = el("div", "oo-form-err", "");
-    errBox.style.display = "none";
     form.appendChild(errBox);
 
     const bar = el("div", "oo-actions");
@@ -1257,6 +1270,13 @@ export function createM0CardController({ root, doc, bridge }) {
                   return;
                 }
                 rowObj[subK] = n;
+              } else if (sm.ftype === "decimal") {
+                if (!DECIMAL_STR_RE.test(sRaw)) {
+                  errBox.textContent = `${meta.label} 第 ${rIdx + 1} 行「${sm.label}」必须填写合法数字`;
+                  errBox.style.display = "";
+                  return;
+                }
+                rowObj[subK] = sRaw;
               } else if (sm.ftype === "number") {
                 const n = parseFloat(sRaw);
                 if (Number.isNaN(n)) {
@@ -1300,6 +1320,13 @@ export function createM0CardController({ root, doc, bridge }) {
             return;
           }
           values[fname] = parsed;
+        } else if (meta.ftype === "decimal") {
+          if (!DECIMAL_STR_RE.test(rawStr)) {
+            errBox.textContent = `${meta.label} 必须填写合法数字`;
+            errBox.style.display = "";
+            return;
+          }
+          values[fname] = rawStr;
         } else if (meta.ftype === "number") {
           const parsed = parseFloat(rawStr);
           if (Number.isNaN(parsed)) {
@@ -1391,7 +1418,7 @@ export function createM0CardController({ root, doc, bridge }) {
           el(
             "div",
             "oo-form-head",
-            isRejectOp ? "填写驳回/拒单原因" : rProps.length > 0 ? "填写完工回执表单" : "填写完成说明（可选）"
+            isRejectOp ? "填写驳回/拒单原因" : rProps.length > 0 ? "填写处理回执表单" : "填写完成说明（可选）"
           )
         );
         const structCtrls = new Map();
@@ -1401,12 +1428,57 @@ export function createM0CardController({ root, doc, bridge }) {
             const box = el("div", "oo-field");
             const lbl = String(rs?.description || rs?.title || formatFieldLabel(rk));
             box.appendChild(el("label", "oo-label", lbl + (rReq.has(rk) ? " *" : "")));
-            const rtype = rs?.type || "string";
+            const rtype = resolvePropType(rs);
             let c;
             if (rtype === "boolean") {
-              c = el("input", "oo-checkbox");
-              c.type = "checkbox";
-              c.checked = Boolean(rs?.default);
+              const grp = el("div", "oo-bool-group");
+              grp.setAttribute("data-oo-result-field", rk);
+              let picked = typeof rs?.default === "boolean" ? rs.default : null;
+              const yesBtn = el("button", "oo-bool-opt", "✓ 是 / 同意");
+              yesBtn.type = "button";
+              yesBtn.setAttribute("data-oo-bool-choice", "true");
+              const noBtn = el("button", "oo-bool-opt", "✕ 否 / 驳回");
+              noBtn.type = "button";
+              noBtn.setAttribute("data-oo-bool-choice", "false");
+              const syncBoolStyle = () => {
+                yesBtn.className = picked === true ? "oo-bool-opt oo-bool-opt-yes" : "oo-bool-opt";
+                noBtn.className = picked === false ? "oo-bool-opt oo-bool-opt-no" : "oo-bool-opt";
+                grp.setAttribute("data-oo-bool-val", picked === null ? "" : String(picked));
+              };
+              yesBtn.addEventListener("click", () => {
+                picked = true;
+                syncBoolStyle();
+              });
+              noBtn.addEventListener("click", () => {
+                picked = false;
+                syncBoolStyle();
+              });
+              syncBoolStyle();
+              grp.append(yesBtn, noBtn);
+              box.appendChild(grp);
+              rGrid.appendChild(box);
+              structCtrls.set(rk, {
+                ctrl: grp,
+                getBool: () => picked,
+                rtype,
+                required: rReq.has(rk),
+                label: lbl,
+              });
+              continue;
+            } else if (rtype === "enum") {
+              c = el("select", "oo-input");
+              const chLbls = (rs && rs["x-oo-choice-labels"]) || null;
+              for (const ov of rs.enum || []) {
+                const o = el("option", "", formatStatus(ov, chLbls));
+                o.value = String(ov);
+                if (rs?.default !== undefined && String(rs.default) === String(ov)) o.selected = true;
+                c.appendChild(o);
+              }
+            } else if (rtype === "decimal") {
+              c = el("input", "oo-input");
+              c.type = "text";
+              c.setAttribute("inputmode", "decimal");
+              if (rs?.default !== undefined && rs?.default !== null) c.value = String(rs.default);
             } else if (rtype === "integer" || rtype === "number") {
               c = el("input", "oo-input");
               c.type = "number";
@@ -1480,7 +1552,13 @@ export function createM0CardController({ root, doc, bridge }) {
             const rp = {};
             for (const [rk, rm] of structCtrls.entries()) {
               if (rm.rtype === "boolean") {
-                rp[rk] = Boolean(rm.ctrl.checked);
+                const bVal = typeof rm.getBool === "function" ? rm.getBool() : Boolean(rm.ctrl.checked);
+                if (bVal === null && rm.required) {
+                  errLine.textContent = `请选择必填项：${rm.label}`;
+                  errLine.style.display = "";
+                  return;
+                }
+                if (bVal !== null) rp[rk] = bVal;
               } else {
                 const rv = String(rm.ctrl.value ?? "").trim();
                 if (!rv && rm.required) {
@@ -1489,7 +1567,40 @@ export function createM0CardController({ root, doc, bridge }) {
                   return;
                 }
                 if (rv !== "") {
-                  rp[rk] = rm.rtype === "integer" ? parseInt(rv, 10) : rm.rtype === "number" ? parseFloat(rv) : rv;
+                  if (rm.rtype === "integer") {
+                    const n = parseInt(rv, 10);
+                    if (Number.isNaN(n)) {
+                      errLine.textContent = `「${rm.label}」必须填写整数`;
+                      errLine.style.display = "";
+                      return;
+                    }
+                    rp[rk] = n;
+                  } else if (rm.rtype === "number") {
+                    const n = parseFloat(rv);
+                    if (Number.isNaN(n)) {
+                      errLine.textContent = `「${rm.label}」必须填写数字`;
+                      errLine.style.display = "";
+                      return;
+                    }
+                    rp[rk] = n;
+                  } else if (rm.rtype === "decimal") {
+                    if (!DECIMAL_STR_RE.test(rv)) {
+                      errLine.textContent = `「${rm.label}」必须填写合法数字`;
+                      errLine.style.display = "";
+                      return;
+                    }
+                    rp[rk] = rv;
+                  } else if (rm.rtype === "array" || rm.rtype === "object") {
+                    try {
+                      rp[rk] = JSON.parse(rv);
+                    } catch {
+                      errLine.textContent = `「${rm.label}」JSON 格式不正确`;
+                      errLine.style.display = "";
+                      return;
+                    }
+                  } else {
+                    rp[rk] = rv;
+                  }
                 }
               }
             }
@@ -1503,7 +1614,7 @@ export function createM0CardController({ root, doc, bridge }) {
           else if (note) finalParams.resolution = note;
           const toastMsg = isRejectOp
             ? "✓ 已退回该任务"
-            : "✓ 已提交完工回执，已归档至「我的已办」";
+            : "✓ 已提交处理回执，已归档至「我的已办」";
           await invokeServerTool(execTool, finalParams, `正在执行「${intent.label}」...`, {
             successToast: toastMsg,
           });
@@ -1553,7 +1664,7 @@ export function createM0CardController({ root, doc, bridge }) {
       const rlsLocks =
         card.actor && card.actor.rls_tags && typeof card.actor.rls_tags === "object" ? card.actor.rls_tags : {};
 
-      const openShortcutForm = (targetName, displayLabel, readonly, schema, desc) => {
+      const openShortcutForm = (targetName, displayLabel, readonly, schema, desc, requiresConfirm = false) => {
         const propEntries = schema && schema.properties ? Object.entries(schema.properties) : [];
         if (propEntries.length === 0) {
           if (readonly) {
@@ -1569,7 +1680,7 @@ export function createM0CardController({ root, doc, bridge }) {
               action: targetName,
               params: {},
               niceLabel: displayLabel,
-              directCommit: true,
+              directCommit: !requiresConfirm,
             });
           }
           return;
@@ -1603,6 +1714,7 @@ export function createM0CardController({ root, doc, bridge }) {
             initialParams: {},
             lockedFields: rlsLocks,
             description: desc,
+            requiresConfirm,
             mode: card.mode || "live",
             onClose: () => clearNode(formHost),
           })
@@ -1611,19 +1723,20 @@ export function createM0CardController({ root, doc, bridge }) {
 
       for (const op of wOps) {
         const label = formatActionLabel(op.name, op.description);
-        const btn = el("button", "oo-btn oo-btn-primary", `⚡ ${label}`);
+        const reqConf = Boolean(op.requires_confirm);
+        const btn = el("button", reqConf ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", reqConf ? `⚠ ${label}` : `⚡ ${label}`);
         btn.type = "button";
         btn.title = op.description ? `${op.description}（${op.name}）` : op.name;
-        btn.addEventListener("click", () => openShortcutForm(op.name, label, false, op.input_schema, op.description));
+        btn.addEventListener("click", () => openShortcutForm(op.name, label, false, op.input_schema, op.description, reqConf));
         bar.appendChild(btn);
       }
       for (const op of rOps) {
         const targetName = `${op.service}.${op.operation}`;
-        const label = formatActionLabel(targetName, op.description);
+        const label = op.display_label || formatActionLabel(targetName, op.description);
         const btn = el("button", "oo-btn", `🔍 ${label}`);
         btn.type = "button";
         btn.title = op.description ? `${op.description}（${targetName}）` : targetName;
-        btn.addEventListener("click", () => openShortcutForm(targetName, label, true, op.input_schema, op.description));
+        btn.addEventListener("click", () => openShortcutForm(targetName, label, true, op.input_schema, op.description, false));
         bar.appendChild(btn);
       }
       body.appendChild(bar);
@@ -1641,7 +1754,7 @@ export function createM0CardController({ root, doc, bridge }) {
         const pBar = el("div", "oo-pending-bar");
         for (const ps of pendingSummary) {
           const eDisp = formatEntityLabel(ps.entity, { [ps.entity]: ps.entity_label });
-          const stDisp = formatStatus(ps.status);
+          const stDisp = ps.status_label || formatStatus(ps.status);
           const pBtn = el("button", "oo-pending-pill", `🔔 ${stDisp}${eDisp}：${ps.count} 条`);
           pBtn.type = "button";
           pBtn.addEventListener("click", () =>
@@ -1847,7 +1960,7 @@ export function createM0CardController({ root, doc, bridge }) {
     const myInProgCount = myAndPoolItems.filter((w) => w.status === "IN_PROGRESS").length;
 
     const infoBar = el("div", "oo-item-top");
-    const trustText = target.trust === "counterparty" ? "外部协作者终端（沙盘演练）" : "外勤协同终端";
+    const trustText = target.trust === "counterparty" ? "外部协作者终端（沙盘演练）" : "外部协同终端";
     infoBar.appendChild(el("span", "oo-badge oo-badge-mailbox", trustText));
     infoBar.appendChild(el("span", "", `当前与我相关：待认领 ${myOpenCount} · 进行中 ${myInProgCount}`));
     body.appendChild(infoBar);
@@ -1936,7 +2049,7 @@ export function createM0CardController({ root, doc, bridge }) {
     }
 
     if (histItems.length === 0) {
-      histPane.appendChild(el("div", "oo-kv", "暂无本人已提交的完工或拒单记录"));
+      histPane.appendChild(el("div", "oo-kv", "暂无本人已提交的回执或退回记录"));
     } else {
       for (const h of histItems) {
         const box = el("div", "oo-item");
@@ -2020,9 +2133,10 @@ export function createM0CardController({ root, doc, bridge }) {
           rKv.textContent = latest.resolution;
         }
         box.appendChild(rKv);
-        if (!isRej && p.fsm && Array.isArray(p.fsm.legal_next) && p.fsm.legal_next.includes("resolved")) {
+        const hasPrefillAction = Array.isArray(p.available_actions) && p.available_actions.some((a) => a && a.suggested_params && Object.keys(a.suggested_params).length > 0);
+        if (!isRej && hasPrefillAction) {
           box.appendChild(
-            el("div", "oo-receipt-hint", "提示：点击下方「完工」按钮时，系统已自动带入以上回执内容，核对后直接提交即可。")
+            el("div", "oo-receipt-hint", "提示：点击下方相关操作按钮时，系统已自动带入以上回执内容，核对后直接提交即可。")
           );
         }
         body.appendChild(box);
@@ -2055,9 +2169,11 @@ export function createM0CardController({ root, doc, bridge }) {
         kv.appendChild(kRow);
         const valDisplay = f.display_value
           ? String(f.display_value)
-          : ENUM_VALUE_FIELDS.has(f.name) && typeof f.value === "string"
-            ? formatStatus(f.value, p.state_labels)
-            : formatValue(f.value, f.name);
+          : f.choice_labels && f.value !== null && f.value !== undefined && f.choice_labels[String(f.value)]
+            ? String(f.choice_labels[String(f.value)])
+            : ENUM_VALUE_FIELDS.has(f.name) && typeof f.value === "string"
+              ? formatStatus(f.value, p.state_labels)
+              : formatValue(f.value, f.name, fLabel);
         const vDiv = el("div", "oo-kv-v");
         const pillCls = semanticPillClass(f.name, f.value);
         if (pillCls) vDiv.appendChild(el("span", pillCls, valDisplay));
@@ -2189,11 +2305,14 @@ export function createM0CardController({ root, doc, bridge }) {
                 !c.masked && tRefLabels[c.name] && rawV !== null && rawV !== undefined
                   ? tRefLabels[c.name][String(rawV)]
                   : null;
+              const tStateLabels = t.state_labels && typeof t.state_labels === "object" ? t.state_labels : p.state_labels;
               const txt = mappedRef
                 ? mappedRef
-                : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string"
-                  ? formatStatus(rawV)
-                  : formatValue(rawV, c.name);
+                : c.choice_labels && rawV !== null && rawV !== undefined && c.choice_labels[String(rawV)]
+                  ? String(c.choice_labels[String(rawV)])
+                  : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string"
+                    ? formatStatus(rawV, tStateLabels)
+                    : formatValue(rawV, c.name, c.label || "");
               const td = el("td", txt.length > 28 ? "oo-cell-wrap" : "");
               const pillCls = !mappedRef ? semanticPillClass(c.name, rawV) : "";
               if (pillCls) td.appendChild(el("span", pillCls, txt));
@@ -2314,7 +2433,9 @@ export function createM0CardController({ root, doc, bridge }) {
         fRow.appendChild(allBtn);
         for (const v of facet.values) {
           const active = curVal !== undefined && String(curVal) === String(v);
-          const vBtn = el("button", active ? "oo-btn oo-btn-on" : "oo-btn", formatStatus(v));
+          const colSpec = (Array.isArray(p.columns) ? p.columns : []).find((c) => c.name === facet.field);
+          const lblMap = (colSpec && colSpec.choice_labels) || p.state_labels || null;
+          const vBtn = el("button", active ? "oo-btn oo-btn-on" : "oo-btn", formatStatus(v, lblMap));
           vBtn.type = "button";
           vBtn.addEventListener("click", () => {
             const nw = { ...appliedFilters };
@@ -2386,9 +2507,11 @@ export function createM0CardController({ root, doc, bridge }) {
             : null;
         const txt = mappedRef
           ? mappedRef
-          : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string"
-            ? formatStatus(rawV)
-            : formatValue(rawV, c.name);
+          : c.choice_labels && rawV !== null && rawV !== undefined && c.choice_labels[String(rawV)]
+            ? String(c.choice_labels[String(rawV)])
+            : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string"
+              ? formatStatus(rawV, p.state_labels)
+              : formatValue(rawV, c.name, c.label || "");
         const td = el("td", txt.length > 28 ? "oo-cell-wrap" : "");
         const pillCls = !mappedRef ? semanticPillClass(c.name, rawV) : "";
         if (pillCls) td.appendChild(el("span", pillCls, txt));
@@ -2447,6 +2570,8 @@ export function createM0CardController({ root, doc, bridge }) {
     const targetName = String(targetInfo.name || card.title || "业务服务");
     const displayLabel = formatActionLabel(targetName, targetInfo.description);
     const isReadonly = Boolean(targetInfo.readonly || phase === "readonly_result");
+    const reqConfirm = Boolean(p.requires_confirm || targetInfo.requires_confirm);
+    const svcStateLabels = p.state_labels && typeof p.state_labels === "object" ? p.state_labels : null;
     const rlsLocks =
       card.actor && card.actor.rls_tags && typeof card.actor.rls_tags === "object" ? card.actor.rls_tags : {};
 
@@ -2461,6 +2586,7 @@ export function createM0CardController({ root, doc, bridge }) {
           initialParams: p.params || {},
           lockedFields: rlsLocks,
           description: targetInfo.description || "",
+          requiresConfirm: reqConfirm,
           mode: card.mode || "live",
         })
       );
@@ -2483,6 +2609,7 @@ export function createM0CardController({ root, doc, bridge }) {
           initialParams: p.params || {},
           lockedFields: rlsLocks,
           description: targetInfo.description || "",
+          requiresConfirm: reqConfirm,
           mode: card.mode || "live",
         })
       );
@@ -2495,10 +2622,16 @@ export function createM0CardController({ root, doc, bridge }) {
       const schemaProps = (p.input_schema && p.input_schema.properties) || {};
       for (const [k, v] of orderedParamEntries(p.params, p.input_schema)) {
         const kv = el("div", "oo-kv");
-        const pDesc = schemaProps[k] && (schemaProps[k].description || schemaProps[k].title) || "";
+        const pDesc = (schemaProps[k] && (schemaProps[k].description || schemaProps[k].title)) || "";
         const kLbl = formatFieldLabel(k, pDesc);
         kv.appendChild(el("div", "oo-kv-k", kLbl));
-        const vTxt = ENUM_VALUE_FIELDS.has(k) && typeof v === "string" ? formatStatus(v) : formatValue(v, k);
+        const chLbls = (schemaProps[k] && schemaProps[k]["x-oo-choice-labels"]) || svcStateLabels;
+        const vTxt =
+          chLbls && typeof v === "string" && chLbls[v]
+            ? String(chLbls[v])
+            : ENUM_VALUE_FIELDS.has(k) && typeof v === "string"
+              ? formatStatus(v, svcStateLabels)
+              : formatValue(v, k, kLbl);
         kv.appendChild(el("div", "oo-kv-v", vTxt));
         grid.appendChild(kv);
       }
@@ -2528,6 +2661,7 @@ export function createM0CardController({ root, doc, bridge }) {
               initialParams: p.params || {},
               lockedFields: rlsLocks,
               description: targetInfo.description || "",
+              requiresConfirm: reqConfirm,
               mode: card.mode || "live",
               onClose: () => {
                 isOpen = false;
@@ -2569,8 +2703,8 @@ export function createM0CardController({ root, doc, bridge }) {
             const rv = row[k];
             const cellTxt =
               ENUM_VALUE_FIELDS.has(k) && typeof rv === "string"
-                ? formatStatus(rv)
-                : formatValue(rv, k);
+                ? formatStatus(rv, svcStateLabels)
+                : formatValue(rv, k, retFieldLabels[k] || "");
             tr.appendChild(el("td", "", cellTxt));
           }
           tbody.appendChild(tr);
@@ -2588,13 +2722,45 @@ export function createM0CardController({ root, doc, bridge }) {
           if (lbl !== k) kEl.title = k;
           kv.appendChild(kEl);
           const vTxt =
-            ENUM_VALUE_FIELDS.has(k) && typeof v === "string" ? formatStatus(v) : formatValue(v, k);
+            ENUM_VALUE_FIELDS.has(k) && typeof v === "string"
+              ? formatStatus(v, svcStateLabels)
+              : formatValue(v, k, lbl);
           kv.appendChild(el("div", "oo-kv-v", vTxt));
           grid.appendChild(kv);
         }
         body.appendChild(grid);
       } else {
         body.appendChild(el("div", "oo-kv", formatValue(p.return_value)));
+      }
+    }
+
+    const stagedOutbox = Array.isArray(p.staged_outbox) ? p.staged_outbox : [];
+    if (stagedOutbox.length > 0 && !isPublicSvcCard) {
+      const obTitle =
+        phase === "dry_run_preview"
+          ? `⚠ 即将外发的外部系统指令（${stagedOutbox.length} 条）`
+          : `外部系统指令队列（${stagedOutbox.length} 条）`;
+      body.appendChild(el("div", "oo-sec-title", obTitle));
+      for (const ob of stagedOutbox) {
+        const obBox = el("div", "oo-outbox-card");
+        const obHead = el("div", "oo-item-top");
+        const svcDisp = ob.service_label || ob.target || ob.service_name || "外部系统";
+        const opDisp = ob.operation_label || ob.operation || "";
+        obHead.appendChild(el("span", "oo-badge oo-badge-warn", svcDisp));
+        if (opDisp) obHead.appendChild(el("strong", "", opDisp));
+        if (ob.idempotency_key || ob.call_id) obHead.appendChild(el("span", "oo-badge", `幂等键：${ob.idempotency_key || ob.call_id}`));
+        obBox.appendChild(obHead);
+        if (ob.params && typeof ob.params === "object" && Object.keys(ob.params).length > 0) {
+          const obParamLabels = ob.param_labels && typeof ob.param_labels === "object" ? ob.param_labels : {};
+          const kv = el("div", "oo-kv");
+          for (const [pk, pv] of Object.entries(ob.params)) {
+            if (pv === null || pv === undefined || pv === "") continue;
+            const pLbl = formatFieldLabel(pk, obParamLabels[pk] || retFieldLabels[pk] || "");
+            kv.appendChild(el("span", "oo-badge", `${pLbl}：${formatValue(pv, pk, pLbl)}`));
+          }
+          if (kv.children.length > 0) obBox.appendChild(kv);
+        }
+        body.appendChild(obBox);
       }
     }
 
@@ -2638,8 +2804,20 @@ export function createM0CardController({ root, doc, bridge }) {
           if (ch.field && dispField !== ch.field) tdField.title = ch.field;
           tr.appendChild(tdField);
           const tdVal = documentRef.createElement("td");
-          const beforeStr = ch.field === "status" ? formatStatus(ch.before) : formatValue(ch.before, ch.field);
-          const afterStr = ch.field === "status" ? formatStatus(ch.after) : formatValue(ch.after, ch.field);
+          const dStateLabels =
+            d.state_labels && typeof d.state_labels === "object" && Object.keys(d.state_labels).length > 0
+              ? d.state_labels
+              : svcStateLabels;
+          const dFieldChoices = d.choice_labels && d.choice_labels[ch.field] ? d.choice_labels[ch.field] : null;
+          const fmtDiffVal = (raw) => {
+            if (dFieldChoices && raw !== null && raw !== undefined && dFieldChoices[String(raw)]) {
+              return String(dFieldChoices[String(raw)]);
+            }
+            if (ch.field === "status") return formatStatus(raw, dStateLabels);
+            return formatValue(raw, ch.field, dispField);
+          };
+          const beforeStr = fmtDiffVal(ch.before);
+          const afterStr = fmtDiffVal(ch.after);
           if (d.op === "CREATE") {
             tdVal.appendChild(el("span", "oo-diff-add", afterStr));
           } else if (d.op === "DELETE") {
@@ -2741,7 +2919,7 @@ export function createM0CardController({ root, doc, bridge }) {
           card.subtitle.includes(card.ontology) &&
           (card.subtitle.includes("LIVE") || card.subtitle.includes("SANDBOX"))) ||
         (actor.display_name && (card.subtitle === `操作员：${actor.display_name}` || card.subtitle === `经办人：${actor.display_name}`));
-      if (!dupMeta) sub.appendChild(el("span", "", formatSubtitle(card.subtitle)));
+      if (!dupMeta) sub.appendChild(el("span", "", formatSubtitle(card.subtitle, cardPayload.state_labels || null)));
     }
     if (card.session_id) {
       const isMailbox = card.card_type === "mailbox";
@@ -2913,7 +3091,7 @@ export function createM0CardController({ root, doc, bridge }) {
         el(
           "div",
           "",
-          "当前还没有打开的业务会话。请在对话中直接说出您要进入的业务和岗位（例如“用调度员身份打开园区报修系统”），启动后这里会自动展示可交互的岗位、对象与服务卡片。"
+          "当前还没有打开的业务会话。请在对话中直接说出您要进入的业务和岗位（例如“用对应业务岗位身份打开系统工作台”），启动后这里会自动展示可交互的岗位、对象与服务卡片。"
         )
       );
       const bar = el("div", "oo-actions");

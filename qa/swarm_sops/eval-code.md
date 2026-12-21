@@ -8,7 +8,7 @@
 
 ## 2. 五维必审清单
 - [ ] **模块全覆盖清点门禁（禁止整模块漏审）**：开工前必须 `ls` 核对 `openontology/`（含 `runtime/brain_sim.py`、`openai_agents.py`、`runner.py`、`mcp/builder_tools.py`、`mcp/fde_tools.py` 等全部模块）与 `plugins/antigravity-openontology/ui/src/`，报告首行须列出**“已审模块清单”**。
-- [ ] **P0 安全与零信任**：RLS 绕过（SQL 改写、`WorkItem` 聚合、账本、人员目录、公开面写路径）、`masked=True` 全链路明文泄漏（DLQ/日志/影子库/死信/错误栈/侧信道）、越权提权、TOCTOU 双哈希盲区、XSS/注入。
+- [ ] **P0 安全与零信任**：RLS 绕过（SQL 改写须覆盖 `ON`/`USING` 逗号连接与括号表引用、`WorkItem` 聚合、账本、人员目录、公开面写路径）、`masked=True` 全链路明文泄漏（只读 SQL 改写器须在 SQL 数据源头将脱敏列投影替换为 `'***'` 防零词元列重命名绕过，覆盖 DLQ/日志/影子库/死信/`invoke_external` 异常栈与同步返回体/侧信道）、越权提权、TOCTOU 双哈希盲区、XSS/注入。
 - [ ] **P0/P1 金融精度与数据一致性**：`Decimal` 静默转 `float`、DB 排序/比较/聚合失真、嵌套 `list[Value]` 持久化、`@webhook` 原子幂等与跨接口键碰撞、事务写锁与同事务 ID 冲突。
 - [ ] **P1 并发、异步与故障恢复**：`ServiceOutbox` 截断饿死/死信恢复/崩溃卡死、`BidirectionalSyncAdapter` 脏行污染 `crosswalk` 与重启回声失效、线程安全（`ContextVar`）、网关同步超时终态误判。
 - [ ] **P1 M2 架构红线与纯洁性**：纯 PIM 零运行时/IO 污染、单向包分层（`errors -> dsl -> runtime -> serve / mcp`）、内核与四卡片零垂直行业词硬编码、反膨胀行数与重复死代码。

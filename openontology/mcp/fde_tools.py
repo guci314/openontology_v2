@@ -265,16 +265,21 @@ def verify_push_flow(
                 )
 
         failed_dispatches = [d for d in rt.dispatch_log if d.get("status") == "FAILED"]
-        dispatches_ok = allow_dispatch_failures or (len(failed_dispatches) == 0)
+        outbox_recs = rt.outbox_records(mode="async_outbox", limit=500)
+        failed_outbox = [o for o in outbox_recs if o.get("status") in ("FAILED", "DEAD_LETTER")]
+        dispatches_ok = allow_dispatch_failures or (len(failed_dispatches) == 0 and len(failed_outbox) == 0)
         return {
             "passed": all_steps_ok and dispatches_ok,
             "all_steps_ok": all_steps_ok,
             "dispatches_ok": dispatches_ok,
             "failed_dispatches": failed_dispatches,
+            "failed_outbox": failed_outbox,
+            "outbox_records": outbox_recs,
             "clock_now": rt.clock.now.isoformat(),
             "clock_ticks_total": clock_ticks_total,
             "steps": outcomes,
             "dispatch_log": list(rt.dispatch_log),
+            "outbox_log": list(rt.outbox_log),
             "dispatched_work_items": dispatched_work_items,
             "clock_fired": clock_fired,
         }

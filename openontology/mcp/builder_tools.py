@@ -31,11 +31,29 @@ from ..runtime import (
     OntologyRuntime,
     resolve_simulation_model,
 )
+from ..runtime.loader import load_fresh_runtime_module
 from .protocol import MCPServer
 from ._isolated import build_pythonpath, infer_project_root, make_isolated_handler
 
 _FORBIDDEN_PIM_IMPORTS = frozenset(
-    {"sqlalchemy", "sqlite3", "psycopg", "psycopg2", "pymysql", "requests", "httpx", "urllib", "aiohttp", "os"}
+    {
+        "sqlalchemy",
+        "sqlite3",
+        "psycopg",
+        "psycopg2",
+        "pymysql",
+        "asyncpg",
+        "requests",
+        "httpx",
+        "urllib",
+        "aiohttp",
+        "socket",
+        "subprocess",
+        "os",
+        "fastapi",
+        "flask",
+        "starlette",
+    }
 )
 _FORBIDDEN_SUBPROCESS_MODULES = (
     "sqlalchemy",
@@ -44,34 +62,19 @@ _FORBIDDEN_SUBPROCESS_MODULES = (
     "psycopg",
     "psycopg2",
     "pymysql",
+    "asyncpg",
     "requests",
     "httpx",
     "aiohttp",
     "urllib.request",
+    "fastapi",
+    "flask",
+    "starlette",
 )
 
 
 def _resolve_module_and_path(module_or_path: str) -> tuple[Any, Path | None]:
-    candidate = Path(module_or_path)
-    if candidate.suffix == ".py" and candidate.exists():
-        abs_path = candidate.resolve()
-        proj_root = infer_project_root(abs_path)
-        for p_dir in (abs_path.parent, proj_root):
-            d_str = str(p_dir)
-            if d_str not in sys.path:
-                sys.path.insert(0, d_str)
-        mod_name = f"_oo_builder_mod_{abs(hash(str(abs_path)))}"
-        mod = types.ModuleType(mod_name)
-        mod.__file__ = str(abs_path)
-        mod.__package__ = ""
-        sys.modules[mod_name] = mod
-        # Compile directly from UTF-8 source on disk so rapid same-size edits never hit stale .pyc
-        code = compile(abs_path.read_text(encoding="utf-8"), str(abs_path), "exec")
-        exec(code, mod.__dict__)
-        return mod, abs_path
-
-    importlib.invalidate_caches()
-    mod = importlib.import_module(module_or_path)
+    mod = load_fresh_runtime_module(module_or_path)
     mod_file = getattr(mod, "__file__", None)
     return mod, Path(mod_file).resolve() if mod_file else None
 
@@ -551,24 +554,45 @@ def check_pim_gates(
                             "detail": f"Role {rname!r} can_delegate_to references undeclared target {tgt!r}",
                         }
                     )
+        # Static check: every concrete WorkItem subclass defined in this PIM module MUST be registered via @onto.entity
+        for attr_name, obj in vars(mod).items():
+            if (
+                isinstance(obj, type)
+                and issubclass(obj, WorkItem)
+                and obj is not WorkItem
+                and getattr(obj, "__oo_concrete__", False)
+                and obj.__module__ == getattr(mod, "__name__", None)
+                and obj.__name__ not in onto.entities
+            ):
+                violations.append(
+                    {
+                        "gate": "Gate7_Unregistered_WorkItem_Subclass",
+                        "detail": (
+                            f"WorkItem subclass {obj.__name__!r} is defined in {module_path!r} "
+                            "but not registered with @ontology.entity"
+                        ),
+                    }
+                )
+
         if onto.roles:
-            ext_iface_names = set(onto.agent_interfaces.keys()) | set(onto.service_interfaces.keys())
+            # Gate 7 Hard Check: external AgentInterfaces (A2A/Mailbox terminals) MUST NEVER be listed
+            # in internal non-WorkItem @action(roles=...). External ServiceInterface sync sources ARE allowed
+            # as uplink actors (BidirectionalSyncAdapter invokes a governed @action via OSDK).
+            ext_agent_names = set(onto.agent_interfaces.keys())
             for aname, aspec in onto.actions.items():
-                # Gate 7 Hard Check: external ontology-unaware interfaces MUST NEVER be listed
-                # in internal non-WorkItem @action(roles=...). External agents only reply via WorkItem.
                 is_wi_action = bool(
                     aspec.entity_cls is not None and issubclass(aspec.entity_cls, WorkItem)
                 )
-                if not is_wi_action and ext_iface_names:
-                    leaked_ext = [r for r in aspec.roles if r in ext_iface_names]
+                if not is_wi_action and ext_agent_names:
+                    leaked_ext = [r for r in aspec.roles if r in ext_agent_names]
                     if leaked_ext:
                         violations.append(
                             {
                                 "gate": "Gate7_Governance_Integrity",
                                 "detail": (
                                     f"Internal action {aname!r} grants role access to external ontology-unaware "
-                                    f"interface(s) {leaked_ext}. Only internal Roles may invoke domain @actions; "
-                                    "external AgentInterfaces must operate strictly via WorkItem (Mailbox/A2A)."
+                                    f"AgentInterface(s) {leaked_ext}. Only internal Roles (or ServiceInterface sync adapters) "
+                                    "may invoke domain @actions; external AgentInterfaces must operate strictly via WorkItem (Mailbox/A2A)."
                                 ),
                             }
                         )

@@ -798,6 +798,52 @@ html, body {
   text-align: left;
 }
 
+select.oo-input {
+  padding-right: 30px;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.oo-bool-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.oo-bool-opt {
+  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));
+  background: transparent;
+  color: inherit;
+  border-radius: 6px;
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.oo-bool-opt-yes {
+  background: var(--color-background-success, rgba(26, 127, 55, 0.16));
+  border-color: var(--color-border-success, rgba(26, 127, 55, 0.7));
+  color: var(--color-text-success, #1a7f37);
+  font-weight: 700;
+}
+
+.oo-bool-opt-no {
+  background: var(--color-background-danger, rgba(239, 68, 68, 0.14));
+  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.65));
+  color: var(--color-text-danger, #cf222e);
+  font-weight: 700;
+}
+
+.oo-outbox-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));
+  background: var(--color-background-warning, rgba(245, 158, 11, 0.08));
+  margin-bottom: 6px;
+}
+
 .oo-btn-subtle {
   border-color: transparent;
   color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));

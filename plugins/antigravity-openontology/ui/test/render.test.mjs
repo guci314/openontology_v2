@@ -669,7 +669,10 @@ test("R2-R9 UI upgrades: master-detail tabs, table search/sort/facets, Money/TS 
   );
 
   assert.match(root.textContent, /¥128,000\.00/);
-  assert.match(root.textContent, /2026-12-19 08:30/);
+  const expectedLocalDt = new Date("2026-12-19T08:30:12.456789+00:00");
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const expectedLocalTs = `${expectedLocalDt.getFullYear()}-${pad2(expectedLocalDt.getMonth() + 1)}-${pad2(expectedLocalDt.getDate())} ${pad2(expectedLocalDt.getHours())}:${pad2(expectedLocalDt.getMinutes())}`;
+  assert.ok(root.textContent.includes(expectedLocalTs), `expected local timezone formatted timestamp ${expectedLocalTs}`);
   assert.match(root.textContent, /华润万家 \(CUST-1\)/);
   assert.doesNotMatch(root.querySelector(".oo-grid").textContent, /rls_scope/);
   assert.match(root.textContent, /发货单 \(1\)/);
@@ -1180,6 +1183,7 @@ test("Three-industry UI fixes: integer total_qty, public portal isolation, list[
           phase: "readonly_result",
           target: { name: "PublicBillingPortal.list_invoice_briefs", kind: "service_op", readonly: true, description: "查账单" },
           params: { tenant_id: "TNT-ACME" },
+          state_labels: { paid: "已付款", payment_failed: "扣款失败" },
           return_field_labels: { inv_id: "账单编号", status: "账单状态", amount: "应付金额（元）" },
           return_value: [
             { inv_id: "INV-1", status: "paid", amount: 3597 },
@@ -1313,7 +1317,7 @@ test("4th Card (mailbox) renders ontology-unaware inbox/history tabs and submits
 
   assert.match(root.textContent, /任务收件箱/);
   assert.match(root.textContent, /外勤维修工终端 · 任务收件箱/);
-  assert.match(root.textContent, /外勤协同终端/);
+  assert.match(root.textContent, /外部协同终端/);
   assert.doesNotMatch(root.textContent, /无本体耦合/);
   assert.match(root.textContent, /我的已办（1）/);
   assert.doesNotMatch(root.textContent, /业务对象快查/);
@@ -1423,6 +1427,7 @@ test("Usability GAN R1 ratchets: direct safe submit, receipt prefill, breadcrumb
               entity_type: "RepairTicket",
               primary_key_field: "ticket_id",
               primary_key: "T-103",
+              state_labels: { resolved: "已完工" },
               fields: [{ name: "status", label: "工单状态", value: "resolved" }],
               available_actions: [],
             },
@@ -1604,8 +1609,8 @@ test("Usability GAN R1 ratchets: direct safe submit, receipt prefill, breadcrumb
           primary_key: "SO-2026-001",
           fields: [],
           related_tables: [
-            { entity_type: "Delivery", primary_key_field: "delivery_id", count: 1, columns: [{ name: "delivery_id" }], rows: [{ delivery_id: "DLV-1" }] },
-            { entity_type: "Invoice", primary_key_field: "invoice_id", count: 1, columns: [{ name: "invoice_id" }], rows: [{ invoice_id: "INV-001" }] },
+            { entity_type: "Delivery", label: "发货单", primary_key_field: "delivery_id", count: 1, columns: [{ name: "delivery_id" }], rows: [{ delivery_id: "DLV-1" }] },
+            { entity_type: "Invoice", label: "发票", primary_key_field: "invoice_id", count: 1, columns: [{ name: "invoice_id" }], rows: [{ invoice_id: "INV-001" }] },
           ],
         },
         interactions: [],
@@ -1782,4 +1787,365 @@ test("Usability GAN R2 ratchets: navigation stack hygiene, textarea for long not
   const descCtrl = root.querySelector('[data-oo-field="description"]');
   assert.equal(descCtrl.tagName, "TEXTAREA", "description field must render as multi-line textarea");
   assert.doesNotMatch(root.querySelector(".oo-body").textContent, /关联协作待办编号（可选$/);
+});
+
+test("Round 1 M2 UI hardening: confirm-first Outbox preview, optional list[Value] 0 rows, Decimal/year formatting, Mailbox boolean toggle", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. High-risk form forces ⚠ 预演并确认 (no direct commit button), optional list[Value] starts with 0 rows, Decimal string preserved
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "svc_r1_form",
+        ontology: "generic_demo",
+        session_id: "m0_r1",
+        mode: "live",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "human:op1", role: "Operator", rls_tags: {} },
+        title: "填写表单 · 发起放款",
+        payload: {
+          phase: "form",
+          requires_confirm: true,
+          target: { name: "execute_transfer", readonly: false, description: "发起对外付款", requires_confirm: true },
+          input_schema: {
+            type: "object",
+            $defs: {
+              ItemLine: {
+                type: "object",
+                properties: {
+                  memo: { type: "string", description: "摘要" },
+                  net_amount: { anyOf: [{ type: "number" }, { type: "string", pattern: "^\\d+" }], description: "净额" },
+                  tax_rate: { anyOf: [{ type: "number" }, { type: "string", pattern: "^\\d+" }], description: "税率" },
+                },
+                required: ["memo", "net_amount"],
+              },
+            },
+            properties: {
+              amount: { anyOf: [{ type: "number" }, { type: "string", pattern: "^\\d+" }], description: "总金额" },
+              category: {
+                type: "string",
+                description: "类别",
+                enum: ["A", "B"],
+                "x-oo-choice-labels": { A: "差旅类", B: "办公类" },
+              },
+              extra_lines: { type: "array", description: "附加明细", default: [], items: { $ref: "#/$defs/ItemLine" } },
+            },
+            required: ["amount"],
+          },
+          params: {},
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  const submitBtns = root.querySelectorAll("button").filter((b) => b.type === "submit");
+  assert.equal(submitBtns.length, 1);
+  assert.match(submitBtns[0].textContent, /预演并确认/);
+  assert.ok(!root.querySelector('[data-oo-preview-btn="true"]'), "confirm-first form must not duplicate preview button");
+  assert.equal(root.querySelectorAll('[data-oo-sub-field="memo"]').length, 0, "optional list[Value] must start with 0 rows");
+  const catSel = root.querySelector('[data-oo-field="category"]');
+  assert.match(catSel.textContent, /差旅类/);
+  const amtInp = root.querySelector('[data-oo-field="amount"]');
+  assert.equal(amtInp.type, "text");
+  amtInp.value = "9999999999999999.05";
+  await root.querySelector("form").dispatch("submit");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "dry_run_action");
+  assert.equal(calls[0].arguments.params.amount, "9999999999999999.05");
+  assert.deepEqual(calls[0].arguments.params.extra_lines, []);
+
+  // 2. Dry-run preview renders ServiceOutbox section & Decimal/Year formatting
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "svc_r1_dry",
+        ontology: "generic_demo",
+        session_id: "m0_r1",
+        mode: "live",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "human:op1", role: "Operator", rls_tags: {} },
+        title: "变更预演 · 发起放款",
+        payload: {
+          phase: "dry_run_preview",
+          target: { name: "execute_transfer", readonly: false, description: "发起对外付款" },
+          staged_outbox: [
+            {
+              service_name: "ExternalGateway",
+              service_label: "外部网关",
+              operation: "push_cmd",
+              operation_label: "推送指令",
+              idempotency_key: "IDEM-1",
+              params: { amount: "200.1", fiscal_year: 2026, secret_token: "***" },
+            },
+          ],
+          diffs: [],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.textContent, /即将外发的外部系统指令/);
+  assert.match(root.textContent, /外部网关/);
+  assert.match(root.textContent, /200\.10/);
+  assert.match(root.textContent, /2026/);
+  assert.doesNotMatch(root.textContent, /2,026/);
+
+  // 3. Mailbox boolean receipt field renders explicit segmented toggle (not floating checkbox)
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "mailbox",
+        card_id: "mb_r1_bool",
+        ontology: "generic_demo",
+        session_id: "m0_mb_r1",
+        mode: "live",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "ext:u1", role: "PartnerOrg", rls_tags: {} },
+        title: "协作方 · 任务收件箱",
+        payload: {
+          target: { name: "PartnerOrg", display_name: "协作方", trust: "organ" },
+          inbox: {
+            open_count: 0,
+            in_progress_count: 1,
+            items: [
+              {
+                item_id: "WI-BOOL-1",
+                status: "IN_PROGRESS",
+                claimed_by: "ext:u1",
+                summary: "核验审批",
+                result_schema: {
+                  type: "object",
+                  properties: {
+                    approved: { type: "boolean", description: "是否同意" },
+                  },
+                  required: ["approved"],
+                },
+                actions: [
+                  {
+                    id: "mb_complete_WI-BOOL-1",
+                    label: "提交处理回执",
+                    style: "primary",
+                    execution: { tool: "work_items", params: { session_id: "m0_mb_r1", op: "complete", item_id: "WI-BOOL-1" } },
+                  },
+                ],
+              },
+            ],
+          },
+          history: { count: 0, items: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const submitBtnMb = root.querySelectorAll("button").find((b) => b.textContent.includes("提交处理回执"));
+  await submitBtnMb.dispatch("click");
+  const boolGrp = root.querySelector('[data-oo-result-field="approved"]');
+  assert.ok(boolGrp, "expected segmented boolean toggle group");
+  // Submitting without selecting required boolean must block with clear error
+  await root.querySelector(".oo-inline-confirm").dispatch("submit");
+  assert.equal(calls.length, 1);
+  assert.match(root.querySelector(".oo-inline-confirm").textContent, /请选择必填项/);
+  // Click Yes button and submit
+  const yesBtn = boolGrp.querySelector('[data-oo-bool-choice="true"]');
+  await yesBtn.dispatch("click");
+  await root.querySelector(".oo-inline-confirm").dispatch("submit");
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].arguments.result_payload, { approved: true });
+});
+
+test("Round 3 M2 UI ratchets: amount_excl_tax+tax_rate live sum, masked retry clears '***', child table choices & per-entity Diff states", async () => {
+  const { doc, root } = createFakeDoc();
+  const ctrl = createM0CardController({ root, doc, bridge: { canSendMessage: () => false, callServerTool: async () => wrapToolResult({ ok: true }) } });
+
+  // 1. Multiline editor with amount_excl_tax + tax_rate computes exact tax-inclusive live total
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "svc_r3_tax",
+        ontology: "generic_demo",
+        session_id: "m0_r3",
+        mode: "live",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "u:1", role: "Requester", rls_tags: {} },
+        title: "填写表单 · 创建多行单据",
+        payload: {
+          phase: "form",
+          target: { name: "create_doc", readonly: false, description: "创建多行单据" },
+          input_schema: {
+            type: "object",
+            $defs: {
+              RowIn: {
+                type: "object",
+                properties: {
+                  amount_excl_tax: { anyOf: [{ type: "number" }, { type: "string", pattern: "^\\d+" }], description: "不含税金额" },
+                  tax_rate: { anyOf: [{ type: "number" }, { type: "string", pattern: "^\\d+" }], description: "税率" },
+                },
+                required: ["amount_excl_tax", "tax_rate"],
+              },
+            },
+            properties: {
+              lines: { type: "array", description: "明细行", items: { $ref: "#/$defs/RowIn" } },
+            },
+            required: ["lines"],
+          },
+          params: {},
+        },
+        interactions: [],
+      },
+    })
+  );
+  const amt0 = root.querySelector('[data-oo-sub-field="amount_excl_tax"]');
+  const rate0 = root.querySelector('[data-oo-sub-field="tax_rate"]');
+  amt0.value = "200.00";
+  rate0.value = "0.00";
+  await amt0.dispatch("input");
+  await root.querySelector('[data-oo-add-line="lines"]').dispatch("click");
+  const amts = root.querySelectorAll('[data-oo-sub-field="amount_excl_tax"]');
+  const rates = root.querySelectorAll('[data-oo-sub-field="tax_rate"]');
+  amts[1].value = "500.00";
+  rates[1].value = "0.06";
+  await rates[1].dispatch("input");
+  const sumTxt = root.querySelector(".oo-line-summary").textContent;
+  assert.match(sumTxt, /不含税合计：¥700\.00/);
+  assert.match(sumTxt, /预估税额：¥30\.00/);
+  assert.match(sumTxt, /价税合计：¥730\.00/);
+
+  // 2. Rejected card with masked field MUST NOT prefill input with literal '***'
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "svc_r3_rej",
+        ontology: "generic_demo",
+        session_id: "m0_r3",
+        mode: "live",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "u:1", role: "Operator", rls_tags: {} },
+        title: "校验未通过 · 更新保密信息",
+        payload: {
+          phase: "rejected",
+          target: { name: "Profile.update_secret", readonly: false, description: "更新保密信息" },
+          error: { code: "STATE_DRIFT_SINCE_DRY_RUN", message: "单据数据在您预演后已被他人更新" },
+          input_schema: {
+            type: "object",
+            properties: {
+              secret_val: { type: "string", description: "保密账号", "x-oo-masked": true },
+            },
+            required: ["secret_val"],
+          },
+          params: { secret_val: "***" },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const secInp = root.querySelector('[data-oo-field="secret_val"]');
+  assert.equal(secInp.value, "", "masked input must be cleared instead of prefilling '***'");
+  assert.match(secInp.placeholder, /请重新输入/);
+
+  // 3. Entity detail related_tables uses per-column choice_labels & table state_labels, and Service Diff isolates per-entity state_labels
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "ent_r3_child",
+        ontology: "generic_demo",
+        session_id: "m0_r3",
+        mode: "live",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "u:1", role: "Operator", rls_tags: {} },
+        title: "主单 · M-1",
+        payload: {
+          view: "detail",
+          entity_type: "MainDoc",
+          primary_key_field: "doc_id",
+          primary_key: "M-1",
+          fields: [{ name: "doc_id", label: "单号", value: "M-1" }],
+          related_tables: [
+            {
+              entity_type: "SubLine",
+              label: "子明细",
+              primary_key_field: "line_id",
+              state_labels: { active: "生效", deducted: "已核减" },
+              columns: [
+                { name: "line_id", label: "行号" },
+                { name: "kind", label: "类别", choice_labels: { cat_a: "甲类费用" } },
+                { name: "status", label: "状态" },
+              ],
+              rows: [{ line_id: "L-1", kind: "cat_a", status: "deducted" }],
+              count: 1,
+            },
+          ],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.querySelector(".oo-tab-panel").textContent, /甲类费用/);
+  assert.match(root.querySelector(".oo-tab-panel").textContent, /已核减/);
+
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "svc_r3_diff",
+        ontology: "generic_demo",
+        session_id: "m0_r3",
+        mode: "live",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "u:1", role: "Operator", rls_tags: {} },
+        title: "变更预演 · 停用伙伴",
+        payload: {
+          phase: "dry_run_preview",
+          state_labels: { active: "全局生效态" },
+          target: { name: "Partner.ban", readonly: false, description: "停用伙伴" },
+          staged_outbox: [
+            {
+              target: "ExtApi",
+              service_label: "外部通道",
+              operation: "push_ban",
+              operation_label: "同步停用",
+              param_labels: { partner_code: "伙伴编码" },
+              params: { partner_code: "P-9" },
+            },
+          ],
+          diffs: [
+            {
+              op: "UPDATE",
+              entity_type: "Partner",
+              entity_label: "合作伙伴",
+              entity_id: "P-9",
+              state_labels: { active: "合作中", banned: "已禁入" },
+              changes: [{ field: "status", label: "合作状态", before: "active", after: "banned", masked: false }],
+            },
+          ],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.textContent, /合作中/);
+  assert.match(root.textContent, /已禁入/);
+  assert.doesNotMatch(root.querySelector(".oo-table").textContent, /全局生效态/);
+  assert.match(root.textContent, /伙伴编码：P-9/);
 });

@@ -84,12 +84,17 @@ class EntityDiff(BaseModel):
 _VOLATILE_DIFF_FIELDS = frozenset({"created_at", "updated_at"})
 
 
-def compute_diff_hash(diffs: Sequence[EntityDiff | Mapping[str, Any]]) -> str:
-    """Compute a deterministic SHA-256 digest binding the exact pre/post state diffs of a dry_run preview.
+def compute_diff_hash(
+    diffs: Sequence[EntityDiff | Mapping[str, Any]],
+    *,
+    staged_outbox: Sequence[Mapping[str, Any]] = (),
+) -> str:
+    """Compute a deterministic SHA-256 digest binding the exact pre/post state diffs (and staged outbox) of a dry_run preview.
 
     Strips volatile auto-generated timestamps (``created_at``, ``updated_at``) on ``CREATE`` diffs
     so an immediate commit after ``dry_run`` matches when no concurrent state drift occurred,
-    while any concurrent change to entity state flips the hash and aborts stale commits (TOCTOU guard).
+    while any concurrent change to entity state (including masked fields) or outbound commands flips
+    the hash and aborts stale commits (TOCTOU guard).
     """
     normalized: list[dict[str, Any]] = []
     for d in diffs:
@@ -117,7 +122,19 @@ def compute_diff_hash(diffs: Sequence[EntityDiff | Mapping[str, Any]]) -> str:
             }
         )
     normalized.sort(key=lambda item: (item["entity_type"], item["entity_id"], item["op"]))
-    canonical = json.dumps(normalized, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    payload_obj: Any = normalized
+    if staged_outbox:
+        norm_ob = [
+            {
+                "target": str(ob.get("target") or ""),
+                "operation": str(ob.get("operation") or ""),
+                "params": dict(ob.get("params") or {}),
+            }
+            for ob in staged_outbox
+        ]
+        norm_ob.sort(key=lambda item: (item["target"], item["operation"], json.dumps(item["params"], sort_keys=True, default=str)))
+        payload_obj = {"diffs": normalized, "outbox": norm_ob}
+    canonical = json.dumps(payload_obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
     return f"sha256:{digest}"
 
@@ -131,6 +148,8 @@ class ActionResult(BaseModel):
     action: str
     status: str  # "COMMITTED" | "REJECTED" | "DRY_RUN"
     diff: tuple[EntityDiff, ...] = ()
+    diff_hash: str | None = None
+    staged_outbox: tuple[dict[str, Any], ...] = ()
     return_value: Any = None
     error_code: str | None = None
     error_message: str | None = None
@@ -181,6 +200,7 @@ class TxContext(ReadContext, Protocol):
         idempotency_key: str | None = None,
         dead_letter_role: str = "",
         max_retries: int = 3,
+        rls_scope: Mapping[str, str] | None = None,
     ) -> str: ...
 
 
@@ -225,6 +245,15 @@ class _ValueMeta(type(BaseModel)):  # type: ignore[misc]
                     f_kwargs["default_factory"] = v.default_factory
                 elif v.default is not _UNSET:
                     f_kwargs["default"] = v.default
+                extra: dict[str, Any] = {}
+                if v.choices:
+                    extra["enum"] = list(v.choices)
+                if v.choice_labels:
+                    extra["x-oo-choice-labels"] = dict(v.choice_labels)
+                if v.masked:
+                    extra["x-oo-masked"] = True
+                if extra:
+                    f_kwargs["json_schema_extra"] = extra
                 converted[k] = _PydanticField(**f_kwargs)
         return super().__new__(mcs, cls_name, bases, converted, **kwargs)
 
@@ -589,6 +618,20 @@ class Entity(metaclass=_EntityMeta):
     def primary_key_value(self) -> Any:
         return getattr(self, type(self).__oo_pk__)
 
+    @staticmethod
+    def _serialize_field_value(val: Any) -> Any:
+        if isinstance(val, Value):
+            return val.model_dump(mode="json")
+        if isinstance(val, (datetime, date)):
+            return val.isoformat()
+        if isinstance(val, list):
+            return [Entity._serialize_field_value(item) for item in val]
+        if isinstance(val, tuple):
+            return [Entity._serialize_field_value(item) for item in val]
+        if isinstance(val, dict):
+            return {k: Entity._serialize_field_value(v) for k, v in val.items()}
+        return val
+
     def to_dict(self, *, mask: bool = False) -> dict[str, Any]:
         masked = type(self).__oo_masked__ if mask else frozenset()
         out: dict[str, Any] = {"_entity_type": type(self).__name__}
@@ -596,12 +639,8 @@ class Entity(metaclass=_EntityMeta):
             val = getattr(self, key, None)
             if key in masked:
                 out[key] = "***"
-            elif isinstance(val, Value):
-                out[key] = val.model_dump(mode="json")
-            elif isinstance(val, (datetime, date)):
-                out[key] = val.isoformat()
             else:
-                out[key] = val
+                out[key] = self._serialize_field_value(val)
         return out
 
 
@@ -610,16 +649,38 @@ class Entity(metaclass=_EntityMeta):
 # ---------------------------------------------------------------------------
 def _annotate_ref_schema(params_model: type[BaseModel], schema: dict[str, Any]) -> dict[str, Any]:
     props = schema.get("properties")
-    if not isinstance(props, dict):
-        return schema
-    for fname, finfo in params_model.model_fields.items():
-        if fname not in props or not isinstance(props[fname], dict):
-            continue
-        for meta in getattr(finfo, "metadata", ()) or ():
-            if isinstance(meta, _RefMeta):
-                tgt = meta.target.__name__ if isinstance(meta.target, type) else str(meta.target)
-                props[fname]["x-oo-ref-entity"] = tgt
-                break
+    if isinstance(props, dict):
+        for fname, finfo in params_model.model_fields.items():
+            if fname not in props or not isinstance(props[fname], dict):
+                continue
+            for meta in getattr(finfo, "metadata", ()) or ():
+                if isinstance(meta, _RefMeta):
+                    tgt = meta.target.__name__ if isinstance(meta.target, type) else str(meta.target)
+                    props[fname]["x-oo-ref-entity"] = tgt
+                    break
+                if isinstance(meta, FieldSpec):
+                    if meta.choices and "enum" not in props[fname]:
+                        props[fname]["enum"] = list(meta.choices)
+                    if meta.choice_labels:
+                        props[fname]["x-oo-choice-labels"] = dict(meta.choice_labels)
+                    if meta.masked:
+                        props[fname]["x-oo-masked"] = True
+    # Also annotate Ref[T] on nested Value / BaseModel definitions inside $defs
+    defs = schema.get("$defs")
+    if isinstance(defs, dict):
+        for finfo in params_model.model_fields.values():
+            ann = finfo.annotation
+            candidates: list[Any] = [ann]
+            candidates.extend(get_args(ann) or ())
+            for c in candidates:
+                inner, _ = _unwrap_optional(c)
+                if get_origin(inner) in (list, tuple):
+                    for a in get_args(inner) or ():
+                        candidates.append(a)
+                if isinstance(inner, type) and issubclass(inner, BaseModel) and inner.__name__ in defs:
+                    sub_schema = defs[inner.__name__]
+                    if isinstance(sub_schema, dict):
+                        _annotate_ref_schema(inner, sub_schema)
     return schema
 
 
@@ -649,16 +710,20 @@ class ActionSpec:
     tx_param_name: str | None
     injects_actor: bool
     service_cls: type["Service"] | None = None
+    requires_confirm: bool = False
 
     def json_schema(self) -> dict[str, Any]:
         return _annotate_ref_schema(self.params_model, self.params_model.model_json_schema())
 
     def to_mcp_tool(self) -> dict[str, Any]:
-        return {
+        tool: dict[str, Any] = {
             "name": self.name,
             "description": self.description,
             "inputSchema": self.json_schema(),
         }
+        if self.requires_confirm:
+            tool["x-oo-requires-confirm"] = True
+        return tool
 
 
 @dataclass(frozen=True)
@@ -721,6 +786,7 @@ class ServiceMethodSpec:
     public: bool = False
     is_webhook: bool = False
     idempotency_field: str | None = None
+    requires_confirm: bool = False
 
     @property
     def full_name(self) -> str:
@@ -762,6 +828,7 @@ def action(
     name: str | None = None,
     roles: Sequence[str] = (),
     description: str = "",
+    requires_confirm: bool = False,
 ) -> Any:
     """Mark a method on an ``Entity`` or top-level function as a governed ``@action``."""
 
@@ -773,6 +840,7 @@ def action(
                 "name": name,
                 "roles": tuple(roles),
                 "description": description or inspect.getdoc(func) or func.__name__,
+                "requires_confirm": bool(requires_confirm),
             },
         )
         return func
@@ -810,6 +878,7 @@ def op(
     readonly: bool = False,
     roles: Sequence[str] = (),
     description: str = "",
+    requires_confirm: bool = False,
 ) -> Any:
     """Declare a deterministic operation on a ``Service`` or ``ServiceInterface``."""
 
@@ -822,6 +891,7 @@ def op(
                 "readonly": is_ro,
                 "roles": tuple(roles),
                 "description": description,
+                "requires_confirm": bool(requires_confirm),
             },
         )
         if is_ro:
@@ -895,46 +965,6 @@ def skill(
         )
         if is_ro:
             setattr(func, "__oo_readonly__", True)
-        return func
-
-    return _decorator(fn) if fn is not None else _decorator
-
-
-def webhook(
-    fn: Callable[..., Any] | None = None,
-    *,
-    idempotency_field: str | None = None,
-    roles: Sequence[str] = (),
-    description: str = "",
-) -> Any:
-    """Declare an OpenAPI 3.1 inbound ``@webhook`` callback handler on a public ``Service``."""
-
-    def _decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        if getattr(func, "__oo_readonly__", False):
-            raise GovernanceViolationError(
-                f"Webhook {func.__name__!r} cannot be @readonly",
-                code="WEBHOOK_CANNOT_BE_READONLY",
-            )
-        setattr(
-            func,
-            "__oo_webhook_meta__",
-            {
-                "idempotency_field": idempotency_field,
-                "roles": tuple(roles),
-                "description": description,
-            },
-        )
-        setattr(
-            func,
-            "__oo_op_meta__",
-            {
-                "readonly": False,
-                "roles": tuple(roles),
-                "description": description,
-                "is_webhook": True,
-                "idempotency_field": idempotency_field,
-            },
-        )
         return func
 
     return _decorator(fn) if fn is not None else _decorator
@@ -1140,6 +1170,7 @@ def _compile_action_spec(
         params_model=params_model,
         tx_param_name=tx_param_name,
         injects_actor=injects_actor,
+        requires_confirm=bool(meta.get("requires_confirm", False)),
     )
 
 
@@ -1294,12 +1325,33 @@ class Service:
                     skip_ctx_and_actor=True,
                     extra_ns=known_entities,
                 )
-                if idem_field and idem_field not in in_model.model_fields:
-                    raise GovernanceViolationError(
-                        f"Webhook {cls.__name__}.{attr_name} declares idempotency_field={idem_field!r} "
-                        f"which is not among its parameters {sorted(in_model.model_fields)}",
-                        code="INVALID_WEBHOOK_IDEMPOTENCY_FIELD",
-                    )
+                if idem_field:
+                    idem_valid = False
+                    if idem_field in in_model.model_fields:
+                        idem_valid = True
+                    elif "." in idem_field:
+                        root_p, sub_path = idem_field.split(".", 1)
+                        if root_p in in_model.model_fields:
+                            cur_tp, _ = _unwrap_optional(_eval_annotation(in_model.model_fields[root_p].annotation, eval_ns))
+                            ok_path = True
+                            for part in sub_path.split("."):
+                                if isinstance(cur_tp, type) and issubclass(cur_tp, BaseModel) and part in cur_tp.model_fields:
+                                    cur_tp, _ = _unwrap_optional(_eval_annotation(cur_tp.model_fields[part].annotation, eval_ns))
+                                else:
+                                    ok_path = False
+                                    break
+                            idem_valid = ok_path
+                    elif len(in_model.model_fields) == 1:
+                        only_f = next(iter(in_model.model_fields.values()))
+                        only_tp, _ = _unwrap_optional(only_f.annotation)
+                        if isinstance(only_tp, type) and issubclass(only_tp, BaseModel) and idem_field in only_tp.model_fields:
+                            idem_valid = True
+                    if not idem_valid:
+                        raise GovernanceViolationError(
+                            f"Webhook {cls.__name__}.{attr_name} declares idempotency_field={idem_field!r} "
+                            f"which is not among its parameters {sorted(in_model.model_fields)}",
+                            code="INVALID_WEBHOOK_IDEMPOTENCY_FIELD",
+                        )
                 ret_ann = inspect.signature(raw_val).return_annotation
                 out_type = Any if ret_ann is inspect.Signature.empty else _eval_annotation(ret_ann, eval_ns)
                 ops[attr_name] = ServiceMethodSpec(
@@ -1316,6 +1368,7 @@ class Service:
                     public=is_wh,
                     is_webhook=is_wh,
                     idempotency_field=idem_field,
+                    requires_confirm=bool(op_meta.get("requires_confirm", False)),
                 )
                 op_raw_params[attr_name] = raw_p_map
                 op_raw_returns[attr_name] = out_type
@@ -1381,6 +1434,7 @@ class Service:
                     public=op_is_pub,
                     is_webhook=ospec.is_webhook,
                     idempotency_field=ospec.idempotency_field,
+                    requires_confirm=ospec.requires_confirm,
                 )
             ops = updated_ops
 
@@ -1884,6 +1938,15 @@ class WorkItem(Entity):
 
     @action(roles=(), description="开始处理待办")
     def start(self, *, actor: Actor | None = None) -> None:
+        if self.status == "IN_PROGRESS":
+            self._assert_actor_can_operate(actor, check_claim=True)
+            if actor is not None and (
+                self.claimed_by == actor.actor_id
+                or (self.claimed_by.startswith("agent:") and not actor.actor_id.startswith("agent:"))
+            ):
+                self.claimed_by = actor.actor_id
+                return
+            raise InvariantError(f"WorkItem:{self.item_id} must be OPEN to start", code="WORK_ITEM_NOT_OPEN")
         if self.status != "OPEN":
             raise InvariantError(f"WorkItem:{self.item_id} must be OPEN to start", code="WORK_ITEM_NOT_OPEN")
         self._assert_actor_can_operate(actor, check_claim=False)
@@ -1922,9 +1985,32 @@ class WorkItem(Entity):
             raw_res = dict(result_payload) if result_payload is not None else {}
             try:
                 validated_payload = rm.model_validate(raw_res).model_dump(mode="json")
+            except ValidationError as exc:
+                parts: list[str] = []
+                for err in exc.errors():
+                    loc = ".".join(str(x) for x in err.get("loc", ()))
+                    finfo = rm.model_fields.get(loc)
+                    flabel = (finfo.description or loc) if finfo is not None else (loc or "回执数据")
+                    etype = str(err.get("type") or "")
+                    if "missing" in etype:
+                        parts.append(f"缺少必填项「{flabel}」")
+                    elif "extra_forbidden" in etype:
+                        parts.append(f"「{flabel}」不允许传入未定义字段")
+                    elif "bool" in etype:
+                        parts.append(f"「{flabel}」需选择是/否")
+                    elif "int" in etype or "float" in etype or "decimal" in etype:
+                        parts.append(f"「{flabel}」格式需为有效数值")
+                    else:
+                        msg_clean = re.sub(r"https?://\S+", "", str(err.get("msg") or "格式无效")).strip()
+                        parts.append(f"「{flabel}」{msg_clean}")
+                detail = "；".join(parts) if parts else "必填字段缺失或格式不符合要求"
+                raise InvariantError(
+                    f"待办 {self.item_id} 回执校验未通过：{detail}",
+                    code="INVALID_WORK_ITEM_RESULT",
+                ) from exc
             except Exception as exc:
                 raise InvariantError(
-                    f"WorkItem:{self.item_id} completion receipt failed {rm.__name__} validation: {exc}",
+                    f"待办 {self.item_id} 回执校验未通过：{exc}",
                     code="INVALID_WORK_ITEM_RESULT",
                 ) from exc
         if actor is not None and (not self.claimed_by or self.claimed_by.startswith("agent:")):
@@ -2071,6 +2157,7 @@ class Ontology:
                     params_model=op_spec.params_model,
                     tx_param_name=op_spec.ctx_param_name,
                     injects_actor=op_spec.injects_actor,
+                    requires_confirm=op_spec.requires_confirm,
                 )
                 self.actions[act_spec.name] = act_spec
         return cls
@@ -2136,6 +2223,7 @@ class Ontology:
         name: str | None = None,
         roles: Sequence[str] = (),
         description: str = "",
+        requires_confirm: bool = False,
         schedule_every: Any = None,
         schedule_role: str = "ClockDaemon",
         schedule_rls_tags: Mapping[str, str] | None = None,
@@ -2144,7 +2232,13 @@ class Ontology:
             eff_roles = list(roles)
             if schedule_every is not None and schedule_role not in eff_roles:
                 eff_roles.append(schedule_role)
-            wrapped = action(func, name=name, roles=tuple(eff_roles), description=description)
+            wrapped = action(
+                func,
+                name=name,
+                roles=tuple(eff_roles),
+                description=description,
+                requires_confirm=requires_confirm,
+            )
             spec = _compile_action_spec(wrapped, name_override=name, roles=tuple(eff_roles), description=description)
             self.actions[spec.name] = spec
             if schedule_every is not None:
@@ -2235,13 +2329,17 @@ class Ontology:
             tools.append(spec.to_mcp_tool())
         return tools
 
-    def export_readonly_service_tools(self) -> list[dict[str, Any]]:
-        """Export read-only ``Service.@op(readonly=True)`` tools (protected by Entity RLS + masked fields)."""
+    def export_readonly_service_tools(self, *, role: str | None = None) -> list[dict[str, Any]]:
+        """Export read-only ``Service.@op(readonly=True)`` tools (filtered by role RBAC when provided)."""
+        role_spec = self.roles.get(role) if role else None
         tools: list[dict[str, Any]] = []
         for svc_spec in self.services.values():
             for op_spec in svc_spec.operations.values():
-                if op_spec.readonly:
-                    tools.append(op_spec.to_mcp_tool())
+                if not op_spec.readonly:
+                    continue
+                if role is not None and not self.is_service_op_allowed(role, svc_spec, op_spec, role_spec=role_spec):
+                    continue
+                tools.append(op_spec.to_mcp_tool())
         return tools
 
     def export_public_openapi(self) -> dict[str, dict[str, Any]]:
@@ -2335,7 +2433,7 @@ class Ontology:
         "list": "列表",
         "datetime": "时间",
         "date": "日期",
-        "Decimal": "金额",
+        "Decimal": "小数",
         "Any": "任意",
     }
 
@@ -2850,16 +2948,10 @@ class Ontology:
             "result_payload": "结构化回执数据（可选）",
             "resolution": "处理结论",
             "reason": "原因说明",
-            "arrival_note": "到场说明（可选）",
             "note": "备注说明",
             "notes": "备注说明",
             "remark": "备注说明",
             "assignee_actor_id": "指定经办人（可选）",
-            "due_days": "账期天数",
-            "amount": "金额",
-            "amount_total": "订单总额",
-            "channel": "支付/业务渠道",
-            "org": "所属组织/区域",
         }
 
         hints: dict[str, dict[str, Any]] = {}
@@ -3086,833 +3178,35 @@ class Ontology:
         }
 
     def to_mermaid(self) -> dict[str, Any]:
-        """Deterministically project this Ontology into Mermaid diagrams (zero hallucination).
+        """Deterministically project this Ontology into Mermaid diagrams (zero hallucination)."""
+        from .dsl_mermaid import render_ontology_mermaid
 
-        Returns 3 human-centric primary views:
-        * ``service_boundary``  -- Left (Inbound public Service + counter Role) | Center (Core) | Right (Outbound deps)
-        * ``domain_model``      -- Pure Entity classDiagram (+ [PK]/[masked]/[RLS] + BusinessInvariants; "" if stateless)
-        * ``business_process``  -- Deterministic collaboration flow (triggers, AST WorkItems, FSM, dashed SOP delegation)
-        Plus legacy keys (``overview``, ``class_diagram``, ``state_diagrams``) for full backward compatibility.
-        """
-        ov: list[str] = ["flowchart LR"]
-        domain_entities = {k: v for k, v in self.entities.items() if k != "WorkItem"}
-        domain_entity_names = set(domain_entities.keys())
-        if domain_entities:
-            ov.append('    subgraph ENT["强耦合 · Entity"]')
-            for ename, ecls in domain_entities.items():
-                pk = ecls.primary_key_name()
-                ov.append(f'        E_{ename}["{ename} (pk: {pk})"]')
-            ov.append("    end")
-        if self.services:
-            ov.append('    subgraph SRVS["符号主体 · Service (@op)"]')
-            for sname, sspec in self.services.items():
-                vis = "public" if sspec.public else "private"
-                impl_tag = f" implements {','.join(sspec.implements)}" if sspec.implements else ""
-                ov.append(f'        SV_{sname}["{sname} ({vis}{impl_tag})"]')
-            ov.append("    end")
-        if self.roles:
-            ov.append('    subgraph ROLES["联结主体 · Role (@sop)"]')
-            for rname, rspec in self.roles.items():
-                vis = "public" if rspec.public else "private"
-                ov.append(f'        R_{rname}["{rname} ({vis}, {len(rspec.sops)} SOP)"]')
-            ov.append("    end")
-        if self.service_interfaces:
-            ov.append('    subgraph SVCS["外部依赖 · ServiceInterface (OpenAPI)"]')
-            for sname, sspec in self.service_interfaces.items():
-                ops = list(sspec.operations.values())
-                if ops and all(op.readonly for op in ops):
-                    ro_tag = "readonly"
-                elif ops and any(op.readonly for op in ops):
-                    ro_tag = "service + readonly"
-                else:
-                    ro_tag = "service"
-                ov.append(f'        S_{sname}["{sname} ({ro_tag})"]')
-            ov.append("    end")
-        if self.agent_interfaces:
-            ov.append('    subgraph AGENTS["外部依赖 · AgentInterface (A2A Card)"]')
-            for aname, aspec in self.agent_interfaces.items():
-                meta_tag = f"{aspec.trust} / {aspec.protocol}" if aspec.trust else aspec.protocol
-                ov.append(f'        A_{aname}["{aname} ({meta_tag})"]')
-            ov.append("    end")
+        return render_ontology_mermaid(self)
 
-        # Entity inheritance & Ref[T] edges
-        for ename, ecls in domain_entities.items():
-            parent = ecls.__oo_parent_entity__
-            if parent is not None and parent.__name__ in domain_entities:
-                ov.append(f"    E_{ename} -.->|inherits| E_{parent.__name__}")
-            for ref_field, tgt_name in ecls.__oo_refs__.items():
-                if tgt_name in domain_entities:
-                    ov.append(f"    E_{ename} -->|{ref_field}| E_{tgt_name}")
-
-        # Role -> Entity / Service governance edges
-        for rname, rspec in self.roles.items():
-            governed_entities: set[str] = set()
-            governed_services: set[str] = set()
-            for aspec in self.actions.values():
-                if aspec.entity_cls is not None:
-                    ename = aspec.entity_cls.__name__
-                    if ename in domain_entities and (rname in aspec.roles or aspec.name in rspec.allowed_actions):
-                        governed_entities.add(ename)
-                elif aspec.service_cls is not None:
-                    sname = aspec.service_cls.__name__
-                    if sname in self.services and (rname in aspec.roles or aspec.name in rspec.allowed_actions):
-                        governed_services.add(sname)
-            for ename in sorted(governed_entities):
-                ov.append(f"    R_{rname} -->|governs| E_{ename}")
-            for sname in sorted(governed_services):
-                ov.append(f"    R_{rname} -->|calls| SV_{sname}")
-
-        # Role delegation edges to other Roles / ServiceInterfaces / AgentInterfaces
-        for rname, rspec in self.roles.items():
-            for tgt in rspec.can_delegate_to:
-                if tgt in self.roles:
-                    ov.append(f"    R_{rname} -->|WorkItem| R_{tgt}")
-                elif tgt in self.service_interfaces:
-                    sspec = self.service_interfaces[tgt]
-                    ops = list(sspec.operations.values())
-                    if ops and all(op.readonly for op in ops):
-                        ov.append(f"    R_{rname} -.->|readonly| S_{tgt}")
-                    else:
-                        ov.append(f"    R_{rname} -->|WorkItem| S_{tgt}")
-                elif tgt in self.agent_interfaces:
-                    ov.append(f"    R_{rname} -->|WorkItem| A_{tgt}")
-
-        # 2. Entity & Service Class Diagram
-        cd: list[str] = ["classDiagram"]
-        for ename, ecls in domain_entities.items():
-            cd.append(f"    class {ename} {{")
-            if issubclass(ecls, WorkItem):
-                cd.append("        <<WorkItem>>")
-            for fname, fmeta in ecls.__oo_own_fields__.items():
-                tname = f"Ref_{fmeta.ref_target}" if fmeta.ref_target else getattr(fmeta.base_type, "__name__", "Any")
-                tag = " [masked]" if fmeta.masked else (" [PK]" if fmeta.primary_key else "")
-                cd.append(f"        +{tname} {fname}{tag}")
-            for aspec in self.actions.values():
-                if aspec.entity_cls is ecls and aspec.method_name:
-                    cd.append(f"        +{aspec.method_name}()")
-            cd.append("    }")
-        for sname, sspec in self.services.items():
-            cd.append(f"    class {sname} {{")
-            cd.append(f"        <<{'public Service' if sspec.public else 'Service'}>>")
-            for oname, ospec in sspec.operations.items():
-                ro = " [readonly]" if ospec.readonly else ""
-                cd.append(f"        +{oname}(){ro}")
-            cd.append("    }")
-        top_level_actions = sorted(
-            aspec.name for aspec in self.actions.values() if aspec.entity_cls is None and aspec.service_cls is None
-        )
-        if top_level_actions:
-            cd.append("    class DomainActions {")
-            cd.append("        <<actions>>")
-            for aname in top_level_actions:
-                cd.append(f"        +{aname}()")
-            cd.append("    }")
-        for ename, ecls in domain_entities.items():
-            parent = ecls.__oo_parent_entity__
-            if parent is not None and parent.__name__ in self.entities:
-                cd.append(f"    {parent.__name__} <|-- {ename}")
-            for ref_field, tgt_name in ecls.__oo_refs__.items():
-                if tgt_name in domain_entities:
-                    cd.append(f"    {ename} --> {tgt_name} : {ref_field}")
-
-        # 3. Per-Entity FSM State Diagrams (with Mermaid native Chinese state aliases)
-        state_diagrams: dict[str, str] = {}
-        for ename, ecls in domain_entities.items():
-            trans = ecls.__oo_transitions__
-            if not trans:
-                continue
-            sd: list[str] = ["stateDiagram-v2"]
-            seen_states: list[str] = []
-            for src, dsts in trans.items():
-                if src not in seen_states:
-                    seen_states.append(src)
-                for dst in dsts:
-                    if dst not in seen_states:
-                        seen_states.append(dst)
-            for st in seen_states:
-                zh_st = self._mm_state_label(st, ecls)
-                if zh_st != st:
-                    sd.append(f'    state "{self._mm_sanitize(zh_st, max_len=20)}" as {st}')
-            all_targets = {d for dsts in trans.values() for d in dsts}
-            inits = [st for st in trans if st not in all_targets] or [next(iter(trans))]
-            for st in inits:
-                sd.append(f"    [*] --> {st}")
-            for src, dsts in trans.items():
-                if not dsts:
-                    sd.append(f"    {src} --> [*]")
-                else:
-                    for dst in dsts:
-                        sd.append(f"    {src} --> {dst}")
-            state_diagrams[ename] = "\n".join(sd)
-
-        # 4. Human-Centric View 1: Service & Boundary Model (Inbound | Core | Outbound)
-        sb: list[str] = ["flowchart LR"]
-        pub_services = {k: v for k, v in self.services.items() if v.public}
-        priv_services = {k: v for k, v in self.services.items() if not v.public}
-        pub_roles = {k: v for k, v in self.roles.items() if v.public}
-        priv_roles = {k: v for k, v in self.roles.items() if not v.public}
-
-        if pub_services or pub_roles:
-            sb.append('    subgraph INBOUND["对外提供 · 服务窗口"]')
-            for sname, sspec in pub_services.items():
-                ops = list(sspec.operations.values())
-                tag = "只读服务" if (ops and all(op.readonly for op in ops)) else "公开服务"
-                s_disp = self._mm_short_title(sspec.description, fallback=sname, max_len=18)
-                op_labels = [
-                    self._mm_short_title(ospec.description, fallback=oname, max_len=14)
-                    for oname, ospec in list(sspec.operations.items())[:3]
-                ]
-                op_names = "、".join(op_labels)
-                if len(sspec.operations) > 3:
-                    op_names += "…"
-                op_suffix = f"<br/>{self._mm_sanitize(op_names, max_len=36)}" if op_names else ""
-                sb.append(f'        PUB_S_{sname}["⚡ {s_disp}（{tag}）{op_suffix}"]')
-            for rname, rspec in pub_roles.items():
-                r_disp = self._mm_short_title(rspec.description, fallback=rname, max_len=18)
-                sop_cnt = f" · {len(rspec.sops)} 条指引" if rspec.sops else ""
-                sb.append(f'        PUB_R_{rname}["💬 {r_disp}（柜台岗位{sop_cnt}）"]')
-            sb.append("    end")
-
-        has_core = bool(priv_services or priv_roles or domain_entities)
-        if has_core:
-            sb.append(f'    subgraph CORE["业务系统核心 · {self._mm_sanitize(self.name, max_len=30)}"]')
-            for sname, sspec in priv_services.items():
-                s_disp = self._mm_short_title(sspec.description, fallback=sname, max_len=18)
-                sb.append(f'        INT_S_{sname}["⚙ {s_disp}（内部服务）"]')
-            for rname, rspec in priv_roles.items():
-                r_disp = self._mm_short_title(rspec.description, fallback=rname, max_len=18)
-                sop_cnt = f" · {len(rspec.sops)} 条指引" if rspec.sops else ""
-                sb.append(f'        INT_R_{rname}["👤 {r_disp}（内部岗位{sop_cnt}）"]')
-            if domain_entities:
-                ent_labels = [self._mm_entity_label(ecls) for ecls in domain_entities.values()]
-                ent_preview = " · ".join(ent_labels[:4]) + (" …" if len(ent_labels) > 4 else "")
-                inv_line = f"<br/>{len(self.invariants)} 条业务红线" if self.invariants else ""
-                sb.append(f'        DOM_CORE[("📦 领域模型<br/>{ent_preview}{inv_line}")]')
-            sb.append("    end")
-
-        if self.service_interfaces or self.agent_interfaces:
-            sb.append('    subgraph OUTBOUND["外部依赖 · 系统与协作者"]')
-            for sname, sspec in self.service_interfaces.items():
-                ops = list(sspec.operations.values())
-                ro_tag = "外部只读" if (ops and all(op.readonly for op in ops)) else "外部系统"
-                s_disp = self._mm_short_title(sspec.description, fallback=sname, max_len=18)
-                sb.append(f'        EXT_S_{sname}["🔌 {s_disp}（{ro_tag}）"]')
-            for aname, aspec in self.agent_interfaces.items():
-                a_disp = self._mm_short_title(aspec.description, fallback=aname, max_len=18)
-                if aspec.trust == "organ":
-                    sb.append(f'        EXT_A_{aname}["🏢 {a_disp}（自有外部终端）"]')
-                elif aspec.trust == "counterparty":
-                    sb.append(f'        EXT_A_{aname}["🤝 {a_disp}（外部对手方）"]')
-                else:
-                    sb.append(f'        EXT_A_{aname}["🤖 {a_disp}（外部协作者）"]')
-            sb.append("    end")
-
-        def _sb_op_label(target: str, op_name: str) -> str:
-            if not op_name:
-                return "派单协作"
-            if target in self.agent_interfaces:
-                sk = next((s for s in self.agent_interfaces[target].skills if s.name == op_name), None)
-                if sk is not None and self._has_cjk(sk.description):
-                    return f"派单：{self._mm_short_title(sk.description, fallback=op_name, max_len=18)}"
-            if target in self.service_interfaces:
-                ospec = self.service_interfaces[target].operations.get(op_name)
-                if ospec is not None and self._has_cjk(ospec.description):
-                    return f"同步：{self._mm_short_title(ospec.description, fallback=op_name, max_len=18)}"
-            return f"协作任务：{self._mm_sanitize(op_name, max_len=24)}"
-
-        def _sb_target_node(target: str) -> str | None:
-            if target in pub_roles:
-                return f"PUB_R_{target}"
-            if target in priv_roles:
-                return f"INT_R_{target}"
-            if target in pub_services:
-                return f"PUB_S_{target}"
-            if target in priv_services:
-                return f"INT_S_{target}"
-            if target in self.service_interfaces:
-                return f"EXT_S_{target}"
-            if target in self.agent_interfaces:
-                return f"EXT_A_{target}"
-            return None
-
-        sb_edges: list[str] = []
-        sb_edge_set: set[str] = set()
-
-        def _add_sb_edge(line: str) -> None:
-            if line not in sb_edge_set:
-                sb_edge_set.add(line)
-                sb_edges.append(line)
-
-        # Precompute AST WorkItem + ServiceOutbox dispatches and touched entities per Service & Action
-        action_dispatches: dict[str, list[tuple[str, str]]] = {}
-        action_entities: dict[str, list[str]] = {}
-        for aname, aspec in self.actions.items():
-            disps = list(self._extract_workitem_dispatches(aspec.fn))
-            for pair in self._extract_service_outbox_dispatches(aspec.fn):
-                if pair not in disps:
-                    disps.append(pair)
-            action_dispatches[aname] = disps
-            touched = self._extract_touched_entities(aspec.fn, domain_entity_names)
-            if aspec.entity_cls is not None and aspec.entity_cls.__name__ in domain_entity_names:
-                if aspec.entity_cls.__name__ not in touched:
-                    touched.insert(0, aspec.entity_cls.__name__)
-            action_entities[aname] = touched
-
-        service_dispatches: dict[str, list[tuple[str, str]]] = {}
-        for sname, sspec in self.services.items():
-            snode = f"PUB_S_{sname}" if sspec.public else f"INT_S_{sname}"
-            svc_wi: list[tuple[str, str]] = []
-            touches_dom = False
-            for oname, ospec in sspec.operations.items():
-                disps = list(self._extract_workitem_dispatches(ospec.fn))
-                for pair in self._extract_service_outbox_dispatches(ospec.fn):
-                    if pair not in disps:
-                        disps.append(pair)
-                for pair in disps:
-                    if pair not in svc_wi:
-                        svc_wi.append(pair)
-                if self._extract_touched_entities(ospec.fn, domain_entity_names):
-                    touches_dom = True
-            service_dispatches[sname] = svc_wi
-            if domain_entities and touches_dom:
-                _add_sb_edge(f"    {snode} --> DOM_CORE")
-            for tgt, op_lbl in svc_wi:
-                tnode = _sb_target_node(tgt)
-                if tnode:
-                    edge_lbl = _sb_op_label(tgt, op_lbl)
-                    _add_sb_edge(f"    {snode} -->|{edge_lbl}| {tnode}")
-
-        # Emit AST-detected WorkItem edges from Entity/@onto.action -> outbound targets
-        if domain_entities:
-            for aname, aspec in self.actions.items():
-                if aspec.service_cls is not None:
-                    continue
-                for tgt, op_lbl in action_dispatches.get(aname, ()):
-                    tnode = _sb_target_node(tgt)
-                    if tnode:
-                        edge_lbl = _sb_op_label(tgt, op_lbl)
-                        _add_sb_edge(f"    DOM_CORE -->|{edge_lbl}| {tnode}")
-
-        for rname, rspec in self.roles.items():
-            rnode = f"PUB_R_{rname}" if rspec.public else f"INT_R_{rname}"
-            gov_dom = False
-            gov_svcs: set[str] = set()
-            for aspec in self.actions.values():
-                if aspec.entity_cls is not None:
-                    ename = aspec.entity_cls.__name__
-                    if ename in domain_entities and (rname in aspec.roles or aspec.name in rspec.allowed_actions):
-                        gov_dom = True
-                elif aspec.service_cls is not None:
-                    sname = aspec.service_cls.__name__
-                    if sname in self.services and (rname in aspec.roles or aspec.name in rspec.allowed_actions):
-                        gov_svcs.add(sname)
-                elif domain_entities and (rname in aspec.roles or aspec.name in rspec.allowed_actions):
-                    gov_dom = True
-            for sname in sorted(gov_svcs):
-                snode = f"PUB_S_{sname}" if self.services[sname].public else f"INT_S_{sname}"
-                _add_sb_edge(f"    {rnode} -->|调用| {snode}")
-            if gov_dom and domain_entities:
-                _add_sb_edge(f"    {rnode} -->|操作| DOM_CORE")
-            for tgt in rspec.can_delegate_to:
-                tnode = _sb_target_node(tgt)
-                if not tnode:
-                    continue
-                if tgt in self.service_interfaces:
-                    ops = list(self.service_interfaces[tgt].operations.values())
-                    if ops and all(op.readonly for op in ops):
-                        _add_sb_edge(f"    {rnode} -.->|只读查询| {tnode}")
-                        continue
-                _add_sb_edge(f"    {rnode} -.->|委派| {tnode}")
-
-        sb.extend(sb_edges)
-
-        # 5. Human-Centric View 2: Pure Domain Model (Chinese-first classDiagram + BusinessInvariants)
-        if not domain_entities and not self.invariants and not top_level_actions:
-            domain_model_str = ""
-        else:
-            dm: list[str] = ["classDiagram"]
-            for ename, ecls in domain_entities.items():
-                ent_lbl = self._mm_entity_label(ecls)
-                if ent_lbl != ename:
-                    dm.append(f'    class {ename}["{ent_lbl}"] {{')
-                else:
-                    dm.append(f"    class {ename} {{")
-                if issubclass(ecls, WorkItem):
-                    dm.append("        <<协作待办>>")
-                for fname, fmeta in ecls.__oo_own_fields__.items():
-                    tname = self._mm_type_label(fmeta, domain_entities)
-                    f_disp = self._mm_class_member_name(fmeta.description, fallback=fname, max_len=14)
-                    tags: list[str] = []
-                    if fmeta.primary_key:
-                        tags.append("主键")
-                    if fmeta.masked:
-                        tags.append("脱敏")
-                    if fmeta.rls_tag:
-                        tags.append("数据范围")
-                    tag_str = "".join(f" [{t}]" for t in tags)
-                    dm.append(f"        +{tname} {f_disp}{tag_str}")
-                for aspec in self.actions.values():
-                    if aspec.entity_cls is ecls and aspec.method_name:
-                        m_disp = self._mm_class_member_name(
-                            aspec.description, fallback=aspec.method_name, max_len=16
-                        )
-                        dm.append(f"        +{m_disp}()")
-                dm.append("    }")
-            if top_level_actions:
-                dm.append('    class DomainActions["领域动作"] {')
-                dm.append("        <<领域动作>>")
-                for aname in top_level_actions:
-                    aspec_t = self.actions.get(aname)
-                    a_disp = self._mm_class_member_name(
-                        aspec_t.description if aspec_t else None, fallback=aname, max_len=18
-                    )
-                    dm.append(f"        +{a_disp}()")
-                dm.append("    }")
-            if self.invariants:
-                dm.append('    class BusinessInvariants["业务红线"] {')
-                dm.append("        <<业务红线>>")
-                for idx, (iname, ispec) in enumerate(self.invariants.items(), start=1):
-                    if self._has_cjk(ispec.description):
-                        safe_desc = self._mm_sanitize(ispec.description, max_len=36).replace(":", "：")
-                        dm.append(f"        +红线{idx} {safe_desc}")
-                    else:
-                        safe_code = re.sub(r"[^A-Za-z0-9_]", "_", ispec.code or iname)
-                        safe_desc = self._mm_sanitize(ispec.description, max_len=36).replace(":", "：")
-                        dm.append(f"        +{safe_code} {safe_desc}")
-                dm.append("    }")
-            for ename, ecls in domain_entities.items():
-                parent = ecls.__oo_parent_entity__
-                if parent is not None and parent.__name__ in domain_entities:
-                    dm.append(f"    {parent.__name__} <|-- {ename}")
-                for ref_field, tgt_name in ecls.__oo_refs__.items():
-                    if tgt_name in domain_entities:
-                        ref_meta = ecls.__oo_fields__.get(ref_field)
-                        ref_lbl = self._mm_class_member_name(
-                            ref_meta.description if ref_meta else None, fallback=ref_field, max_len=14
-                        )
-                        dm.append(f"    {ename} --> {tgt_name} : {ref_lbl}")
-            domain_model_str = "\n".join(dm)
-
-        # 6. Human-Centric View 3: Deterministic UML Swimlane Activity Diagram (flowchart TB)
-        bp_str = self._build_business_process_swimlane(
-            domain_entities=domain_entities,
-            action_dispatches=action_dispatches,
-            pub_services=pub_services,
-            pub_roles=pub_roles,
-        )
-
-        return {
-            "service_boundary": "\n".join(sb),
-            "domain_model": domain_model_str,
-            "business_process": bp_str,
-            "overview": "\n".join(ov),
-            "class_diagram": "\n".join(cd),
-            "state_diagrams": state_diagrams,
-        }
-
-    def _build_business_process_swimlane(
+    def is_service_op_allowed(
         self,
+        role: str,
+        svc_spec: ServiceSpec,
+        op_spec: ServiceMethodSpec,
         *,
-        domain_entities: Mapping[str, type[Entity]],
-        action_dispatches: Mapping[str, list[tuple[str, str]]],
-        pub_services: Mapping[str, ServiceSpec],
-        pub_roles: Mapping[str, RoleSpec],
-    ) -> str:
-        """Build a 100% deterministic UML Swimlane Activity Diagram (``flowchart TB``) from PIM + AST."""
-        wi_names = self._workitem_class_names()
-        non_wi_entities = {k: v for k, v in domain_entities.items() if k not in wi_names}
-
-        # Filter out WorkItem methods, unchanged inherited entity methods, and Service-private entity helpers
-        active_actions: dict[str, ActionSpec] = {}
-        for aname, aspec in self.actions.items():
-            if aspec.entity_cls is not None:
-                if aspec.entity_cls.__name__ in wi_names:
-                    continue
-                # Skip inherited entity action if identical to parent's action
-                parent = aspec.entity_cls.__oo_parent_entity__
-                if parent is not None and aspec.method_name:
-                    p_key = f"{parent.__name__}.{aspec.method_name}"
-                    p_spec = self.actions.get(p_key)
-                    if p_spec is not None and getattr(p_spec.fn, "__code__", None) is getattr(aspec.fn, "__code__", None):
-                        continue
-                # Skip internal helper actions callable ONLY by Service classes (represented via the Service.@op)
-                if aspec.roles and all(r in self.services for r in aspec.roles):
-                    any_role_allows = any(aname in rspec.allowed_actions for rspec in self.roles.values())
-                    if not any_role_allows:
-                        continue
-            active_actions[aname] = aspec
-
-        # Extract deterministic AST + FSM semantics per active action
-        semantics: dict[str, dict[str, Any]] = {
-            aname: self._extract_action_semantics(aspec, domain_entities)
-            for aname, aspec in active_actions.items()
-        }
-
-        # Swimlane registry: lane_id -> (title, list_of_node_decls, set_of_node_ids)
-        lanes: dict[str, tuple[str, list[str], set[str]]] = {}
-
-        def _ensure_lane(lane_id: str) -> str:
-            if lane_id in lanes:
-                return lane_id
-            if lane_id == "PUB_SVC":
-                title = "泳道：⚡ 公开服务接口"
-            elif lane_id == "CORE_FLOW":
-                title = f"泳道：⚙ {self._mm_sanitize(self.name, max_len=24)}"
-            elif lane_id in self.roles:
-                rspec = self.roles[lane_id]
-                icon = "💬" if rspec.public else "👤"
-                kind = "柜台岗位" if rspec.public else "内部岗位"
-                disp = self._mm_short_title(rspec.description, fallback=lane_id, max_len=16)
-                title = f"泳道：{icon} {disp} ({kind})"
-            elif lane_id in self.agent_interfaces:
-                aspec_a = self.agent_interfaces[lane_id]
-                if aspec_a.trust == "organ":
-                    icon, kind = "🏢", "自有外部终端"
-                elif aspec_a.trust == "counterparty":
-                    icon, kind = "🤝", "外部对手方"
-                else:
-                    icon, kind = "🤖", "外部 Agent"
-                disp = self._mm_short_title(aspec_a.description, fallback=lane_id, max_len=16)
-                title = f"泳道：{icon} {disp} ({kind})"
-            elif lane_id in self.service_interfaces:
-                sspec_i = self.service_interfaces[lane_id]
-                ops = list(sspec_i.operations.values())
-                s_tag = "外部只读" if (ops and all(op.readonly for op in ops)) else "外部服务"
-                disp = self._mm_short_title(sspec_i.description, fallback=lane_id, max_len=16)
-                title = f"泳道：🔌 {disp} ({s_tag})"
-            else:
-                title = f"泳道：{lane_id}"
-            lanes[lane_id] = (title, [], set())
-            return lane_id
-
-        def _add_lane_node(lane_id: str, nid: str, decl: str) -> None:
-            _ensure_lane(lane_id)
-            _, decls, seen_ids = lanes[lane_id]
-            if nid not in seen_ids:
-                seen_ids.add(nid)
-                decls.append(decl)
-
-        # Resolve primary swimlane owner for each active action
-        action_lane: dict[str, str] = {}
-        action_nid: dict[str, str] = {}
-        for aname, aspec in active_actions.items():
-            # Prefer external AgentInterface when explicitly listed in action.roles (e.g. FieldTechnicianOrgan)
-            ext_actor = next((r for r in aspec.roles if r in self.agent_interfaces), None)
-            if ext_actor:
-                lane = ext_actor
-            else:
-                role_match = next(
-                    (
-                        rname
-                        for rname, rspec in self.roles.items()
-                        if rname in aspec.roles or aname in rspec.allowed_actions
-                    ),
-                    None,
-                )
-                if role_match:
-                    lane = role_match
-                elif aspec.service_cls is not None and aspec.service_cls.__name__ in pub_services:
-                    lane = "PUB_SVC"
-                else:
-                    lane = "CORE_FLOW"
-
-            action_lane[aname] = lane
-            nid = self._mm_id("BP_OP", aname)
-            action_nid[aname] = nid
-            sem = semantics[aname]
-
-            # Human-readable action title (prefer Chinese description clause, fallback to identifier)
-            action_title = self._mm_short_title(aspec.description, fallback=aname, max_len=28)
-            # Clean any embedded English state words if Chinese title already expresses creation
-            sub_parts: list[str] = []
-            if sem["transitions"]:
-                _, f_sts, t_st = sem["transitions"][0]
-                t_zh = self._mm_state_label(t_st)
-                if f_sts and len(f_sts) == 1:
-                    sub_parts.append(f"{self._mm_state_label(f_sts[0])} → {t_zh}")
-                elif f_sts and len(f_sts) > 1:
-                    f_zhs = [self._mm_state_label(s) for s in f_sts[:2]]
-                    sub_parts.append(f"{'/'.join(f_zhs)}{'…' if len(f_sts) > 2 else ''} → {t_zh}")
-                else:
-                    sub_parts.append(f"→ {t_zh}")
-            elif sem["creates"]:
-                c_ent, c_st = sem["creates"][0]
-                if c_st:
-                    sub_parts.append(f"初始状态：{self._mm_state_label(c_st)}")
-                elif not re.search(r"[\u4e00-\u9fff]", action_title):
-                    sub_parts.append(f"创建 {c_ent}")
-            label = f"⚡ {action_title}" + (f"<br/>{' · '.join(sub_parts)}" if sub_parts else "")
-            _add_lane_node(lane, nid, f'{nid}["{label}"]')
-
-        # Public readonly Service.@op nodes (not in self.actions, live in PUB_SVC lane)
-        pub_ro_nids: list[str] = []
-        for sname, sspec in pub_services.items():
-            for oname, ospec in sspec.operations.items():
-                if not ospec.readonly:
-                    continue
-                full_name = f"{sname}.{oname}"
-                nid = self._mm_id("BP_OP", full_name)
-                ro_desc = ospec.description if (ospec.description and ospec.description.strip() != oname) else ""
-                ro_title = self._mm_short_title(ro_desc, fallback=full_name, max_len=28)
-                _add_lane_node("PUB_SVC", nid, f'{nid}["⚡ {ro_title} (只读)"]')
-                pub_ro_nids.append(nid)
-
-        # Ensure every declared Role has its swimlane + SOP trigger card (if SOP declared)
-        role_sop_nid: dict[str, str] = {}
-        for rname, rspec in self.roles.items():
-            _ensure_lane(rname)
-            if rspec.sops:
-                first_trigger = self._mm_sanitize(rspec.sops[0].trigger or rspec.sops[0].name, max_len=28)
-                sop_id = self._mm_id("BP_SOP", rname)
-                _add_lane_node(rname, sop_id, f'{sop_id}["📋 岗位指引：{first_trigger}"]')
-                role_sop_nid[rname] = sop_id
-
-        # Build edges + track graph degrees for clean start/end wiring
-        bp_edges: list[str] = []
-        bp_edge_set: set[str] = set()
-        in_degree: dict[str, int] = {nid: 0 for nid in action_nid.values()}
-        dispatched_lane_pairs: set[tuple[str, str]] = set()  # (source_action, target_lane)
-        final_nodes: list[str] = []
-
-        def _add_bp_edge(src: str, arrow: str, dst: str, *, count_in_degree: bool = True) -> None:
-            line = f"    {src} {arrow} {dst}"
-            if line not in bp_edge_set:
-                bp_edge_set.add(line)
-                bp_edges.append(line)
-                if count_in_degree and dst in in_degree:
-                    in_degree[dst] += 1
-
-        # A. Prerequisite entity creation chain: action A creates E -> action B requires E
-        creators_by_entity: dict[str, list[str]] = {}
-        for aname, sem in semantics.items():
-            for ent_name, _ in sem["creates"]:
-                creators_by_entity.setdefault(ent_name, []).append(aname)
-        for aname, sem in semantics.items():
-            for req_ent in sem["requires"]:
-                if any(c_ent == req_ent for c_ent, _ in sem["creates"]):
-                    continue
-                for creator in creators_by_entity.get(req_ent, ()):
-                    if creator != aname and not semantics[creator]["transitions"]:
-                        _add_bp_edge(action_nid[creator], "-->", action_nid[aname])
-
-        # B. FSM state-based progression chain (producers[(E, state)] -> consumers[(E, state)])
-        producers: dict[tuple[str, str], list[str]] = {}
-        consumers: dict[tuple[str, str], list[str]] = {}
-        for aname, sem in semantics.items():
-            for ent_name, init_st in sem["creates"]:
-                if init_st and ent_name in non_wi_entities and non_wi_entities[ent_name].__oo_transitions__:
-                    producers.setdefault((ent_name, init_st), []).append(aname)
-            for ent_name, from_sts, to_st in sem["transitions"]:
-                producers.setdefault((ent_name, to_st), []).append(aname)
-                for f_st in from_sts:
-                    consumers.setdefault((ent_name, f_st), []).append(aname)
-
-        def _find_agent_skill(aspec_a: AgentInterfaceSpec, op_lbl: str) -> SkillSpec | None:
-            return next((s for s in aspec_a.skills if s.name == op_lbl), None)
-
-        def _wi_handoff_label(target: str, op_lbl: str) -> str:
-            if target in self.agent_interfaces:
-                sk = _find_agent_skill(self.agent_interfaces[target], op_lbl)
-                if sk and sk.description:
-                    short = self._mm_short_title(sk.description, fallback="", max_len=12)
-                    if short and re.search(r"[\u4e00-\u9fff]", short) and not re.search(r"[A-Za-z_]{4,}", short):
-                        return f"异步派单：{short}"
-                return "异步派单"
-            if target in self.service_interfaces:
-                op_s = self.service_interfaces[target].operations.get(op_lbl)
-                if op_s and op_s.description:
-                    short = self._mm_short_title(op_s.description, fallback="", max_len=12)
-                    if short and re.search(r"[\u4e00-\u9fff]", short):
-                        return f"异步通知：{short}"
-                return "异步通知"
-            return "异步交接"
-
-        for (ent_name, state), prod_list in producers.items():
-            cons_list = consumers.get((ent_name, state), [])
-            for prod in prod_list:
-                prod_disps = action_dispatches.get(prod, [])
-                for cons in cons_list:
-                    if prod == cons:
-                        continue
-                    cons_lane = action_lane[cons]
-                    # Check if prod dispatches a WorkItem directly to cons's swimlane!
-                    matching_wi = next((op_lbl for tgt, op_lbl in prod_disps if tgt == cons_lane), None)
-                    if matching_wi is not None:
-                        lbl = _wi_handoff_label(cons_lane, matching_wi)
-                        _add_bp_edge(action_nid[prod], f"==>|{lbl}|", action_nid[cons])
-                        dispatched_lane_pairs.add((prod, cons_lane))
-                    else:
-                        _add_bp_edge(action_nid[prod], "-->", action_nid[cons])
-
-        # C. Optional in-place updates (e.g., RepairTicket.update_ticket on open)
-        for aname, sem in semantics.items():
-            for ent_name, guarded_sts in sem["updates"]:
-                attached = False
-                for g_st in guarded_sts:
-                    for prod in producers.get((ent_name, g_st), ()):
-                        if prod != aname:
-                            _add_bp_edge(action_nid[prod], "-.->|可选更新|", action_nid[aname])
-                            attached = True
-                if not attached:
-                    for creator in creators_by_entity.get(ent_name, ()):
-                        if creator != aname:
-                            _add_bp_edge(action_nid[creator], "-.->|可选更新|", action_nid[aname])
-
-        # D. Terminal UML double-circle end nodes for FSM terminal states
-        for aname, sem in semantics.items():
-            for ent_name, _, to_st in sem["transitions"]:
-                ecls = non_wi_entities.get(ent_name)
-                if ecls is not None and ecls.__oo_transitions__ and to_st in ecls.__oo_transitions__:
-                    if len(ecls.__oo_transitions__[to_st]) == 0:
-                        end_nid = self._mm_id("BP_END", f"{ent_name}_{to_st}")
-                        end_zh = self._mm_state_label(to_st)
-                        _add_lane_node(action_lane[aname], end_nid, f'{end_nid}(("结束<br/>{end_zh}"))')
-                        _add_bp_edge(action_nid[aname], "-->", end_nid)
-                        if end_nid not in final_nodes:
-                            final_nodes.append(end_nid)
-
-        # E. Outbound AST WorkItem handoffs that did not connect to an in-ontology callback action
-        role_hard_targets: dict[str, set[str]] = {}
-        for aname, disps in action_dispatches.items():
-            if aname not in action_nid:
-                continue
-            src_lane = action_lane[aname]
-            for tgt, op_lbl in disps:
-                role_hard_targets.setdefault(src_lane, set()).add(tgt)
-                if (aname, tgt) in dispatched_lane_pairs:
-                    continue
-                if tgt in self.roles or tgt in self.agent_interfaces or tgt in self.service_interfaces:
-                    recv_nid = self._mm_id("BP_RECV", f"{tgt}_{op_lbl or 'workitem'}")
-                    if tgt in self.service_interfaces:
-                        sspec_i = self.service_interfaces[tgt]
-                        ops = list(sspec_i.operations.values())
-                        s_tag = "外部只读" if (ops and all(op.readonly for op in ops)) else "外部服务"
-                        disp_t = self._mm_short_title(sspec_i.description, fallback=tgt, max_len=16)
-                        op_s = sspec_i.operations.get(op_lbl)
-                        op_disp = self._mm_short_title(op_s.description if op_s else "", fallback=op_lbl, max_len=16) if op_lbl else ""
-                        recv_lbl = f"🔌 {disp_t} ({s_tag})" + (f"<br/>{op_disp}" if op_disp else "")
-                    elif tgt in self.agent_interfaces:
-                        aspec_a = self.agent_interfaces[tgt]
-                        a_icon = "🏢" if aspec_a.trust == "organ" else ("🤝" if aspec_a.trust == "counterparty" else "🤖")
-                        disp_t = self._mm_short_title(aspec_a.description, fallback=tgt, max_len=16)
-                        sk = _find_agent_skill(aspec_a, op_lbl)
-                        sk_disp = self._mm_short_title(sk.description if sk else "", fallback=op_lbl, max_len=16) if op_lbl else ""
-                        recv_lbl = f"{a_icon} {disp_t}" + (f"<br/>接收：{sk_disp}" if sk_disp else "")
-                    else:
-                        disp_t = self._mm_short_title(self.roles[tgt].description, fallback=tgt, max_len=16)
-                        recv_lbl = f"📨 {disp_t}" + (f"<br/>{op_lbl}" if op_lbl else "")
-                    _add_lane_node(tgt, recv_nid, f'{recv_nid}["{recv_lbl}"]')
-                    lbl = _wi_handoff_label(tgt, op_lbl)
-                    _add_bp_edge(action_nid[aname], f"==>|{lbl}|", recv_nid)
-                    if tgt in self.agent_interfaces and src_lane in self.roles:
-                        reply_target_nid = role_sop_nid.get(src_lane) or action_nid[aname]
-                        _add_bp_edge(recv_nid, "-.->|回执回报|", reply_target_nid, count_in_degree=False)
-
-        # F. Dashed SOP-level delegation / readonly reference edges (only for targets without hard WorkItem edge)
-        def _lane_anchor(lane_id: str) -> str:
-            if lane_id in role_sop_nid:
-                return role_sop_nid[lane_id]
-            if lane_id in lanes and lanes[lane_id][2]:
-                return next(iter(lanes[lane_id][2]))
-            nid = self._mm_id("BP_EXT", lane_id)
-            if lane_id in self.service_interfaces:
-                sspec_i = self.service_interfaces[lane_id]
-                ops = list(sspec_i.operations.values())
-                s_tag = "外部只读" if (ops and all(op.readonly for op in ops)) else "外部服务"
-                disp = self._mm_short_title(sspec_i.description, fallback=lane_id, max_len=16)
-                _add_lane_node(lane_id, nid, f'{nid}["🔌 {disp} ({s_tag})"]')
-            elif lane_id in self.agent_interfaces:
-                aspec_a = self.agent_interfaces[lane_id]
-                if aspec_a.trust == "organ":
-                    a_icon, a_tag = "🏢", "自有外部终端"
-                elif aspec_a.trust == "counterparty":
-                    a_icon, a_tag = "🤝", "外部对手方"
-                else:
-                    a_icon, a_tag = "🤖", "外部 Agent"
-                disp = self._mm_short_title(aspec_a.description, fallback=lane_id, max_len=16)
-                _add_lane_node(lane_id, nid, f'{nid}["{a_icon} {disp} ({a_tag})"]')
-            else:
-                disp = self._mm_short_title(self.roles[lane_id].description, fallback=lane_id, max_len=16) if lane_id in self.roles else lane_id
-                _add_lane_node(lane_id, nid, f'{nid}["👤 {disp}"]')
-            return nid
-
-        for rname, rspec in self.roles.items():
-            # Connect role's SOP card gently to its first root action inside the lane (if any)
-            lane_root_ops = [
-                action_nid[aname]
-                for aname, lname in action_lane.items()
-                if lname == rname and in_degree.get(action_nid[aname], 0) == 0
-            ]
-            if rname in role_sop_nid and lane_root_ops:
-                _add_bp_edge(role_sop_nid[rname], "-.->", lane_root_ops[0], count_in_degree=False)
-
-            r_anchor = _lane_anchor(rname)
-            hard_tgts = role_hard_targets.get(rname, set())
-            for tgt in rspec.can_delegate_to:
-                if tgt in hard_tgts:
-                    continue
-                if tgt not in self.roles and tgt not in self.service_interfaces and tgt not in self.agent_interfaces:
-                    continue
-                t_anchor = _lane_anchor(tgt)
-                if tgt in self.service_interfaces:
-                    ops = list(self.service_interfaces[tgt].operations.values())
-                    if ops and all(op.readonly for op in ops):
-                        _add_bp_edge(r_anchor, "-.->|只读参考|", t_anchor)
-                        continue
-                _add_bp_edge(r_anchor, "-.->|可委派 / SOP|", t_anchor)
-
-        # G. Top-level Entry node (EXT_USER for public ontologies, UML Start circle otherwise)
-        top_lines: list[str] = ["flowchart TB"]
-        if pub_services or pub_roles:
-            top_lines.append('    EXT_USER(["🌐 外部调用方 / 客户"])')
-            for ro_nid in pub_ro_nids:
-                _add_bp_edge("EXT_USER", "-->", ro_nid)
-            for aname, aspec in active_actions.items():
-                if aspec.service_cls is not None and aspec.service_cls.__name__ in pub_services:
-                    svc_s = self.services.get(aspec.service_cls.__name__)
-                    op_s = svc_s.operations.get(aspec.method_name or "") if svc_s else None
-                    if op_s is not None and op_s.public:
-                        _add_bp_edge("EXT_USER", "-->", action_nid[aname])
-            for rname in pub_roles:
-                _add_bp_edge("EXT_USER", "-->", _lane_anchor(rname))
-        else:
-            root_nids = [nid for nid, deg in in_degree.items() if deg == 0]
-            if root_nids:
-                top_lines.append('    BP_START(("●"))')
-                for rnid in root_nids:
-                    _add_bp_edge("BP_START", "-->", rnid)
-
-        # Emit swimlanes in clean deterministic order (PUB_SVC -> public roles -> internal roles -> CORE_FLOW -> external)
-        ordered_lane_ids: list[str] = []
-        if "PUB_SVC" in lanes:
-            ordered_lane_ids.append("PUB_SVC")
-        for rname in self.roles:
-            if rname in lanes and self.roles[rname].public:
-                ordered_lane_ids.append(rname)
-        for rname in self.roles:
-            if rname in lanes and not self.roles[rname].public:
-                ordered_lane_ids.append(rname)
-        if "CORE_FLOW" in lanes:
-            ordered_lane_ids.append("CORE_FLOW")
-        for lid in lanes:
-            if lid not in ordered_lane_ids:
-                ordered_lane_ids.append(lid)
-
-        for lid in ordered_lane_ids:
-            title, decls, _ = lanes[lid]
-            if not decls:
-                continue
-            top_lines.append(f'    subgraph {self._mm_id("LANE", lid)}["{title}"]')
-            for decl in decls:
-                top_lines.append(f"        {decl}")
-            top_lines.append("    end")
-
-        top_lines.extend(bp_edges)
-        if final_nodes:
-            top_lines.append("    classDef finalNode stroke-width:3px;")
-            top_lines.append(f"    class {','.join(final_nodes)} finalNode;")
-
-        return "\n".join(top_lines)
+        role_spec: RoleSpec | None = None,
+    ) -> bool:
+        if role == "admin":
+            return True
+        if op_spec.roles:
+            if role in op_spec.roles:
+                return True
+            if role_spec is not None and op_spec.full_name in role_spec.allowed_actions:
+                return True
+            return False
+        if svc_spec.public and op_spec.public:
+            return True
+        if role_spec is not None and op_spec.full_name in role_spec.allowed_actions:
+            return True
+        # Private @op(readonly=True, roles=()) blocks __public__/external AgentInterfaces while allowing internal callers
+        if op_spec.readonly and role != "__public__" and role not in self.agent_interfaces:
+            return True
+        return False
 
     def is_role_allowed(
         self,

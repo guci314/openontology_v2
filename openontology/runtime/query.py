@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Sequence
 
 from sqlalchemy import func, select
@@ -20,6 +21,7 @@ from sqlalchemy.sql import Select
 
 from ..dsl import Actor, Entity
 from ..errors import SideChannelViolationError
+from .security import decimal_sort_key
 
 _SUPPORTED_OPS = frozenset(
     {"eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "contains", "startswith", "endswith", "is_null"}
@@ -49,8 +51,14 @@ class TraverseHop:
 
 
 def _coerce_scalar(base_type: Any, val: Any) -> Any:
-    """Coerce ISO-8601 JSON strings into Python ``date``/``datetime`` for SQLAlchemy bindings."""
-    if val is None or not isinstance(val, str):
+    """Coerce ISO-8601 JSON strings / numeric inputs into Python ``date``/``datetime``/``Decimal``."""
+    if val is None:
+        return val
+    if base_type is Decimal:
+        if isinstance(val, Decimal):
+            return val
+        return Decimal(str(val))
+    if not isinstance(val, str):
         return val
     if base_type is datetime:
         return datetime.fromisoformat(val.replace("Z", "+00:00"))
@@ -125,10 +133,35 @@ def _apply_rls(stmt: Select[Any], entity_ref: Any, entity_cls: type[Entity], act
     return stmt
 
 
-def _apply_predicate(stmt: Select[Any], entity_ref: Any, pred: Predicate) -> Select[Any]:
+def _is_decimal_field(entity_cls: type[Entity], fname: str) -> bool:
+    fmeta = entity_cls.__oo_fields__.get(fname)
+    return bool(fmeta is not None and fmeta.base_type is Decimal)
+
+
+def _apply_predicate(stmt: Select[Any], entity_ref: Any, entity_cls: type[Entity], pred: Predicate) -> Select[Any]:
     col = getattr(entity_ref, pred.field)
     op = pred.op
     val = pred.value
+    is_dec = _is_decimal_field(entity_cls, pred.field)
+
+    if is_dec and op in ("eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in"):
+        lhs = func.oo_dec_key(col)
+        if op == "eq":
+            return stmt.where(lhs == decimal_sort_key(val))
+        if op == "ne":
+            return stmt.where(lhs != decimal_sort_key(val))
+        if op == "gt":
+            return stmt.where(lhs > decimal_sort_key(val))
+        if op == "gte":
+            return stmt.where(lhs >= decimal_sort_key(val))
+        if op == "lt":
+            return stmt.where(lhs < decimal_sort_key(val))
+        if op == "lte":
+            return stmt.where(lhs <= decimal_sort_key(val))
+        if op == "in":
+            return stmt.where(lhs.in_([decimal_sort_key(v) for v in val]))
+        if op == "not_in":
+            return stmt.where(lhs.notin_([decimal_sort_key(v) for v in val]))
 
     if op == "eq":
         return stmt.where(col == val)
@@ -228,18 +261,19 @@ def build_select_stmt(
             # Enforce RLS + predicates on every traversed hop!
             stmt = _apply_rls(stmt, src_alias, hop.source_cls, actor)
             for pred in hop.source_predicates:
-                stmt = _apply_predicate(stmt, src_alias, pred)
+                stmt = _apply_predicate(stmt, src_alias, hop.source_cls, pred)
         # Deduplicate target entities when traversing 1-to-N -> N-to-1
         stmt = stmt.distinct()
 
     # Apply RLS & predicates on target entity
     stmt = _apply_rls(stmt, target_cls, target_cls, actor)
     for pred in predicates:
-        stmt = _apply_predicate(stmt, target_cls, pred)
+        stmt = _apply_predicate(stmt, target_cls, target_cls, pred)
 
     for o in orders:
         col = getattr(target_cls, o.field)
-        stmt = stmt.order_by(col.desc() if o.desc else col.asc())
+        order_expr = func.oo_dec_key(col) if _is_decimal_field(target_cls, o.field) else col
+        stmt = stmt.order_by(order_expr.desc() if o.desc else order_expr.asc())
 
     if offset_val is not None:
         stmt = stmt.offset(offset_val)
@@ -256,26 +290,17 @@ def execute_aggregate(
     predicates: Sequence[Predicate],
     actor: Actor,
     specs: dict[str, tuple[str, str]],
+    allowed_pks: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
-    """Execute governed SQL aggregations (sum / avg / min / max / count) over an ObjectSet."""
+    """Execute governed SQL aggregations (sum / avg / min / max / count) over an ObjectSet.
+
+    Preserves exact ``Decimal`` arithmetic for ``Decimal`` columns (zero IEEE-754 float drift)
+    and supports caller-supplied ``allowed_pks`` for ``WorkItem`` JSON ``rls_scope`` filtering.
+    """
     valid_fields = set(target_cls.__oo_fields__.keys())
     entity_cls_masked = target_cls.__oo_masked__
-
-    # Build filtered primary-key subquery first so distinct hops don't double-count sums!
-    base_stmt = build_select_stmt(
-        target_cls=target_cls,
-        hops=hops,
-        predicates=predicates,
-        orders=(),
-        limit_val=None,
-        offset_val=None,
-        actor=actor,
-    )
     pk_name = target_cls.primary_key_name()
-    pk_subq = base_stmt.with_only_columns(getattr(target_cls, pk_name)).subquery()
 
-    agg_cols = []
-    out_keys: list[str] = []
     for out_name, (fname, agg_op) in specs.items():
         if agg_op not in _SUPPORTED_AGGS:
             raise ValueError(f"Unsupported aggregation {agg_op!r}; expected one of {sorted(_SUPPORTED_AGGS)}")
@@ -287,6 +312,71 @@ def execute_aggregate(
                     f"Aggregating masked field {target_cls.__name__}.{fname} is forbidden",
                     code="MASKED_AGGREGATE_FORBIDDEN",
                 )
+
+    if allowed_pks is not None and not allowed_pks:
+        return {
+            out_name: (0 if agg_op == "count" else None)
+            for out_name, (_fname, agg_op) in specs.items()
+        }
+
+    needs_decimal_exact = any(
+        fname != "*" and agg_op in ("sum", "avg", "min", "max") and _is_decimal_field(target_cls, fname)
+        for _out, (fname, agg_op) in specs.items()
+    )
+
+    base_stmt = build_select_stmt(
+        target_cls=target_cls,
+        hops=hops,
+        predicates=predicates,
+        orders=(),
+        limit_val=None,
+        offset_val=None,
+        actor=actor,
+    )
+    if allowed_pks is not None:
+        base_stmt = base_stmt.where(getattr(target_cls, pk_name).in_(list(allowed_pks)))
+
+    if needs_decimal_exact:
+        rows = list(session.scalars(base_stmt).all())
+        result: dict[str, Any] = {}
+        for out_name, (fname, agg_op) in specs.items():
+            if agg_op == "count":
+                if fname == "*":
+                    result[out_name] = len(rows)
+                else:
+                    result[out_name] = sum(1 for r in rows if getattr(r, fname, None) is not None)
+                continue
+            vals = [getattr(r, fname, None) for r in rows]
+            non_null = [v for v in vals if v is not None]
+            if not non_null:
+                result[out_name] = None
+                continue
+            if _is_decimal_field(target_cls, fname):
+                decs = [v if isinstance(v, Decimal) else Decimal(str(v)) for v in non_null]
+                if agg_op == "sum":
+                    result[out_name] = sum(decs, Decimal("0"))
+                elif agg_op == "avg":
+                    result[out_name] = sum(decs, Decimal("0")) / Decimal(len(decs))
+                elif agg_op == "min":
+                    result[out_name] = min(decs)
+                elif agg_op == "max":
+                    result[out_name] = max(decs)
+            else:
+                if agg_op == "sum":
+                    result[out_name] = sum(non_null)
+                elif agg_op == "avg":
+                    result[out_name] = sum(non_null) / len(non_null)
+                elif agg_op == "min":
+                    result[out_name] = min(non_null)
+                elif agg_op == "max":
+                    result[out_name] = max(non_null)
+        return result
+
+    pk_subq = base_stmt.with_only_columns(getattr(target_cls, pk_name)).subquery()
+
+    agg_cols = []
+    out_keys: list[str] = []
+    for out_name, (fname, agg_op) in specs.items():
         col = func.count() if (agg_op == "count" and fname == "*") else getattr(func, agg_op)(getattr(target_cls, fname))
         agg_cols.append(col.label(out_name))
         out_keys.append(out_name)
