@@ -1,0 +1,433 @@
+"""Generic M0 4-Card Local Browser Workbench Harness for Black-Box Customer Acceptance.
+
+Auto-discovers every internal Role, external Organ Mailbox, Public Service portal, and
+Sandbox session from any OpenOntology v4 ``runtime`` module, and serves the real
+single-file MCP App UI (``ui://openontology/m0-cards.html``) over local HTTP.
+
+Usage:
+    python -m openontology.mcp.workbench_harness \\
+        --runtime /abs/path/to/<slug>/runtime/<runtime>.py \\
+        [--port 18770] [--db /abs/path/to/brain.sqlite3] [--sync] [--rls '{}']
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import importlib.util
+import inspect
+import json
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from .m0_app import M0_APP_URI
+from .m0_tools import create_m0_mcp_server
+
+WORKBENCH_HOST_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>OpenOntology 业务工作台</title>
+<style>
+  :root {
+    --bg: #f6f8fa; --panel: #ffffff; --border: #d0d7de;
+    --text: #1f2328; --muted: #59636e; --accent: #0969da;
+  }
+  body.dark {
+    --bg: #0d1117; --panel: #161b22; --border: #30363d;
+    --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+  }
+  .topbar {
+    display: flex; align-items: center; gap: 10px; padding: 10px 16px;
+    background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  }
+  .brand { font-weight: 700; font-size: 14px; margin-right: 8px; }
+  .tab-btn {
+    border: 1px solid var(--border); background: transparent; color: var(--text);
+    padding: 5px 12px; border-radius: 6px; cursor: pointer; font-size: 12.5px;
+  }
+  .tab-btn.active { background: rgba(9,105,218,0.14); border-color: var(--accent); font-weight: 700; }
+  .spacer { margin-left: auto; }
+  .layout { max-width: 1120px; margin: 14px auto; padding: 0 14px 40px; display: flex; flex-direction: column; gap: 12px; }
+  .card-host { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px; }
+  iframe { width: 100%; min-height: 540px; border: none; display: block; background: transparent; }
+  .chat-log { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+  .chat-log-title { font-size: 11.5px; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+  .chat-msg { padding: 6px 8px; border-radius: 6px; background: rgba(9,105,218,0.08); margin-top: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <span class="brand">OpenOntology 业务工作台</span>
+    <div id="scenario-tabs"></div>
+    <span class="spacer"></span>
+    <button id="theme-toggle" class="tab-btn" type="button">切换深色主题</button>
+  </div>
+  <div class="layout">
+    <div class="card-host"><iframe id="mcp-app-frame" src="/app.html" scrolling="no"></iframe></div>
+    <div class="chat-log">
+      <div class="chat-log-title">卡片同步到对话的消息记录</div>
+      <div id="chat-messages"><span style="color:var(--muted)">暂无同步消息</span></div>
+    </div>
+  </div>
+<script>
+const SCENARIOS = __SCENARIOS_JSON__;
+let currentTheme = "light";
+let currentScenarioKey = Object.keys(SCENARIOS)[0];
+let appInitialized = false;
+const frame = document.getElementById("mcp-app-frame");
+const tabsEl = document.getElementById("scenario-tabs");
+const chatEl = document.getElementById("chat-messages");
+const themeBtn = document.getElementById("theme-toggle");
+
+function hostThemeVars(theme) {
+  if (theme === "dark") {
+    return {
+      "--color-background-primary": "#161b22", "--color-background-secondary": "#1f2630",
+      "--color-background-tertiary": "#27303d", "--color-text-primary": "#e6edf3",
+      "--color-text-secondary": "#8b949e", "--color-border-primary": "#30363d",
+      "--color-border-secondary": "#262c36", "--color-background-info": "rgba(88,166,255,0.16)",
+      "--color-border-info": "rgba(88,166,255,0.55)", "--color-text-info": "#79c0ff",
+      "--color-background-success": "rgba(46,160,67,0.18)", "--color-border-success": "rgba(46,160,67,0.55)",
+      "--color-text-success": "#56d364", "--color-background-warning": "rgba(210,153,34,0.2)",
+      "--color-border-warning": "rgba(210,153,34,0.6)", "--color-text-warning": "#e3b341",
+      "--color-background-danger": "rgba(248,81,73,0.18)", "--color-border-danger": "rgba(248,81,73,0.55)",
+      "--color-text-danger": "#ff7b72"
+    };
+  }
+  return {
+    "--color-background-primary": "#ffffff", "--color-background-secondary": "#f6f8fa",
+    "--color-background-tertiary": "#eef1f4", "--color-text-primary": "#1f2328",
+    "--color-text-secondary": "#59636e", "--color-border-primary": "#d0d7de",
+    "--color-border-secondary": "#e1e4e8", "--color-background-info": "rgba(9,105,218,0.1)",
+    "--color-border-info": "rgba(9,105,218,0.45)", "--color-text-info": "#0969da",
+    "--color-background-success": "rgba(26,127,55,0.12)", "--color-border-success": "rgba(26,127,55,0.45)",
+    "--color-text-success": "#1a7f37", "--color-background-warning": "rgba(154,103,0,0.14)",
+    "--color-border-warning": "rgba(154,103,0,0.5)", "--color-text-warning": "#9a6700",
+    "--color-background-danger": "rgba(207,34,46,0.12)", "--color-border-danger": "rgba(207,34,46,0.48)",
+    "--color-text-danger": "#cf222e"
+  };
+}
+
+function makeHostContext() {
+  return {
+    theme: currentTheme, styles: { variables: hostThemeVars(currentTheme) },
+    platform: "web", displayMode: "inline", locale: "zh-CN", containerDimensions: { maxHeight: 10000 }
+  };
+}
+
+async function rpcCallTool(name, args) {
+  const resp = await fetch("/rpc", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: "tools/call", params: { name, arguments: args || {} } })
+  });
+  const payload = await resp.json();
+  if (payload.error) throw new Error(payload.error.message || "RPC error");
+  return payload.result;
+}
+
+async function loadScenario(key) {
+  currentScenarioKey = key;
+  renderTabs();
+  const sc = SCENARIOS[key];
+  if (!sc || !appInitialized) return;
+  frame.contentWindow.postMessage(
+    { jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: { session_id: sc.session_id } } }, "*"
+  );
+  const res = await rpcCallTool("open_m0_workbench", { session_id: sc.session_id });
+  frame.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: res }, "*");
+}
+
+function renderTabs() {
+  tabsEl.innerHTML = "";
+  for (const sc of Object.values(SCENARIOS)) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tab-btn" + (sc.key === currentScenarioKey ? " active" : "");
+    btn.textContent = sc.label;
+    btn.addEventListener("click", () => loadScenario(sc.key));
+    tabsEl.appendChild(btn);
+  }
+}
+
+themeBtn.addEventListener("click", () => {
+  currentTheme = currentTheme === "light" ? "dark" : "light";
+  document.body.classList.toggle("dark", currentTheme === "dark");
+  themeBtn.textContent = currentTheme === "light" ? "切换深色主题" : "切换浅色主题";
+  if (appInitialized) {
+    frame.contentWindow.postMessage(
+      { jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: makeHostContext() }, "*"
+    );
+  }
+});
+
+window.addEventListener("message", async (ev) => {
+  if (ev.source !== frame.contentWindow) return;
+  const msg = ev.data;
+  if (!msg || msg.jsonrpc !== "2.0") return;
+  if (msg.method === "ui/initialize") {
+    frame.contentWindow.postMessage({
+      jsonrpc: "2.0", id: msg.id,
+      result: {
+        protocolVersion: (msg.params && msg.params.protocolVersion) || "2026-01-26",
+        hostInfo: { name: "OpenOntology-Workbench", version: "1.0.0" },
+        hostCapabilities: { serverTools: {}, message: {} },
+        hostContext: makeHostContext()
+      }
+    }, "*");
+    return;
+  }
+  if (msg.method === "ui/notifications/initialized") { appInitialized = true; await loadScenario(currentScenarioKey); return; }
+  if (msg.method === "ui/notifications/size-changed") {
+    const h = msg.params && Number(msg.params.height);
+    if (h && h > 200) frame.style.height = Math.min(Math.max(h + 24, 520), 6000) + "px";
+    return;
+  }
+  if (msg.method === "tools/call") {
+    try {
+      const toolArgs = msg.params.arguments || {};
+      if (toolArgs.session_id) {
+        const matched = Object.values(SCENARIOS).find((sc) => sc.session_id === toolArgs.session_id);
+        if (matched && matched.key !== currentScenarioKey) { currentScenarioKey = matched.key; renderTabs(); }
+      }
+      const result = await rpcCallTool(msg.params.name, toolArgs);
+      frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result }, "*");
+    } catch (err) {
+      frame.contentWindow.postMessage(
+        { jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: String(err.message || err) } }, "*"
+      );
+    }
+    return;
+  }
+  if (msg.method === "ui/message") {
+    const content = (msg.params && msg.params.content) || [];
+    const txt = content.map((c) => c.text || "").join(" ").trim();
+    if (chatEl.textContent === "暂无同步消息") chatEl.innerHTML = "";
+    const div = document.createElement("div");
+    div.className = "chat-msg";
+    div.textContent = txt || "(空消息)";
+    chatEl.appendChild(div);
+    frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result: {} }, "*");
+    return;
+  }
+  if (msg.method === "ping") {
+    frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result: {} }, "*");
+  }
+});
+renderTabs();
+</script>
+</body>
+</html>
+"""
+
+
+def _short_label(doc: str, fallback: str) -> str:
+    text = (doc or "").strip().splitlines()[0].strip() if doc else ""
+    for sep in ("：", ":", "—", "（", "("):
+        if sep in text:
+            text = text.split(sep, 1)[0].strip()
+    return text or fallback
+
+
+def _load_runtime_module(runtime_ref: str) -> Any:
+    p = Path(runtime_ref)
+    if p.suffix == ".py" and p.exists():
+        abs_p = p.resolve()
+        for anc in (abs_p.parent.parent.parent, abs_p.parent.parent):
+            if str(anc) not in sys.path:
+                sys.path.insert(0, str(anc))
+        spec = importlib.util.spec_from_file_location(f"_oo_wb_{abs_p.stem}", str(abs_p))
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Cannot load runtime module from {abs_p}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    return importlib.import_module(runtime_ref)
+
+
+def _discover_personas(
+    runtime_ref: str,
+    db_path: Path,
+    adapter_dir: Path,
+    *,
+    run_sync: bool = False,
+) -> tuple[list[tuple[str, str, dict[str, Any]]], dict[str, Any] | None]:
+    mod = _load_runtime_module(runtime_ref)
+    factory = getattr(mod, "build_runtime", None)
+    if not callable(factory):
+        raise RuntimeError(f"Runtime module {runtime_ref!r} does not expose build_runtime()")
+    sig = inspect.signature(factory)
+    kwargs: dict[str, Any] = {}
+    db_url = f"sqlite:///{db_path}"
+    if "db_url" in sig.parameters:
+        kwargs["db_url"] = db_url
+    elif "brain_db_url" in sig.parameters:
+        kwargs["brain_db_url"] = db_url
+    if "adapter_state_dir" in sig.parameters:
+        kwargs["adapter_state_dir"] = str(adapter_dir)
+    rt = factory(**kwargs)
+    sync_report: dict[str, Any] | None = None
+    try:
+        if run_sync:
+            sync_fn = getattr(mod, "sync_all_master_data", None)
+            if callable(sync_fn):
+                res = sync_fn(rt)
+                sync_report = dict(res) if isinstance(res, dict) else {"result": res}
+        onto = rt.ontology
+        registered = [r for r in (rt.actors.list() if hasattr(rt, "actors") else ()) if getattr(r, "status", "active") == "active"]
+        by_target: dict[str, list[Any]] = {}
+        for rec in registered:
+            by_target.setdefault(rec.target_name, []).append(rec)
+
+        specs: list[tuple[str, str, dict[str, Any]]] = []
+        last_role_spec: tuple[str, str, str] | None = None
+        for rname, rspec in onto.roles.items():
+            if rspec.public:
+                continue
+            r_label = _short_label(rspec.description, rname)
+            actor_recs = by_target.get(rname) or []
+            actor_id = actor_recs[0].actor_id if actor_recs else f"human:{rname.lower()}_01"
+            who = actor_recs[0].display_name if actor_recs else r_label
+            tab_label = f"{r_label} · {who}" if who != r_label else r_label
+            specs.append((f"role_{rname}", tab_label, {"surface": "role", "role": rname, "actor_id": actor_id, "mode": "live"}))
+            last_role_spec = (rname, tab_label, actor_id)
+
+        for aname, aspec in onto.agent_interfaces.items():
+            if aspec.trust != "organ":
+                continue
+            a_label = _short_label(aspec.description, aname)
+            actor_recs = by_target.get(aname) or []
+            actor_id = actor_recs[0].actor_id if actor_recs else f"organ:{aname.lower()}_01"
+            who = actor_recs[0].display_name if actor_recs else a_label
+            tab_label = f"{a_label} · {who}（收件箱）" if who != a_label else f"{a_label}（收件箱）"
+            specs.append((f"mailbox_{aname}", tab_label, {"surface": "mailbox", "role": aname, "actor_id": actor_id, "mode": "live"}))
+
+        if any(s.public for s in onto.services.values()):
+            specs.append(("public_portal", "对外公开服务台", {"surface": "public", "actor_id": "external:visitor_01", "mode": "live"}))
+
+        if last_role_spec is not None:
+            rname, tab_label, actor_id = last_role_spec
+            specs.append((f"sandbox_{rname}", f"{tab_label}（沙盘演练）", {"surface": "role", "role": rname, "actor_id": actor_id, "mode": "sandbox"}))
+        return specs, sync_report
+    finally:
+        rt.close()
+
+
+def build_workbench_server(
+    runtime_module: str,
+    *,
+    port: int = 18770,
+    db_path: str | Path | None = None,
+    rls_tags: dict[str, str] | None = None,
+    run_sync: bool = False,
+) -> tuple[ThreadingHTTPServer, Any, dict[str, dict[str, Any]], Path, dict[str, Any] | None]:
+    """Create a live local HTTP server hosting all auto-discovered M0 sessions for ``runtime_module``."""
+    work_dir = Path(tempfile.mkdtemp(prefix="oo_m0_workbench_"))
+    eff_db = Path(db_path).resolve() if db_path else (work_dir / "brain.sqlite3")
+    eff_db.parent.mkdir(parents=True, exist_ok=True)
+    adapter_dir = work_dir / "adapters"
+
+    persona_specs, sync_report = _discover_personas(runtime_module, eff_db, adapter_dir, run_sync=run_sync)
+    srv = create_m0_mcp_server(allow_admin=True, session_store_path=work_dir / "sessions.json")
+    lock = threading.Lock()
+    scenarios: dict[str, dict[str, Any]] = {}
+    for key, label, cfg in persona_specs:
+        open_args: dict[str, Any] = {
+            "runtime_module": runtime_module,
+            "db_path": str(eff_db),
+            "emit_cards": True,
+            **cfg,
+        }
+        if rls_tags:
+            open_args["rls_tags"] = dict(rls_tags)
+        res = srv.call_tool("open_session", open_args)
+        if not res.get("ok"):
+            raise RuntimeError(f"Failed to open workbench session {key}: {res}")
+        scenarios[key] = {"key": key, "label": label, "session_id": res["data"]["session_id"]}
+
+    host_html = WORKBENCH_HOST_HTML.replace("__SCENARIOS_JSON__", json.dumps(scenarios, ensure_ascii=False))
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *a: Any) -> None:
+            pass
+
+        def _send(self, status: int, body: bytes, ctype: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            if self.path in ("/", "/index.html"):
+                self._send(200, host_html.encode("utf-8"), "text/html; charset=utf-8")
+            elif self.path.startswith("/app.html"):
+                with lock:
+                    res = srv.read_resource(M0_APP_URI)
+                self._send(200, res["contents"][0]["text"].encode("utf-8"), "text/html; charset=utf-8")
+            elif self.path == "/health":
+                self._send(200, b'{"ok":true}', "application/json")
+            else:
+                self._send(404, b"Not Found", "text/plain")
+
+        def do_POST(self) -> None:
+            if self.path != "/rpc":
+                self._send(404, b"Not Found", "text/plain")
+                return
+            length = int(self.headers.get("Content-Length") or "0")
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+            with lock:
+                resp = srv.handle_rpc(req)
+            out = json.dumps(resp or {}, ensure_ascii=False, default=str).encode("utf-8")
+            self._send(200, out, "application/json; charset=utf-8")
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return httpd, srv, scenarios, eff_db, sync_report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Launch a generic OpenOntology v4 M0 4-Card browser workbench")
+    parser.add_argument("--runtime", required=True, help="Absolute path to runtime .py file or importable module path")
+    parser.add_argument("--port", type=int, default=18770, help="Local TCP port (default: 18770)")
+    parser.add_argument("--db", default="", help="Optional SQLite DB path (defaults to an isolated temp DB)")
+    parser.add_argument("--sync", action="store_true", help="Invoke sync_all_master_data(rt) if defined on runtime")
+    parser.add_argument("--rls", default="{}", help="Optional JSON dict of RLS tags applied to opened sessions")
+    args = parser.parse_args()
+
+    rls_map = json.loads(args.rls or "{}")
+    httpd, srv, scenarios, eff_db, sync_rep = build_workbench_server(
+        args.runtime,
+        port=args.port,
+        db_path=args.db or None,
+        rls_tags=rls_map or None,
+        run_sync=bool(args.sync),
+    )
+    actual_port = httpd.server_address[1]
+    labels = [sc["label"] for sc in scenarios.values()]
+    print(
+        f"OO_M0_WORKBENCH_READY http://127.0.0.1:{actual_port}/ personas={labels} sync={sync_rep} db={eff_db}",
+        flush=True,
+    )
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+        srv.session_manager.close_all()  # type: ignore[attr-defined]
+
+
+if __name__ == "__main__":
+    main()
