@@ -2324,3 +2324,144 @@ test("Dirty form preserves typed inputs on server validation error & session pil
   assert.ok(bannerHost, "expected dedicated in-place banner host");
   assert.match(bannerHost.textContent, /参数校验未通过：第 1 行「含税单价（元）」必须大于 0。/);
 });
+
+test("Facility 7-point M2 UI upgrades: positive close style, reassign placeholder, hideSessionBar, Chinese sync msg & mailbox assignee filter", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => true,
+    callServerTool: async (req) => {
+      calls.push(req);
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. Positive terminal action (close: style=primary, requires_confirm=true) is NOT red danger, yet still routes through dry_run_action;
+  //    reassign form uses x-oo-current-value placeholder instead of prefilling old technician; hideSessionBar hides duplicate bar.
+  ctrl.setHostOptions({ hideSessionBar: true });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      sessions: [{ session_id: "s_fac", ontology: "facility_repair", role: "DispatcherRole", mode: "live" }],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_fac_1",
+        ontology: "facility_repair",
+        ontology_label: "园区设施报修",
+        session_id: "s_fac",
+        mode: "live",
+        clock_now: "2026-12-22T06:00:00Z",
+        actor: { actor_id: "human:dispatcherrole_01", display_name: "物业调度员", role: "DispatcherRole", rls_tags: {} },
+        title: "报修工单 · T-001",
+        payload: {
+          view: "detail",
+          entity_type: "RepairTicket",
+          primary_key_field: "ticket_id",
+          primary_key: "T-001",
+          role_labels: { DispatcherRole: "物业调度员" },
+          fields: [{ name: "ticket_id", label: "工单编号", value: "T-001" }],
+          available_actions: [
+            {
+              action: "RepairTicket.close",
+              description: "验收关单",
+              style: "primary",
+              requires_confirm: true,
+              prefill: { ticket_id: "T-001" },
+              input_schema: { type: "object", properties: { ticket_id: { type: "string" } }, required: ["ticket_id"] },
+            },
+            {
+              action: "RepairTicket.cancel",
+              description: "取消报修",
+              style: "danger",
+              requires_confirm: true,
+              prefill: { ticket_id: "T-001" },
+              input_schema: { type: "object", properties: { ticket_id: { type: "string" } }, required: ["ticket_id"] },
+            },
+            {
+              action: "RepairTicket.reassign",
+              description: "改派外勤维修工",
+              style: "primary",
+              requires_confirm: false,
+              prefill: { ticket_id: "T-001" },
+              input_schema: {
+                type: "object",
+                properties: {
+                  ticket_id: { type: "string" },
+                  technician_name: { type: "string", description: "指派维修工", "x-oo-current-value": "刘师傅" },
+                },
+                required: ["ticket_id", "technician_name"],
+              },
+            },
+          ],
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  // hideSessionBar suppressed duplicate session switcher
+  assert.equal(root.querySelector(".oo-session-bar"), null);
+  const allBtns = root.querySelectorAll("button");
+  const closeBtn = allBtns.find((b) => b.textContent.includes("验收关单"));
+  const cancelBtn = allBtns.find((b) => b.textContent.includes("取消报修"));
+  assert.ok(closeBtn && !closeBtn.className.includes("oo-btn-danger"), "positive close must NOT use danger class");
+  assert.doesNotMatch(closeBtn.textContent, /⚠/);
+  assert.ok(cancelBtn && cancelBtn.className.includes("oo-btn-danger") && cancelBtn.textContent.includes("⚠"));
+
+  // Clicking close still routes to dry_run_action (requires_confirm=true preserved)
+  await closeBtn.dispatch("click");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "dry_run_action");
+
+  // Reassign form shows current value as placeholder instead of prefilling old technician
+  const reassignBtn = root.querySelectorAll("button").find((b) => b.textContent.includes("改派"));
+  await reassignBtn.dispatch("click");
+  const techInp = root.querySelector('[data-oo-field="technician_name"]');
+  assert.equal(techInp.value || "", "");
+  assert.match(techInp.placeholder, /当前值：刘师傅/);
+
+  // buildSyncMessage uses Chinese ontology_label & Chinese role label
+  const syncMsg = buildSyncMessage(ctrl.state.currentCard);
+  assert.match(syncMsg, /园区设施报修 · 物业调度员/);
+  assert.doesNotMatch(syncMsg, /facility_repair|DispatcherRole/);
+
+  // 2. Mailbox per-person assignee filter pills when >= 2 assignees exist
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "mailbox",
+        card_id: "card_mb_flt",
+        ontology: "facility_repair",
+        session_id: "s_mb",
+        mode: "live",
+        clock_now: "2026-12-22T06:00:00Z",
+        actor: { actor_id: "organ:fieldtechnicianorgan_01", display_name: "外勤维修工终端", role: "FieldTechnicianOrgan", rls_tags: {} },
+        title: "外勤维修工终端 · 任务收件箱",
+        payload: {
+          inbox: {
+            open_count: 2,
+            in_progress_count: 0,
+            items: [
+              { item_id: "WI-1", status: "OPEN", summary: "修空调", payload: { technician_name: "王师傅" }, actions: [] },
+              { item_id: "WI-2", status: "OPEN", summary: "换灯泡", payload: { technician_name: "李师傅" }, actions: [] },
+            ],
+          },
+          history: [],
+        },
+        interactions: [],
+      },
+    })
+  );
+  const fltBar = root.querySelector('[data-oo-mailbox-filter="1"]');
+  assert.ok(fltBar, "expected mailbox per-person filter bar");
+  assert.match(fltBar.textContent, /全部（2）/);
+  assert.match(fltBar.textContent, /王师傅（1）/);
+  assert.match(fltBar.textContent, /李师傅（1）/);
+  const wangBtn = fltBar.querySelectorAll("button").find((b) => b.textContent.includes("王师傅"));
+  await wangBtn.dispatch("click");
+  const visibleText = root.querySelector(".oo-mailbox-filtered-list").textContent;
+  assert.match(visibleText, /修空调/);
+  assert.doesNotMatch(visibleText, /换灯泡/);
+});

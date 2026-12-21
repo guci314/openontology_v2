@@ -32,7 +32,7 @@ WORKBENCH_HOST_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>OpenOntology 业务工作台</title>
+<title>__WORKBENCH_TITLE__</title>
 <style>
   :root {
     --bg: #f6f8fa; --panel: #ffffff; --border: #d0d7de;
@@ -69,7 +69,7 @@ WORKBENCH_HOST_HTML = """<!doctype html>
 </head>
 <body>
   <div class="topbar">
-    <span class="brand">OpenOntology 业务工作台</span>
+    <span class="brand">__WORKBENCH_TITLE__</span>
     <div id="scenario-tabs"></div>
     <span class="spacer"></span>
     <button id="theme-toggle" class="tab-btn" type="button">切换深色主题</button>
@@ -123,7 +123,8 @@ function hostThemeVars(theme) {
 function makeHostContext() {
   return {
     theme: currentTheme, styles: { variables: hostThemeVars(currentTheme) },
-    platform: "web", displayMode: "inline", locale: "zh-CN", containerDimensions: { maxHeight: 10000 }
+    platform: "web", displayMode: "inline", locale: "zh-CN", containerDimensions: { maxHeight: 10000 },
+    hideSessionBar: true
   };
 }
 
@@ -262,7 +263,7 @@ def _discover_personas(
     adapter_dir: Path,
     *,
     run_sync: bool = False,
-) -> tuple[list[tuple[str, str, dict[str, Any]]], dict[str, Any] | None]:
+) -> tuple[list[tuple[str, str, dict[str, Any]]], dict[str, Any] | None, str]:
     mod = _load_runtime_module(runtime_ref)
     factory = getattr(mod, "build_runtime", None)
     if not callable(factory):
@@ -285,6 +286,7 @@ def _discover_personas(
                 res = sync_fn(rt)
                 sync_report = dict(res) if isinstance(res, dict) else {"result": res}
         onto = rt.ontology
+        onto_label = _short_label(onto.description, onto.name)
         registered = [r for r in (rt.actors.list() if hasattr(rt, "actors") else ()) if getattr(r, "status", "active") == "active"]
         by_target: dict[str, list[Any]] = {}
         for rec in registered:
@@ -292,6 +294,7 @@ def _discover_personas(
 
         specs: list[tuple[str, str, dict[str, Any]]] = []
         last_role_spec: tuple[str, str, str] | None = None
+        organ_specs: list[tuple[str, str, str]] = []
         for rname, rspec in onto.roles.items():
             if rspec.public:
                 continue
@@ -312,14 +315,22 @@ def _discover_personas(
             who = actor_recs[0].display_name if actor_recs else a_label
             tab_label = f"{a_label} · {who}（收件箱）" if who != a_label else f"{a_label}（收件箱）"
             specs.append((f"mailbox_{aname}", tab_label, {"surface": "mailbox", "role": aname, "actor_id": actor_id, "mode": "live"}))
+            organ_specs.append((aname, a_label if who == a_label else f"{a_label} · {who}", actor_id))
 
         if any(s.public for s in onto.services.values()):
             specs.append(("public_portal", "对外公开服务台", {"surface": "public", "actor_id": "external:visitor_01", "mode": "live"}))
 
         if last_role_spec is not None:
             rname, tab_label, actor_id = last_role_spec
-            specs.append((f"sandbox_{rname}", f"{tab_label}（沙盘演练）", {"surface": "role", "role": rname, "actor_id": actor_id, "mode": "sandbox"}))
-        return specs, sync_report
+            sb_role_key = f"sandbox_{rname}"
+            specs.append((sb_role_key, f"{tab_label}（沙盘演练）", {"surface": "role", "role": rname, "actor_id": actor_id, "mode": "sandbox"}))
+            for aname, albl, a_aid in organ_specs:
+                specs.append((
+                    f"sandbox_mailbox_{aname}",
+                    f"{albl}（沙盘收件箱）",
+                    {"surface": "mailbox", "role": aname, "actor_id": a_aid, "mode": "sandbox", "_sandbox_peer_key": sb_role_key},
+                ))
+        return specs, sync_report, onto_label
     finally:
         rt.close()
 
@@ -338,17 +349,21 @@ def build_workbench_server(
     eff_db.parent.mkdir(parents=True, exist_ok=True)
     adapter_dir = work_dir / "adapters"
 
-    persona_specs, sync_report = _discover_personas(runtime_module, eff_db, adapter_dir, run_sync=run_sync)
+    persona_specs, sync_report, onto_label = _discover_personas(runtime_module, eff_db, adapter_dir, run_sync=run_sync)
     srv = create_m0_mcp_server(allow_admin=True, session_store_path=work_dir / "sessions.json")
     lock = threading.Lock()
     scenarios: dict[str, dict[str, Any]] = {}
     for key, label, cfg in persona_specs:
+        cfg_clean = dict(cfg)
+        peer_key = cfg_clean.pop("_sandbox_peer_key", None)
         open_args: dict[str, Any] = {
             "runtime_module": runtime_module,
             "db_path": str(eff_db),
             "emit_cards": True,
-            **cfg,
+            **cfg_clean,
         }
+        if peer_key and peer_key in scenarios:
+            open_args["sandbox_peer_session_id"] = scenarios[peer_key]["session_id"]
         if rls_tags:
             open_args["rls_tags"] = dict(rls_tags)
         res = srv.call_tool("open_session", open_args)
@@ -356,7 +371,11 @@ def build_workbench_server(
             raise RuntimeError(f"Failed to open workbench session {key}: {res}")
         scenarios[key] = {"key": key, "label": label, "session_id": res["data"]["session_id"]}
 
-    host_html = WORKBENCH_HOST_HTML.replace("__SCENARIOS_JSON__", json.dumps(scenarios, ensure_ascii=False))
+    wb_title = f"{onto_label} · 业务工作台" if onto_label else "业务工作台"
+    host_html = (
+        WORKBENCH_HOST_HTML.replace("__WORKBENCH_TITLE__", wb_title)
+        .replace("__SCENARIOS_JSON__", json.dumps(scenarios, ensure_ascii=False))
+    )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *a: Any) -> None:

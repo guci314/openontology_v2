@@ -159,19 +159,9 @@ def _infer_action_target_states(fn: Any, status_field: str) -> set[str] | None:
     return targets or None
 
 
-_DESTRUCTIVE_METHOD_PREFIXES = (
-    "cancel",
-    "delete",
-    "reject",
-    "void",
-    "revoke",
-    "abort",
-    "terminate",
-    "suspend",
-    "blacklist",
-    "freeze",
-)
+_DESTRUCTIVE_METHOD_PREFIXES = ("cancel", "delete", "reject", "void", "revoke", "abort", "terminate", "suspend", "blacklist", "freeze")
 _CREATION_METHOD_PREFIXES = ("create", "submit", "new", "register", "open", "init", "seed")
+_REASSIGN_METHOD_PREFIXES = ("reassign", "transfer", "delegate", "handover", "reroute")
 
 
 def _is_destructive_method(method_name: str | None) -> bool:
@@ -313,6 +303,7 @@ class M0SessionWorker:
                 self.actor_display_name = matched.display_name
             else:
                 actor_id = raw_aid or f"mailbox:{target_name}"
+                self.actor_display_name = self._display_label_from_doc(aspec.description, target_name)
             self.actor = Actor(actor_id=actor_id, role=target_name, rls_tags=rls_tags, unmasked=False)
             self.sdk = self.runtime.osdk(self.actor)
         else:
@@ -359,6 +350,8 @@ class M0SessionWorker:
                 self.actor_display_name = matched.display_name
             else:
                 actor_id = raw_aid or f"m0:{role}"
+                if role != "admin" and role in self.runtime.ontology.roles:
+                    self.actor_display_name = self._display_label_from_doc(self.runtime.ontology.roles[role].description, role)
             self.actor = Actor(actor_id=actor_id, role=role, rls_tags=rls_tags, unmasked=unmasked)
             self.sdk = self.runtime.osdk(self.actor)
 
@@ -375,13 +368,22 @@ class M0SessionWorker:
         )
 
     def _actor_labels_map(self) -> dict[str, str]:
+        out: dict[str, str] = {}
         try:
-            return {
-                a.actor_id: a.display_name
-                for a in self.runtime.actors.list(include_disabled=True, by_actor=self.actor)
-            }
+            out = {a.actor_id: a.display_name for a in self.runtime.actors.list(include_disabled=True, by_actor=self.actor)}
         except Exception:
-            return {}
+            pass
+        for rn, rs in self.runtime.ontology.roles.items():
+            lbl = self._display_label_from_doc(rs.description, rn)
+            out.setdefault(f"human:{rn.lower()}_01", lbl)
+            out.setdefault(f"m0:{rn}", lbl)
+        for an, asp in self.runtime.ontology.agent_interfaces.items():
+            lbl = self._display_label_from_doc(asp.description, an)
+            out.setdefault(f"organ:{an.lower()}_01", lbl)
+            out.setdefault(f"mailbox:{an}", lbl)
+        if self.actor_display_name:
+            out.setdefault(self.actor.actor_id, self.actor_display_name)
+        return out
 
     def _role_labels_map(self) -> dict[str, str]:
         out: dict[str, str] = {"admin": "系统管理员", "__public__": "公开服务台"}
@@ -889,7 +891,7 @@ class M0SessionWorker:
                 st_lbl_map = getattr(ecls, "__oo_state_labels__", {}) or {}
                 cand_states = [s for s in transitions if transitions.get(s) and s not in ("active", "normal", "enabled")]
                 picked = [s for s in init_states if s in cand_states] + [s for s in cand_states if s not in init_states]
-                for wf_st in picked[:2]:
+                for wf_st in picked:
                     try:
                         p_res = self.sdk.objects(ecls).where(**{st_field: wf_st}).aggregate(c=("*", "count"))
                         p_cnt = int(p_res.get("c") or 0)
@@ -1264,6 +1266,11 @@ class M0SessionWorker:
                 if k not in flat_fld_labels and v != k:
                     flat_fld_labels[k] = v
 
+        import re
+        def _wi_sort_key(row: Mapping[str, Any]) -> tuple[str, tuple[tuple[int, Any], ...]]:
+            ts = str(row.get("updated_at") or row.get("created_at") or "")
+            return (ts, tuple((1, int(t)) if t.isdigit() else (0, t) for t in re.split(r"(\d+)", str(row.get("item_id") or ""))))
+
         receipts: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
         for child_name, child_cls in sorted(self.runtime.ontology.entities.items()):
@@ -1277,10 +1284,15 @@ class M0SessionWorker:
                     proxies = self.sdk.objects(child_cls).where(**{fname: pk_val}).limit(20).all()
                 except Exception:
                     continue
+                latest_by_tgt: dict[str, dict[str, Any]] = {}
                 for proxy in proxies:
                     row = _json_safe(proxy.to_dict())
-                    iid = str(row.get("item_id") or "")
-                    st = str(row.get("status") or "")
+                    to_tgt = str(row.get("to_target") or "")
+                    prev = latest_by_tgt.get(to_tgt)
+                    if prev is None or _wi_sort_key(row) > _wi_sort_key(prev):
+                        latest_by_tgt[to_tgt] = row
+                for row in latest_by_tgt.values():
+                    iid, st = str(row.get("item_id") or ""), str(row.get("status") or "")
                     if not iid or iid in seen_ids or st not in ("COMPLETED", "REJECTED"):
                         continue
                     rp = row.get("result_payload") if isinstance(row.get("result_payload"), Mapping) else {}
@@ -1289,42 +1301,10 @@ class M0SessionWorker:
                         continue
                     seen_ids.add(iid)
                     rf_labels = self._work_item_result_field_labels(row)
-                    fields_out: list[dict[str, Any]] = []
-                    for rk, rv in rp.items():
-                        if rv in (None, "", {}, []):
-                            continue
-                        fields_out.append(
-                            {
-                                "key": str(rk),
-                                "label": str(rf_labels.get(str(rk)) or flat_fld_labels.get(str(rk)) or rk),
-                                "value": rv,
-                            }
-                        )
-                    claimed = str(row.get("claimed_by") or "")
-                    to_tgt = str(row.get("to_target") or "")
-                    receipts.append(
-                        {
-                            "item_id": iid,
-                            "status": st,
-                            "to_target": to_tgt,
-                            "to_target_label": str(role_lbls.get(to_tgt) or to_tgt),
-                            "claimed_by": claimed,
-                            "claimed_by_label": str(act_lbls.get(claimed) or ""),
-                            "resolution": res_text,
-                            "fields": fields_out,
-                            "raw_result_payload": dict(rp),
-                            "created_at": str(row.get("created_at") or ""),
-                            "updated_at": str(row.get("updated_at") or ""),
-                        }
-                    )
-        import re
-        receipts.sort(
-            key=lambda r: (
-                r.get("updated_at") or r.get("created_at") or "",
-                tuple((1, int(t)) if t.isdigit() else (0, t) for t in re.split(r"(\d+)", str(r.get("item_id") or ""))),
-            ),
-            reverse=True,
-        )
+                    fields_out = [{"key": str(rk), "label": str(rf_labels.get(str(rk)) or flat_fld_labels.get(str(rk)) or rk), "value": rv} for rk, rv in rp.items() if rv not in (None, "", {}, [])]
+                    claimed, to_tgt = str(row.get("claimed_by") or ""), str(row.get("to_target") or "")
+                    receipts.append({"item_id": iid, "status": st, "to_target": to_tgt, "to_target_label": str(role_lbls.get(to_tgt) or to_tgt), "claimed_by": claimed, "claimed_by_label": str(act_lbls.get(claimed) or ""), "resolution": res_text, "fields": fields_out, "raw_result_payload": dict(rp), "created_at": str(row.get("created_at") or ""), "updated_at": str(row.get("updated_at") or "")})
+        receipts.sort(key=_wi_sort_key, reverse=True)
         return receipts
 
     def _entity_filter_facets(self, ecls: type[Any]) -> list[dict[str, Any]]:
@@ -1749,6 +1729,8 @@ class M0SessionWorker:
             enriched_schema = self._enrich_action_schema(aspec.json_schema(), aspec)
             suggested_params: dict[str, Any] = {}
             is_edit_op = (aspec.entity_cls is ecls) or (aspec.entity_cls is None and pk_name in prefill_map)
+            mlow = (aspec.method_name or "").lower()
+            is_reassign = any(mlow == p or mlow.startswith(f"{p}_") for p in _REASSIGN_METHOD_PREFIXES)
             if is_edit_op and item is not None and not destructive:
                 schema_props = (enriched_schema or {}).get("properties") or {}
                 defs_map = (enriched_schema or {}).get("$defs") or {}
@@ -1756,7 +1738,10 @@ class M0SessionWorker:
                     if pname in prefill_map or pname in ecls.__oo_masked__:
                         continue
                     if pname in item and isinstance(item.get(pname), (str, int, float, bool)) and item.get(pname) not in ("", None):
-                        suggested_params[pname] = item.get(pname)
+                        if is_reassign and isinstance(pschema, dict):
+                            pschema["x-oo-current-value"] = str(item.get(pname))
+                        else:
+                            suggested_params[pname] = item.get(pname)
                     elif isinstance(pschema, Mapping) and pschema.get("type") == "array" and related_tables:
                         it_ref = str((pschema.get("items") or {}).get("$ref") or "")
                         it_def = defs_map.get(it_ref.split("/")[-1]) if it_ref.startswith("#/$defs/") else pschema.get("items")

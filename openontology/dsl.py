@@ -2918,6 +2918,7 @@ class Ontology:
         pk_map: dict[str, set[str]] = {}
         field_desc_map: dict[str, str] = {}
         field_choices_map: dict[str, tuple[str, ...]] = {}
+        field_choice_labels_map: dict[str, dict[str, str]] = {}
         for ename, ecls in domain_entities.items():
             pk_name = ecls.primary_key_name()
             pk_map.setdefault(pk_name, set()).add(_root_pk_entity(ecls))
@@ -2928,6 +2929,8 @@ class Ontology:
                     field_desc_map[fname] = fmeta.description
                 if fmeta.choices and fname not in field_choices_map:
                     field_choices_map[fname] = fmeta.choices
+                if fmeta.choice_labels and fname not in field_choice_labels_map:
+                    field_choice_labels_map[fname] = {str(k): str(v) for k, v in fmeta.choice_labels.items()}
 
         created_ref_map: dict[str, str] = {}
         for cname in created_entities:
@@ -3018,6 +3021,8 @@ class Ontology:
             # 3. Closed-domain enum choices
             if pname in field_choices_map:
                 h["choices"] = list(field_choices_map[pname])
+            if pname in field_choice_labels_map:
+                h["choice_labels"] = dict(field_choice_labels_map[pname])
 
             # 4. Inherited Chinese field label or built-in technical param label
             if pname in field_desc_map:

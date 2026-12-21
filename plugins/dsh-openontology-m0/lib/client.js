@@ -310,6 +310,73 @@ function renderSessionBar(el, state, { formatActorRole, onSelect }) {
   }
   return sBar;
 }
+var _MAILBOX_PERSON_KEYS = [
+  "technician_name",
+  "assignee_name",
+  "assignee",
+  "handler",
+  "operator",
+  "worker_name",
+  "owner_name",
+  "staff_name"
+];
+function extractMailboxAssignee(wi) {
+  if (!wi || typeof wi !== "object")
+    return "";
+  if (wi.assignee_label && String(wi.assignee_label).trim())
+    return String(wi.assignee_label).trim();
+  const pl = wi.payload && typeof wi.payload === "object" ? wi.payload : {};
+  for (const k of _MAILBOX_PERSON_KEYS) {
+    if (pl[k] && String(pl[k]).trim())
+      return String(pl[k]).trim();
+  }
+  if (wi.claimed_by_label && String(wi.claimed_by_label).trim())
+    return String(wi.claimed_by_label).trim();
+  return "";
+}
+function mountMailboxAssigneeList(el, clearNode, container, items, renderItem) {
+  const counts = new Map;
+  for (const wi of items) {
+    const who = extractMailboxAssignee(wi);
+    if (who)
+      counts.set(who, (counts.get(who) || 0) + 1);
+  }
+  const people = Array.from(counts.keys());
+  if (people.length < 2) {
+    for (const wi of items)
+      container.appendChild(renderItem(wi));
+    return;
+  }
+  let selected = "";
+  const filterBar = el("div", "oo-actions");
+  filterBar.setAttribute("data-oo-mailbox-filter", "1");
+  const listWrap = el("div", "oo-mailbox-filtered-list");
+  const repaint = () => {
+    clearNode(filterBar);
+    clearNode(listWrap);
+    filterBar.appendChild(el("span", "oo-session-label", "按人员筛选"));
+    const mk = (val, text) => {
+      const b = el("button", selected === val ? "oo-btn oo-btn-on" : "oo-btn", text);
+      b.type = "button";
+      b.addEventListener("click", () => {
+        selected = val;
+        repaint();
+      });
+      return b;
+    };
+    filterBar.appendChild(mk("", `全部（${items.length}）`));
+    for (const p of people)
+      filterBar.appendChild(mk(p, `${p}（${counts.get(p)}）`));
+    const visible = selected ? items.filter((wi) => extractMailboxAssignee(wi) === selected) : items;
+    if (visible.length === 0)
+      listWrap.appendChild(el("div", "oo-kv", "该人员名下暂无待办任务"));
+    else
+      for (const wi of visible)
+        listWrap.appendChild(renderItem(wi));
+  };
+  repaint();
+  container.append(filterBar, listWrap);
+}
 
 // ../antigravity-openontology/ui/src/renderer.js
 var CARD_SCHEMA = "oo.card/v1";
@@ -857,9 +924,11 @@ function extractToolPayload(toolResult) {
 }
 function buildSyncMessage(card) {
   const actor = card.actor || {};
-  const roleDisplay = formatActorRole(actor.role) || "当前岗位";
-  const scope = `${card.ontology || "当前业务"} · ${roleDisplay}`;
   const p = card.payload || {};
+  const rLabels = p.role_labels && typeof p.role_labels === "object" ? p.role_labels : {};
+  const roleDisplay = p.role && p.role.display_name || formatRoleLabel(actor.role, rLabels) || "当前岗位";
+  const ontoDisplay = card.ontology_label || p.ontology_label || card.ontology || "当前业务";
+  const scope = `${ontoDisplay} · ${roleDisplay}`;
   const phase = p.phase || "";
   const targetName = p.target && p.target.name || card.title || "当前操作";
   if (p.error || phase === "rejected") {
@@ -902,7 +971,8 @@ function createM0CardController({ root, doc, bridge }) {
     lastCommittedCard: null,
     focusSeq: 0,
     isFormDirty: false,
-    pendingRemoteCard: null
+    pendingRemoteCard: null,
+    hideSessionBar: false
   };
   let dirtyGuardHost = null;
   let bannerHost = null;
@@ -1421,7 +1491,8 @@ function createM0CardController({ root, doc, bridge }) {
         const opts = fschema["x-oo-options"] || [];
         const hasMatch = rawInit !== undefined && rawInit !== null && opts.some((o) => String(o.value) === String(rawInit));
         if (!hasMatch) {
-          const blankOpt = el("option", "", "-- 请选择 --");
+          const curHint = fschema["x-oo-current-value"] ? `（当前：${fschema["x-oo-current-value"]}）` : "";
+          const blankOpt = el("option", "", `-- 请选择${curHint} --`);
           blankOpt.value = "";
           blankOpt.selected = true;
           ctrl.appendChild(blankOpt);
@@ -1506,6 +1577,8 @@ function createM0CardController({ root, doc, bridge }) {
           ctrl.placeholder = "为保障数据安全，请重新输入新值";
         } else if (fschema && fschema["x-oo-ref-entity"] && (!fschema["x-oo-options"] || fschema["x-oo-options"].length === 0)) {
           ctrl.placeholder = "暂无可选对象，请先登记对应记录或手动输入编号";
+        } else if (fschema && fschema["x-oo-current-value"]) {
+          ctrl.placeholder = `当前值：${fschema["x-oo-current-value"]}，请输入新${fieldTitle}`;
         } else if (fschema && fschema.description) {
           ctrl.placeholder = `请输入${fieldTitle}`;
         }
@@ -2272,9 +2345,7 @@ function createM0CardController({ root, doc, bridge }) {
     if (myAndPoolItems.length === 0) {
       activePane.appendChild(el("div", "oo-kv", "当前没有指派给您或可抢单的派单任务"));
     } else {
-      for (const wi of myAndPoolItems) {
-        activePane.appendChild(renderMailboxCardItem(wi));
-      }
+      mountMailboxAssigneeList(el, clearNode, activePane, myAndPoolItems, renderMailboxCardItem);
     }
     if (otherItems.length > 0) {
       const othWrap = el("div", "oo-collapse-wrap");
@@ -2431,7 +2502,8 @@ function createM0CardController({ root, doc, bridge }) {
         const bar = el("div", "oo-actions");
         const entFormHost = el("div", "oo-inline-form-host");
         for (const a of avail) {
-          const isDanger = a.style === "danger" || a.requires_confirm === true;
+          const isDanger = a.style === "danger";
+          const needsConfirm = isDanger || a.requires_confirm === true;
           const cls = isDanger ? "oo-btn oo-btn-danger" : a.style === "secondary" ? "oo-btn" : "oo-btn oo-btn-primary";
           const label = formatActionLabel(a.action, a.description);
           const btn = el("button", cls, isDanger ? `⚠ ${label}` : `⚡ ${label}`);
@@ -2446,7 +2518,7 @@ function createM0CardController({ root, doc, bridge }) {
             const editableProps = schemaProps.filter((k) => !lockedKeys.has(k));
             if (editableProps.length > 0) {
               clearNode(entFormHost);
-              entFormHost.appendChild(buildSchemaForm({
+              const fEl = buildSchemaForm({
                 sessionId: sid,
                 targetName: a.action,
                 displayLabel: label,
@@ -2455,18 +2527,15 @@ function createM0CardController({ root, doc, bridge }) {
                 initialParams: { ...suggested, ...prefill },
                 lockedFields: { ...rlsLocks, ...prefill },
                 description: a.description,
-                requiresConfirm: isDanger,
+                requiresConfirm: needsConfirm,
                 mode: card.mode || "live",
                 onClose: () => clearNode(entFormHost)
-              }));
-            } else {
-              executeWriteAction({
-                sessionId: sid,
-                action: a.action,
-                params: prefill,
-                niceLabel: label,
-                directCommit: !isDanger
               });
+              entFormHost.appendChild(fEl);
+              if (typeof fEl.scrollIntoView === "function")
+                fEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            } else {
+              executeWriteAction({ sessionId: sid, action: a.action, params: prefill, niceLabel: label, directCommit: !needsConfirm });
             }
           });
           bar.appendChild(btn);
@@ -2823,7 +2892,7 @@ function createM0CardController({ root, doc, bridge }) {
         isOpen = !isOpen;
         clearNode(editHost);
         if (isOpen) {
-          editHost.appendChild(buildSchemaForm({
+          const fEl = buildSchemaForm({
             sessionId: sid,
             targetName,
             displayLabel,
@@ -2838,7 +2907,10 @@ function createM0CardController({ root, doc, bridge }) {
               isOpen = false;
               clearNode(editHost);
             }
-          }));
+          });
+          editHost.appendChild(fEl);
+          if (typeof fEl.scrollIntoView === "function")
+            fEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
         }
       });
       editBar.appendChild(editBtn);
@@ -3207,7 +3279,7 @@ function createM0CardController({ root, doc, bridge }) {
     clearNode(root);
     const shell = el("div", "oo-shell");
     const isPublicActive = Boolean(state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__");
-    if (state.sessions.length > 0 && !isPublicActive) {
+    if (state.sessions.length > 0 && !isPublicActive && !state.hideSessionBar) {
       shell.appendChild(renderSessionBar(el, state, {
         formatActorRole,
         onSelect: (s, whoText) => {
@@ -3257,6 +3329,12 @@ function createM0CardController({ root, doc, bridge }) {
     stopFocusPolling: () => focusSync.stopAutoPoll(),
     markFormDirty: (v) => {
       state.isFormDirty = Boolean(v);
+    },
+    setHostOptions: (opts) => {
+      if (opts && typeof opts.hideSessionBar === "boolean") {
+        state.hideSessionBar = opts.hideSessionBar;
+        render();
+      }
     },
     setLoading(text) {
       state.loadingText = text || "正在加载...";

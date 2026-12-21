@@ -42,6 +42,7 @@ async function boot() {
   app.onhostcontextchanged = (ctx) => {
     if (ctx?.theme) applyDocumentTheme(ctx.theme);
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+    if (ctx && typeof ctx.hideSessionBar === "boolean") controller.setHostOptions({ hideSessionBar: ctx.hideSessionBar });
   };
 
   controller.render();
@@ -50,6 +51,7 @@ async function boot() {
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  if (ctx && typeof ctx.hideSessionBar === "boolean") controller.setHostOptions({ hideSessionBar: ctx.hideSessionBar });
   controller.startFocusPolling(window, document, 2500);
 }
 

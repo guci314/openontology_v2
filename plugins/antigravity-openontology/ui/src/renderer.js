@@ -7,7 +7,7 @@
  */
 
 export const CARD_SCHEMA = "oo.card/v1";
-import { buildModelFocusContext, createFocusSyncManager, renderPendingRemoteBar, renderSessionBar } from "./focus_sync.js";
+import { buildModelFocusContext, createFocusSyncManager, mountMailboxAssigneeList, renderPendingRemoteBar, renderSessionBar } from "./focus_sync.js";
 export { buildModelFocusContext };
 
 export const CARD_TYPE_LABELS = {
@@ -556,9 +556,11 @@ export function extractToolPayload(toolResult) {
 
 export function buildSyncMessage(card) {
   const actor = card.actor || {};
-  const roleDisplay = formatActorRole(actor.role) || "当前岗位";
-  const scope = `${card.ontology || "当前业务"} · ${roleDisplay}`;
   const p = card.payload || {};
+  const rLabels = p.role_labels && typeof p.role_labels === "object" ? p.role_labels : {};
+  const roleDisplay = (p.role && p.role.display_name) || formatRoleLabel(actor.role, rLabels) || "当前岗位";
+  const ontoDisplay = card.ontology_label || p.ontology_label || card.ontology || "当前业务";
+  const scope = `${ontoDisplay} · ${roleDisplay}`;
   const phase = p.phase || "";
   const targetName = (p.target && p.target.name) || card.title || "当前操作";
 
@@ -600,7 +602,7 @@ export function createM0CardController({ root, doc, bridge }) {
     banner: null,
     rawFallback: null,
     activeRelTabByKey: new Map(), dismissedReplies: new Set(), lastCommittedCard: null,
-    focusSeq: 0, isFormDirty: false, pendingRemoteCard: null,
+    focusSeq: 0, isFormDirty: false, pendingRemoteCard: null, hideSessionBar: false,
   };
   let dirtyGuardHost = null;
   let bannerHost = null;
@@ -1158,7 +1160,8 @@ export function createM0CardController({ root, doc, bridge }) {
         const opts = fschema["x-oo-options"] || [];
         const hasMatch = rawInit !== undefined && rawInit !== null && opts.some((o) => String(o.value) === String(rawInit));
         if (!hasMatch) {
-          const blankOpt = el("option", "", "-- 请选择 --");
+          const curHint = fschema["x-oo-current-value"] ? `（当前：${fschema["x-oo-current-value"]}）` : "";
+          const blankOpt = el("option", "", `-- 请选择${curHint} --`);
           blankOpt.value = "";
           blankOpt.selected = true;
           ctrl.appendChild(blankOpt);
@@ -1243,6 +1246,8 @@ export function createM0CardController({ root, doc, bridge }) {
           ctrl.placeholder = "为保障数据安全，请重新输入新值";
         } else if (fschema && fschema["x-oo-ref-entity"] && (!fschema["x-oo-options"] || fschema["x-oo-options"].length === 0)) {
           ctrl.placeholder = "暂无可选对象，请先登记对应记录或手动输入编号";
+        } else if (fschema && fschema["x-oo-current-value"]) {
+          ctrl.placeholder = `当前值：${fschema["x-oo-current-value"]}，请输入新${fieldTitle}`;
         } else if (fschema && fschema.description) {
           ctrl.placeholder = `请输入${fieldTitle}`;
         }
@@ -2101,9 +2106,7 @@ export function createM0CardController({ root, doc, bridge }) {
     if (myAndPoolItems.length === 0) {
       activePane.appendChild(el("div", "oo-kv", "当前没有指派给您或可抢单的派单任务"));
     } else {
-      for (const wi of myAndPoolItems) {
-        activePane.appendChild(renderMailboxCardItem(wi));
-      }
+      mountMailboxAssigneeList(el, clearNode, activePane, myAndPoolItems, renderMailboxCardItem);
     }
 
     if (otherItems.length > 0) {
@@ -2265,7 +2268,8 @@ export function createM0CardController({ root, doc, bridge }) {
         const bar = el("div", "oo-actions");
         const entFormHost = el("div", "oo-inline-form-host");
         for (const a of avail) {
-          const isDanger = a.style === "danger" || a.requires_confirm === true;
+          const isDanger = a.style === "danger";
+          const needsConfirm = isDanger || a.requires_confirm === true;
           const cls = isDanger
             ? "oo-btn oo-btn-danger"
             : a.style === "secondary"
@@ -2289,29 +2293,16 @@ export function createM0CardController({ root, doc, bridge }) {
             const editableProps = schemaProps.filter((k) => !lockedKeys.has(k));
             if (editableProps.length > 0) {
               clearNode(entFormHost);
-              entFormHost.appendChild(
-                buildSchemaForm({
-                  sessionId: sid,
-                  targetName: a.action,
-                  displayLabel: label,
-                  readonly: false,
-                  inputSchema: a.input_schema,
-                  initialParams: { ...suggested, ...prefill },
-                  lockedFields: { ...rlsLocks, ...prefill },
-                  description: a.description,
-                  requiresConfirm: isDanger,
-                  mode: card.mode || "live",
-                  onClose: () => clearNode(entFormHost),
-                })
-              );
-            } else {
-              executeWriteAction({
-                sessionId: sid,
-                action: a.action,
-                params: prefill,
-                niceLabel: label,
-                directCommit: !isDanger,
+              const fEl = buildSchemaForm({
+                sessionId: sid, targetName: a.action, displayLabel: label, readonly: false,
+                inputSchema: a.input_schema, initialParams: { ...suggested, ...prefill },
+                lockedFields: { ...rlsLocks, ...prefill }, description: a.description,
+                requiresConfirm: needsConfirm, mode: card.mode || "live", onClose: () => clearNode(entFormHost),
               });
+              entFormHost.appendChild(fEl);
+              if (typeof fEl.scrollIntoView === "function") fEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            } else {
+              executeWriteAction({ sessionId: sid, action: a.action, params: prefill, niceLabel: label, directCommit: !needsConfirm });
             }
           });
           bar.appendChild(btn);
@@ -2731,24 +2722,14 @@ export function createM0CardController({ root, doc, bridge }) {
         isOpen = !isOpen;
         clearNode(editHost);
         if (isOpen) {
-          editHost.appendChild(
-            buildSchemaForm({
-              sessionId: sid,
-              targetName,
-              displayLabel,
-              readonly: isReadonly,
-              inputSchema: p.input_schema,
-              initialParams: p.params || {},
-              lockedFields: rlsLocks,
-              description: targetInfo.description || "",
-              requiresConfirm: reqConfirm,
-              mode: card.mode || "live",
-              onClose: () => {
-                isOpen = false;
-                clearNode(editHost);
-              },
-            })
-          );
+          const fEl = buildSchemaForm({
+            sessionId: sid, targetName, displayLabel, readonly: isReadonly, inputSchema: p.input_schema,
+            initialParams: p.params || {}, lockedFields: rlsLocks, description: targetInfo.description || "",
+            requiresConfirm: reqConfirm, mode: card.mode || "live",
+            onClose: () => { isOpen = false; clearNode(editHost); },
+          });
+          editHost.appendChild(fEl);
+          if (typeof fEl.scrollIntoView === "function") fEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
         }
       });
       editBar.appendChild(editBtn);
@@ -3198,7 +3179,7 @@ export function createM0CardController({ root, doc, bridge }) {
     const isPublicActive = Boolean(
       state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__"
     );
-    if (state.sessions.length > 0 && !isPublicActive) {
+    if (state.sessions.length > 0 && !isPublicActive && !state.hideSessionBar) {
       shell.appendChild(
         renderSessionBar(el, state, {
           formatActorRole,
@@ -3258,6 +3239,7 @@ export function createM0CardController({ root, doc, bridge }) {
     startFocusPolling: (w, d, ms) => focusSync.startAutoPoll(w, d, ms),
     stopFocusPolling: () => focusSync.stopAutoPoll(),
     markFormDirty: (v) => { state.isFormDirty = Boolean(v); },
+    setHostOptions: (opts) => { if (opts && typeof opts.hideSessionBar === "boolean") { state.hideSessionBar = opts.hideSessionBar; render(); } },
     setLoading(text) {
       state.loadingText = text || "正在加载...";
       render();

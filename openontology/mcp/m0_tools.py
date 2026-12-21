@@ -141,6 +141,10 @@ class OpenSessionParams(BaseModel):
         default=True,
         description="Attach deterministic RFC-0003 oo.card/v1 JSON cards to tool responses (set False for AI-only headless consumers)",
     )
+    sandbox_peer_session_id: str | None = Field(
+        default=None,
+        description="Optional existing sandbox session_id whose isolated sandbox DB this sandbox session should share (for end-to-end Role + Mailbox rehearsal without touching live DB)",
+    )
 
 
 class SessionOnlyParams(BaseModel):
@@ -796,15 +800,25 @@ class M0SessionManager:
 
         sandbox_dir: Path | None = None
         if mode == "sandbox":
-            sandbox_dir = Path(tempfile.mkdtemp(prefix="oo_m0_sandbox_"))
-            target_db = sandbox_dir / "brain.sqlite3"
-            if live_db_path.exists():
-                _sqlite_online_copy(live_db_path, target_db)
-            live_adapters_db = live_adapter_dir / "adapters.sqlite3"
-            if live_adapters_db.exists():
-                _sqlite_online_copy(live_adapters_db, sandbox_dir / "adapters.sqlite3")
-            effective_db_url = f"sqlite:///{target_db}"
-            effective_adapter_dir = str(sandbox_dir)
+            peer_dir: Path | None = None
+            if params.sandbox_peer_session_id:
+                peer_rec = self._sessions.get(params.sandbox_peer_session_id)
+                if peer_rec is not None and peer_rec.init_cfg.get("mode") == "sandbox" and peer_rec.sandbox_dir is not None:
+                    peer_dir = peer_rec.sandbox_dir
+            if peer_dir is not None and peer_dir.exists():
+                target_db = peer_dir / "brain.sqlite3"
+                effective_db_url = f"sqlite:///{target_db}"
+                effective_adapter_dir = str(peer_dir)
+            else:
+                sandbox_dir = Path(tempfile.mkdtemp(prefix="oo_m0_sandbox_"))
+                target_db = sandbox_dir / "brain.sqlite3"
+                if live_db_path.exists():
+                    _sqlite_online_copy(live_db_path, target_db)
+                live_adapters_db = live_adapter_dir / "adapters.sqlite3"
+                if live_adapters_db.exists():
+                    _sqlite_online_copy(live_adapters_db, sandbox_dir / "adapters.sqlite3")
+                effective_db_url = f"sqlite:///{target_db}"
+                effective_adapter_dir = str(sandbox_dir)
         else:
             live_db_path.parent.mkdir(parents=True, exist_ok=True)
             effective_db_url = f"sqlite:///{live_db_path}"

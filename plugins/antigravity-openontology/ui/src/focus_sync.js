@@ -258,3 +258,53 @@ export function renderSessionBar(el, state, { formatActorRole, onSelect }) {
   }
   return sBar;
 }
+
+const _MAILBOX_PERSON_KEYS = [
+  "technician_name", "assignee_name", "assignee", "handler", "operator", "worker_name", "owner_name", "staff_name",
+];
+
+export function extractMailboxAssignee(wi) {
+  if (!wi || typeof wi !== "object") return "";
+  if (wi.assignee_label && String(wi.assignee_label).trim()) return String(wi.assignee_label).trim();
+  const pl = wi.payload && typeof wi.payload === "object" ? wi.payload : {};
+  for (const k of _MAILBOX_PERSON_KEYS) {
+    if (pl[k] && String(pl[k]).trim()) return String(pl[k]).trim();
+  }
+  if (wi.claimed_by_label && String(wi.claimed_by_label).trim()) return String(wi.claimed_by_label).trim();
+  return "";
+}
+
+export function mountMailboxAssigneeList(el, clearNode, container, items, renderItem) {
+  const counts = new Map();
+  for (const wi of items) {
+    const who = extractMailboxAssignee(wi);
+    if (who) counts.set(who, (counts.get(who) || 0) + 1);
+  }
+  const people = Array.from(counts.keys());
+  if (people.length < 2) {
+    for (const wi of items) container.appendChild(renderItem(wi));
+    return;
+  }
+  let selected = "";
+  const filterBar = el("div", "oo-actions");
+  filterBar.setAttribute("data-oo-mailbox-filter", "1");
+  const listWrap = el("div", "oo-mailbox-filtered-list");
+  const repaint = () => {
+    clearNode(filterBar);
+    clearNode(listWrap);
+    filterBar.appendChild(el("span", "oo-session-label", "按人员筛选"));
+    const mk = (val, text) => {
+      const b = el("button", selected === val ? "oo-btn oo-btn-on" : "oo-btn", text);
+      b.type = "button";
+      b.addEventListener("click", () => { selected = val; repaint(); });
+      return b;
+    };
+    filterBar.appendChild(mk("", `全部（${items.length}）`));
+    for (const p of people) filterBar.appendChild(mk(p, `${p}（${counts.get(p)}）`));
+    const visible = selected ? items.filter((wi) => extractMailboxAssignee(wi) === selected) : items;
+    if (visible.length === 0) listWrap.appendChild(el("div", "oo-kv", "该人员名下暂无待办任务"));
+    else for (const wi of visible) listWrap.appendChild(renderItem(wi));
+  };
+  repaint();
+  container.append(filterBar, listWrap);
+}
