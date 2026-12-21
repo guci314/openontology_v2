@@ -357,8 +357,8 @@ def test_facility_repair_deterministic_uml_swimlane_activity_diagram() -> None:
     # Chinese action descriptions on nodes
     assert "登记园区商铺/设备单元主数据" in bp
     assert "派单给外勤维修工" in bp
-    assert "维修工到场开工" in bp
-    assert "完工" in bp
+    assert "系统回执推进到场开工" in bp
+    assert "系统回执推进完工" in bp
     assert "关单" in bp
     assert "取消报修" in bp
     # Chinese state labels & end circles

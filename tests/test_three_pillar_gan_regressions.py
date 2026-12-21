@@ -2037,7 +2037,7 @@ def test_usability_gan_r1_m2_and_card_regressions(tmp_path: Path) -> None:
         assert mb_items[0]["from_role_label"] == "物业调度员"
         assert mb_items[1]["bucket"] == "others"
 
-        # 6. 张三 claims & submits structured receipt -> parent RepairTicket detail shows work_item_receipts + suggested_params!
+        # 6. 张三 claims & submits structured receipt -> receipt-relay auto-resolves RepairTicket with technician_note & shows work_item_receipts!
         assert srv.call_tool("work_items", {"session_id": msid, "op": "start", "item_id": wi_zs})["ok"]
         assert srv.call_tool(
             "work_items",
@@ -2050,21 +2050,19 @@ def test_usability_gan_r1_m2_and_card_regressions(tmp_path: Path) -> None:
             },
         )["ok"]
 
-        t_detail = srv.call_tool(
+        t_q = srv.call_tool(
             "query_objects",
             {"session_id": dsid, "entity": "RepairTicket", "where": {"ticket_id": t_zs}},
-        )["data"]["card"]
+        )
+        t_row = t_q["data"]["items"][0]
+        t_detail = t_q["data"]["card"]
         receipts = t_detail["payload"].get("work_item_receipts") or []
         assert len(receipts) == 1 and receipts[0]["claimed_by_label"] == "张三"
-        res_act = next(a for a in t_detail["payload"]["available_actions"] if a["action"] == "RepairTicket.resolve")
-        assert "疏通下水道并紧固接口" in res_act["suggested_params"]["technician_note"]
-        assert "密封垫圈2个" in res_act["suggested_params"]["technician_note"]
+        assert t_row["status"] == "resolved"
+        assert "疏通下水道并紧固接口" in str(t_row.get("technician_note") or "")
+        assert any(a["action"] == "RepairTicket.close" for a in t_detail["payload"]["available_actions"])
 
-        # 7. Resolve & close ticket -> completed reply auto-archived from Role workbench!
-        assert srv.call_tool(
-            "invoke_action",
-            {"session_id": dsid, "action": "RepairTicket.resolve", "params": {"ticket_id": t_zs, "technician_note": res_act["suggested_params"]["technician_note"]}},
-        )["ok"]
+        # 7. Close ticket -> completed reply auto-archived from Role workbench!
         assert srv.call_tool(
             "invoke_action",
             {"session_id": dsid, "action": "RepairTicket.close", "params": {"ticket_id": t_zs}},

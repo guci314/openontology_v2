@@ -31,12 +31,14 @@ Governed dynamics (every write is a ledgered ``@action``)
 3. ``dispatch`` requires an ``open`` ticket and a named technician, flips the ticket
    to ``dispatched`` and always emits a ``DispatchWorkOrder`` WorkItem targeted at
    ``FieldTechnicianOrgan`` (urgent dispatch is marked ``【紧急】`` in the summary).
-   The WorkItem lifecycle mirrors the ticket: ``start_repair`` starts it, ``resolve``
-   completes it, ``cancel`` cancels it.
-4. ``resolve`` requires a non-empty technician note (evidence, not a bare status
-   flip); ``close`` is only legal from ``resolved``. Every effect stays inside the
-   governed transaction: the only cross-boundary signal is the ``DispatchWorkOrder``
-   WorkItem delivered to ``FieldTechnicianOrgan``.
+   ``FieldTechnicianOrgan`` owns starting/completing/rejecting the ``DispatchWorkOrder``.
+4. ``start_repair`` and ``resolve`` are **system-only** receipt-gated transitions
+   (not exposed on ``DispatcherRole``):
+   - ``start_repair`` requires an ``IN_PROGRESS`` ``DispatchWorkOrder`` receipt.
+   - ``resolve`` requires a ``COMPLETED`` ``DispatchWorkOrder`` receipt and a non-empty
+     technician note (evidence, not a bare status flip).
+   - ``close`` is only legal from ``resolved`` and is still owned by ``DispatcherRole``.
+   Global ``@invariant`` rules enforce the same receipt-gating invariants on every write.
 """
 
 from __future__ import annotations
@@ -242,8 +244,8 @@ class RepairTicket(Entity):
             item.cancel(reason=f"退回待派：{normalized_reason}")
 
     @action(
-        roles=("DispatcherRole",),
-        description="维修工到场开工：dispatched -> in_progress，并启动派单 WorkItem。",
+        roles=("system",),
+        description="系统回执推进到场开工：dispatched -> in_progress（必须已收到外勤 IN_PROGRESS 回执）。",
     )
     def start_repair(
         self,
@@ -257,49 +259,51 @@ class RepairTicket(Entity):
                 f"(now {self.status!r})",
                 code="TICKET_NOT_DISPATCHED",
             )
-        open_orders = _open_dispatch_orders(tx, self.ticket_id)
+        if not _has_in_progress_dispatch_order(tx, self.ticket_id):
+            raise InvariantError(
+                f"Ticket {self.ticket_id} requires an IN_PROGRESS DispatchWorkOrder receipt "
+                f"from {_TECH_TARGET} before starting repair",
+                code="DISPATCH_START_RECEIPT_REQUIRED",
+            )
 
         self.status = "in_progress"
         note = arrival_note.strip()
         if note:
             self.technician_note = note
-        for item in open_orders:
-            if item.status == "OPEN":
-                item.start()
 
     @action(
-        roles=("DispatcherRole",),
-        description="完工：dispatched/in_progress -> resolved；必须携带维修说明并完成未完结派单 WorkItem。",
+        roles=("system",),
+        description="系统回执推进完工：dispatched/in_progress -> resolved（必须已收到外勤 COMPLETED 回执与维修说明）。",
     )
     def resolve(
         self,
         tx: TxContext,
         *,
-        technician_note: str,
+        technician_note: str = "",
     ) -> None:
         if self.status not in ("dispatched", "in_progress"):
             raise InvariantError(
                 f"Ticket {self.ticket_id} must be dispatched or in_progress to resolve (now {self.status!r})",
                 code="TICKET_NOT_IN_PROGRESS",
             )
+        completed_orders = _completed_dispatch_orders(tx, self.ticket_id)
+        if not completed_orders:
+            raise InvariantError(
+                f"Ticket {self.ticket_id} requires a COMPLETED DispatchWorkOrder receipt "
+                f"from {_TECH_TARGET} before resolving",
+                code="DISPATCH_COMPLETION_RECEIPT_REQUIRED",
+            )
         note = technician_note.strip()
+        if not note:
+            note = _extract_completion_note(completed_orders[-1])
         if not note:
             raise InvariantError(
                 "resolve requires a non-empty technician_note",
                 code="TECHNICIAN_NOTE_REQUIRED",
             )
-        open_orders = _open_dispatch_orders(tx, self.ticket_id)
 
         self.technician_note = note
         self.status = "resolved"
-        for item in open_orders:
-            item.complete(
-                resolution=f"维修完工：{note}",
-                result_payload={
-                    "technician_note": note,
-                    "parts_replaced": "",
-                },
-            )
 
     @action(roles=("DispatcherRole",), description="关单：resolved -> closed（终态）。")
     def close(self, tx: TxContext) -> None:
@@ -358,13 +362,45 @@ class DispatchWorkOrder(WorkItem):
     technician_name: str = field(default="", description="指派维修工")
 
 
+def _dispatch_orders_for_ticket(tx: TxContext, ticket_id: str) -> list[DispatchWorkOrder]:
+    """Return all dispatch orders linked to a ticket (read-only helper)."""
+    return list(tx.query(DispatchWorkOrder, ticket_id=ticket_id))
+
+
 def _open_dispatch_orders(tx: TxContext, ticket_id: str) -> list[DispatchWorkOrder]:
     """Return dispatch orders still OPEN/IN_PROGRESS for a ticket (read-only helper)."""
     return [
         item
-        for item in tx.query(DispatchWorkOrder, ticket_id=ticket_id)
+        for item in _dispatch_orders_for_ticket(tx, ticket_id)
         if item.status in ("OPEN", "IN_PROGRESS")
     ]
+
+
+def _has_in_progress_dispatch_order(tx: TxContext, ticket_id: str) -> bool:
+    """Return True if at least one dispatch order for the ticket is IN_PROGRESS."""
+    return any(
+        item.status == "IN_PROGRESS"
+        for item in _dispatch_orders_for_ticket(tx, ticket_id)
+    )
+
+
+def _completed_dispatch_orders(tx: TxContext, ticket_id: str) -> list[DispatchWorkOrder]:
+    """Return COMPLETED dispatch orders for a ticket (read-only helper)."""
+    return [
+        item
+        for item in _dispatch_orders_for_ticket(tx, ticket_id)
+        if item.status == "COMPLETED"
+    ]
+
+
+def _extract_completion_note(order: DispatchWorkOrder) -> str:
+    """Extract technician note from a completed DispatchWorkOrder receipt."""
+    payload = getattr(order, "result_payload", None)
+    if isinstance(payload, dict):
+        note = str(payload.get("technician_note") or "").strip()
+        if note:
+            return note
+    return str(getattr(order, "resolution", "") or "").strip()
 
 
 def _next_dispatch_work_item_id(tx: TxContext, ticket_id: str) -> str:
@@ -488,7 +524,7 @@ def create_repair_ticket(
 # =====================================================================
 @facility.role
 class DispatcherRole(Role):
-    """物业调度员：受理、定级、派单、转述维修结论、关单。"""
+    """物业调度员：受理、定级、派单、退回改派、验收关单、取消。"""
 
     allowed_actions = (
         register_asset_unit,
@@ -496,17 +532,13 @@ class DispatcherRole(Role):
         RepairTicket.update_ticket,
         RepairTicket.dispatch,
         RepairTicket.return_to_open,
-        RepairTicket.start_repair,
-        RepairTicket.resolve,
         RepairTicket.close,
         RepairTicket.cancel,
-        WorkItem.start,
-        WorkItem.complete,
         WorkItem.cancel,
     )
     can_delegate_to = (_TECH_TARGET,)
 
-    @sop(trigger="收到新报修 / 紧急工单升级 / 外勤开工、完工回报 / 拒单或超时异常")
+    @sop(trigger="收到新报修 / 紧急工单升级 / 外勤完工回执 / 拒单或超时异常")
     def triage_and_dispatch(self) -> str:
         """1. 核对 AssetUnit 后调用 create_repair_ticket 建单；priority 只允许 low/normal/urgent。
            按工单编号查询派单任务时，必须查 DispatchWorkOrder（勿用 ticket_id 查通用 WorkItem）。
@@ -514,17 +546,18 @@ class DispatcherRole(Role):
         3. 调用 RepairTicket.dispatch 指定 technician_name；该动作自动向 FieldTechnicianOrgan
            投递 DispatchWorkOrder（urgent 工单摘要带【紧急】标记），不得绕开 WorkItem 私自派活。
            严禁在 dispatched 状态下直接再次调用 dispatch。
-        4. 外勤终端回传到场确认后调用 start_repair；收到维修说明后调用 resolve（note 必填），
-           若外勤跳过到场确认直接提交完工回执，也可在 dispatched 状态下直接调用 resolve；
-           resolve 会同时完成未完结的 DispatchWorkOrder；最后调用 close 关单。
-        5. 外勤拒单（WorkItem.REJECTED）：若需改派他人，必须先调用 return_to_open(reason=...)
+        4. 到场开工与维修完工由外勤维修工终端（FieldTechnicianOrgan）通过 DispatchWorkOrder
+           回执自主推进（系统收到 IN_PROGRESS / COMPLETED 回执后自动校验并推进工单状态），
+           调度员不手动执行到场开工或完工动作。
+        5. 收到外勤完工回执、工单自动进入 resolved 后，核对维修说明并调用 RepairTicket.close 关单。
+        6. 外勤拒单（WorkItem.REJECTED）：若需改派他人，必须先调用 return_to_open(reason=...)
            退回 open，再重新调用 dispatch 指派新维修工（不传 work_item_id 会自动生成不冲突序号；
            若已明确替补维修工，应在同一轮立即完成退回与重新派单）；
            若确认取消受理，则调用 cancel(reason=...)。
-        6. 外勤超时无响应（timeout）：严禁在无维修说明时调用 resolve 或 close，也严禁在
-           dispatched 状态下直接再次调用 dispatch；可向值班人工确认催办，或直接调用
-           return_to_open(reason=...) 退回待派后重新 dispatch 改派（可按需先 update_ticket 升级优先级）。
-        7. 需撤回时调用 cancel 并填写原因；未完结的派单 WorkItem 会在同一事务内取消。
+        7. 外勤超时无响应（timeout）：严禁绕过回执直接关单，也严禁在 dispatched 状态下直接再次调用
+           dispatch；可向值班人工确认催办，或直接调用 return_to_open(reason=...) 退回待派后重新
+           dispatch 改派（可按需先 update_ticket 升级优先级）。
+        8. 需撤回时调用 cancel 并填写原因；未完结的派单 WorkItem 会在同一事务内取消。
         """
 
 
@@ -587,3 +620,29 @@ def check_resolved_ticket_has_note(tx: TxContext) -> None:
                 f"Ticket {ticket.ticket_id} is {ticket.status} without a technician note",
                 code="RESOLVED_TICKET_NOTE_REQUIRED",
             )
+
+
+@facility.invariant(code="IN_PROGRESS_REQUIRES_START_RECEIPT")
+def check_in_progress_has_start_receipt(tx: TxContext) -> None:
+    """处理中的工单必须存在已开工（IN_PROGRESS）或刚完工（COMPLETED）的外勤派单回执。"""
+    for ticket in tx.query(RepairTicket):
+        if ticket.status == "in_progress":
+            orders = _dispatch_orders_for_ticket(tx, ticket.ticket_id)
+            if not any(item.status in ("IN_PROGRESS", "COMPLETED") for item in orders):
+                raise InvariantError(
+                    f"Ticket {ticket.ticket_id} is in_progress without an IN_PROGRESS dispatch receipt",
+                    code="IN_PROGRESS_REQUIRES_START_RECEIPT",
+                )
+
+
+@facility.invariant(code="RESOLVED_REQUIRES_COMPLETION_RECEIPT")
+def check_resolved_has_completion_receipt(tx: TxContext) -> None:
+    """已完工或已关单的工单必须存在已完工（COMPLETED）的外勤派单回执。"""
+    for ticket in tx.query(RepairTicket):
+        if ticket.status in ("resolved", "closed"):
+            orders = _dispatch_orders_for_ticket(tx, ticket.ticket_id)
+            if not any(item.status == "COMPLETED" for item in orders):
+                raise InvariantError(
+                    f"Ticket {ticket.ticket_id} is {ticket.status} without a COMPLETED dispatch receipt",
+                    code="RESOLVED_REQUIRES_COMPLETION_RECEIPT",
+                )

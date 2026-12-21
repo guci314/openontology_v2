@@ -39,9 +39,11 @@ from typing import Any, Sequence
 from examples.facility.domain.facility_domain import (
     DispatcherRole,
     FieldTechnicianOrgan,
+    RepairTicket,
     facility,
 )
-from openontology.runtime import LLMResponse, OntologyRuntime, OrganAdapter
+from openontology import Actor
+from openontology.runtime import LLMResponse, OntologyRuntime, OrganAdapter, RoleRunner
 
 
 # ---------------------------------------------------------------------------
@@ -66,6 +68,56 @@ class _DeterministicDispatcherLLM:
 
 
 # ---------------------------------------------------------------------------
+# Receipt-relay RoleRunner (Post-Commit, idempotent, zero external IO)
+# ---------------------------------------------------------------------------
+_RECEIPT_RELAY_ACTOR = Actor(actor_id="system:receipt-relay", role="system")
+
+
+class _DispatcherRoleRunner(RoleRunner):
+    """Wraps ``DispatcherRole``'s offline stub runner with deterministic receipt relaying.
+
+    When ``FieldTechnicianOrgan`` returns a ``DispatchWorkOrder`` receipt with
+    ``status == "COMPLETED"`` (or ``"IN_PROGRESS"`` if the kernel ever emits it),
+    this handler relays the state transition through the governed ``system`` actor
+    (``RepairTicket.resolve`` / ``RepairTicket.start_repair``). Already-advanced or
+    terminal tickets and non-``DispatchWorkOrder`` items are handled idempotently.
+    """
+
+    def handle_work_item_reply(self, runtime: OntologyRuntime, work_item: dict[str, Any]) -> Any:
+        entity_type = str(work_item.get("_entity_type") or "")
+        to_target = str(work_item.get("to_target") or "")
+        status = str(work_item.get("status") or "").strip().upper()
+
+        if (
+            entity_type == "DispatchWorkOrder"
+            and to_target == "FieldTechnicianOrgan"
+            and status in ("IN_PROGRESS", "COMPLETED")
+        ):
+            payload = work_item.get("payload")
+            ticket_id = str(
+                work_item.get("ticket_id")
+                or (payload.get("ticket_id") if isinstance(payload, dict) else "")
+                or ""
+            ).strip()
+            if ticket_id:
+                system_sdk = runtime.osdk(_RECEIPT_RELAY_ACTOR)
+                ticket = system_sdk.objects(RepairTicket).get(ticket_id)
+                if ticket is not None:
+                    if status == "IN_PROGRESS" and ticket.status == "dispatched":
+                        system_sdk.actions.invoke(
+                            "RepairTicket.start_repair",
+                            ticket_id=ticket_id,
+                        )
+                    elif status == "COMPLETED" and ticket.status in ("dispatched", "in_progress"):
+                        system_sdk.actions.invoke(
+                            "RepairTicket.resolve",
+                            ticket_id=ticket_id,
+                        )
+
+        return super().handle_work_item_reply(runtime, work_item)
+
+
+# ---------------------------------------------------------------------------
 # Factory
 # ---------------------------------------------------------------------------
 def build_runtime(
@@ -80,8 +132,11 @@ def build_runtime(
     """
     runtime = OntologyRuntime(facility, db_url=brain_db_url, auto_dispatch=True)
 
-    # 1) Internal CNS Role -> RoleRunner (actor-scoped OSDK only).
-    runtime.bind_role(DispatcherRole, _DeterministicDispatcherLLM(), rls_tags={})
+    # 1) Internal CNS Role -> receipt-relaying RoleRunner (actor-scoped OSDK only).
+    runtime.bind_role(
+        DispatcherRole,
+        _DispatcherRoleRunner(_DeterministicDispatcherLLM(), default_rls_tags={}),
+    )
 
     # 2) Controlled external organ (ontology-unaware async mobile terminal).
     runtime.bind(

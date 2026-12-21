@@ -22,7 +22,7 @@ from examples.facility.domain.facility_domain import (
     RepairTicket,
     facility,
 )
-from openontology import Actor, InvariantError
+from openontology import Actor, InvariantError, PermissionDeniedError
 from openontology.runtime import OntologyRuntime
 
 
@@ -74,6 +74,18 @@ def test_facility_pim_2x2_shape_and_contracts() -> None:
     assert role.can_delegate_to == ("FieldTechnicianOrgan",)
     assert "RepairTicket.dispatch" in role.allowed_actions
     assert "RepairTicket.return_to_open" in role.allowed_actions
+    assert "RepairTicket.close" in role.allowed_actions
+    assert "RepairTicket.cancel" in role.allowed_actions
+    assert "RepairTicket.start_repair" not in role.allowed_actions
+    assert "RepairTicket.resolve" not in role.allowed_actions
+    assert "WorkItem.start" not in role.allowed_actions
+    assert "WorkItem.complete" not in role.allowed_actions
+    assert "WorkItem.cancel" in role.allowed_actions
+
+    start_spec = facility.actions["RepairTicket.start_repair"]
+    resolve_spec = facility.actions["RepairTicket.resolve"]
+    assert start_spec.roles == ("system",)
+    assert resolve_spec.roles == ("system",)
 
     organ = facility.agent_interfaces["FieldTechnicianOrgan"]
     assert organ.trust == "organ"
@@ -94,6 +106,7 @@ def test_facility_pim_2x2_shape_and_contracts() -> None:
 def test_facility_lifecycle_closes_ticket_and_mirrors_work_items() -> None:
     runtime, dispatcher = _seeded()
     tech = runtime.osdk(Actor(actor_id="organ:tech", role="FieldTechnicianOrgan"))
+    system = runtime.osdk(Actor(actor_id="system:receipt-relay", role="system"))
 
     dispatcher.actions.invoke(
         "RepairTicket.update_ticket",
@@ -109,7 +122,7 @@ def test_facility_lifecycle_closes_ticket_and_mirrors_work_items() -> None:
     )
     # Ontology-unaware external technician operates strictly on the A2A DispatchWorkOrder
     tech.work_items.start("WI-T-1")
-    dispatcher.actions.invoke(
+    system.actions.invoke(
         "RepairTicket.start_repair",
         ticket_id="T-1",
         arrival_note="已到场，关闭总阀",
@@ -119,13 +132,12 @@ def test_facility_lifecycle_closes_ticket_and_mirrors_work_items() -> None:
         resolution="更换 PPR 三通接头，打压无渗漏",
         result_payload={"technician_note": "更换 PPR 三通接头，打压无渗漏", "parts_replaced": "PPR三通x1"},
     )
-    # Reply routes strictly back to internal DispatcherRole, which advances RepairTicket
+    # Reply routes strictly back to internal DispatcherRole, and system relays receipt to RepairTicket
     replies = dispatcher.work_items.replies()
     assert [r.item_id for r in replies] == ["WI-T-1"]
-    dispatcher.actions.invoke(
+    system.actions.invoke(
         "RepairTicket.resolve",
         ticket_id="T-1",
-        technician_note=replies[0].result_payload["technician_note"],
     )
     dispatcher.actions.invoke(
         "RepairTicket.close",
@@ -196,10 +208,19 @@ def test_facility_cancel_cancels_open_dispatch_order() -> None:
 
 
 def test_facility_guards_reject_illegal_writes() -> None:
-    _runtime_unused, dispatcher = _seeded()
+    runtime, dispatcher = _seeded()
+    system = runtime.osdk(Actor(actor_id="system:receipt-relay", role="system"))
+
+    # DispatcherRole cannot manually invoke start_repair or resolve.
+    with pytest.raises(PermissionDeniedError):
+        dispatcher.actions.invoke("RepairTicket.start_repair", ticket_id="T-1")
+    with pytest.raises(PermissionDeniedError):
+        dispatcher.actions.invoke(
+            "RepairTicket.resolve", ticket_id="T-1", technician_note="x"
+        )
 
     assert _error_code(
-        lambda: dispatcher.actions.invoke(
+        lambda: system.actions.invoke(
             "RepairTicket.resolve", ticket_id="T-1", technician_note="x"
         )
     ) == "TICKET_NOT_IN_PROGRESS"
@@ -221,6 +242,29 @@ def test_facility_guards_reject_illegal_writes() -> None:
             "RepairTicket.dispatch", ticket_id="T-1", technician_name="   "
         )
     ) == "TECHNICIAN_REQUIRED"
+
+
+def test_facility_receipt_gating_blocks_premature_start_and_resolve() -> None:
+    runtime, dispatcher = _seeded()
+    system = runtime.osdk(Actor(actor_id="system:receipt-relay", role="system"))
+
+    dispatcher.actions.invoke(
+        "RepairTicket.dispatch",
+        ticket_id="T-1",
+        technician_name="张三",
+        work_item_id="WI-T-1",
+    )
+    # No IN_PROGRESS receipt yet -> blocked even for system role.
+    assert _error_code(
+        lambda: system.actions.invoke("RepairTicket.start_repair", ticket_id="T-1")
+    ) == "DISPATCH_START_RECEIPT_REQUIRED"
+    # No COMPLETED receipt yet -> blocked even for system role with non-empty note.
+    assert _error_code(
+        lambda: system.actions.invoke(
+            "RepairTicket.resolve", ticket_id="T-1", technician_note="虚报完工"
+        )
+    ) == "DISPATCH_COMPLETION_RECEIPT_REQUIRED"
+    assert dispatcher.objects(RepairTicket).get("T-1").status == "dispatched"
 
 
 def test_facility_dispatch_rejects_duplicate_work_item_id() -> None:
@@ -252,6 +296,7 @@ def test_facility_dispatch_rejects_duplicate_work_item_id() -> None:
 def test_facility_return_to_open_and_redispatch_avoids_work_item_collision() -> None:
     runtime, dispatcher = _seeded()
     tech = runtime.osdk(Actor(actor_id="organ:tech", role="FieldTechnicianOrgan"))
+    system = runtime.osdk(Actor(actor_id="system:receipt-relay", role="system"))
 
     first_res = dispatcher.actions.invoke(
         "RepairTicket.dispatch",
@@ -283,7 +328,7 @@ def test_facility_return_to_open_and_redispatch_avoids_work_item_collision() -> 
     assert second_wi == "WI-T-1-2"
 
     tech.work_items.start(second_wi)
-    dispatcher.actions.invoke(
+    system.actions.invoke(
         "RepairTicket.start_repair",
         ticket_id="T-1",
         arrival_note="王强已到场",
@@ -293,7 +338,7 @@ def test_facility_return_to_open_and_redispatch_avoids_work_item_collision() -> 
         resolution="更换止回阀，试水正常",
         result_payload={"technician_note": "更换止回阀，试水正常", "parts_replaced": "止回阀x1"},
     )
-    dispatcher.actions.invoke(
+    system.actions.invoke(
         "RepairTicket.resolve",
         ticket_id="T-1",
         technician_note="更换止回阀，试水正常",
@@ -365,6 +410,7 @@ def test_facility_asset_unit_is_registered_once() -> None:
 def test_facility_resolve_directly_from_dispatched_after_mailbox_complete() -> None:
     runtime, dispatcher = _seeded()
     tech = runtime.osdk(Actor(actor_id="organ:tech", role="FieldTechnicianOrgan"))
+    system = runtime.osdk(Actor(actor_id="system:receipt-relay", role="system"))
 
     dispatcher.actions.invoke(
         "RepairTicket.dispatch",
@@ -381,18 +427,10 @@ def test_facility_resolve_directly_from_dispatched_after_mailbox_complete() -> N
     assert dispatcher.objects(RepairTicket).get("T-1").status == "dispatched"
     assert dispatcher.work_items.get("WI-T-1").status == "COMPLETED"
 
-    # Blank technician_note is still rejected (red line preserved).
-    assert _error_code(
-        lambda: dispatcher.actions.invoke(
-            "RepairTicket.resolve", ticket_id="T-1", technician_note="   "
-        )
-    ) == "TECHNICIAN_NOTE_REQUIRED"
-
-    # Dispatcher can now resolve directly from dispatched using the technician's note, then close.
-    dispatcher.actions.invoke(
+    # System relay resolves directly from dispatched using the receipt's technician_note.
+    system.actions.invoke(
         "RepairTicket.resolve",
         ticket_id="T-1",
-        technician_note="更换密封圈",
     )
     ticket = dispatcher.objects(RepairTicket).get("T-1")
     assert ticket.status == "resolved"

@@ -6,8 +6,7 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
-*.sqlite
-*.sqlite3
-*.db
+*.sqlite*
+*.db*
 node_modules/
 .DS_Store

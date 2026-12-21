@@ -267,6 +267,122 @@ def seed_realistic_sessions(srv: Any, work_dir: Path) -> dict[str, dict[str, Any
     # Scenario 2: Facility Repair (Units + Tickets + DispatchWorkOrders)
     # ------------------------------------------------------------------
     fac_db = work_dir / "facility_brain.sqlite3"
+    fac_seed = _must_ok(
+        srv.call_tool(
+            "open_session",
+            {
+                "runtime_module": "examples.facility.runtime.facility_runtime",
+                "role": "DispatcherRole",
+                "mode": "live",
+                "db_path": str(fac_db),
+                "emit_cards": False,
+            },
+        ),
+        "facility_seed_open",
+    )
+    fseed_id = fac_seed["session_id"]
+
+    units = [
+        ("A-101", "A栋", "星辰咖啡", "1F", "shop"),
+        ("A-102", "A栋", "极光书店", "1F", "shop"),
+        ("B-201", "B栋", "云帆设计工作室", "2F", "shop"),
+        ("C-305", "C栋", "中央空调制冷机房", "3F", "equipment"),
+    ]
+    for code, bld, tenant, flr, utype in units:
+        _must_ok(
+            srv.call_tool(
+                "invoke_action",
+                {
+                    "session_id": fseed_id,
+                    "action": "register_asset_unit",
+                    "params": {"unit_code": code, "building": bld, "tenant_name": tenant, "floor": flr, "unit_type": utype},
+                },
+            ),
+            f"seed_unit_{code}",
+        )
+
+    _must_ok(
+        srv.call_tool(
+            "invoke_action",
+            {
+                "session_id": fseed_id,
+                "action": "create_repair_ticket",
+                "params": {"ticket_id": "T-101", "unit_id": "A-101", "description": "空调室内机漏水，地面已有积水", "priority": "urgent"},
+            },
+        ),
+        "seed_t101",
+    )
+    _must_ok(
+        srv.call_tool(
+            "invoke_action",
+            {"session_id": fseed_id, "action": "RepairTicket.dispatch", "params": {"ticket_id": "T-101", "technician_name": "张伟"}},
+        ),
+        "seed_t101_dispatch",
+    )
+    _must_ok(
+        srv.call_tool(
+            "invoke_action",
+            {
+                "session_id": fseed_id,
+                "action": "create_repair_ticket",
+                "params": {"ticket_id": "T-102", "unit_id": "B-201", "description": "走廊射灯频闪", "priority": "normal"},
+            },
+        ),
+        "seed_t102",
+    )
+    _must_ok(
+        srv.call_tool(
+            "invoke_action",
+            {
+                "session_id": fseed_id,
+                "action": "create_repair_ticket",
+                "params": {"ticket_id": "T-103", "unit_id": "C-305", "description": "冷却水泵异响需检修", "priority": "urgent"},
+            },
+        ),
+        "seed_t103",
+    )
+    wi_t103 = _must_ok(
+        srv.call_tool(
+            "invoke_action",
+            {"session_id": fseed_id, "action": "RepairTicket.dispatch", "params": {"ticket_id": "T-103", "technician_name": "王强"}},
+        ),
+        "seed_t103_dispatch",
+    )["result"]["return_value"]
+
+    fac_tech = _must_ok(
+        srv.call_tool(
+            "open_session",
+            {
+                "runtime_module": "examples.facility.runtime.facility_runtime",
+                "surface": "mailbox",
+                "role": "FieldTechnicianOrgan",
+                "actor_id": "organ:wangqiang",
+                "mode": "live",
+                "db_path": str(fac_db),
+                "emit_cards": False,
+            },
+        ),
+        "facility_seed_tech_open",
+    )
+    ftech_id = fac_tech["session_id"]
+    _must_ok(
+        srv.call_tool("work_items", {"session_id": ftech_id, "op": "start", "item_id": wi_t103}),
+        "seed_t103_start",
+    )
+    _must_ok(
+        srv.call_tool(
+            "work_items",
+            {
+                "session_id": ftech_id,
+                "op": "complete",
+                "item_id": wi_t103,
+                "resolution": "已到机房更换水泵轴承并试运行正常",
+                "result_payload": {"technician_note": "已到机房更换水泵轴承并试运行正常", "parts_replaced": "水泵轴承1套"},
+            },
+        ),
+        "seed_t103_complete",
+    )
+
     fac_user = _must_ok(
         srv.call_tool(
             "open_session",
@@ -281,80 +397,6 @@ def seed_realistic_sessions(srv: Any, work_dir: Path) -> dict[str, dict[str, Any
         "facility_user_open",
     )
     fid = fac_user["session_id"]
-
-    units = [
-        ("A-101", "A栋", "星辰咖啡", "1F", "shop"),
-        ("A-102", "A栋", "极光书店", "1F", "shop"),
-        ("B-201", "B栋", "云帆设计工作室", "2F", "shop"),
-        ("C-305", "C栋", "中央空调制冷机房", "3F", "equipment"),
-    ]
-    for code, bld, tenant, flr, utype in units:
-        _must_ok(
-            srv.call_tool(
-                "invoke_action",
-                {
-                    "session_id": fid,
-                    "action": "register_asset_unit",
-                    "params": {"unit_code": code, "building": bld, "tenant_name": tenant, "floor": flr, "unit_type": utype},
-                },
-            ),
-            f"seed_unit_{code}",
-        )
-
-    _must_ok(
-        srv.call_tool(
-            "invoke_action",
-            {
-                "session_id": fid,
-                "action": "create_repair_ticket",
-                "params": {"ticket_id": "T-101", "unit_id": "A-101", "description": "空调室内机漏水，地面已有积水", "priority": "urgent"},
-            },
-        ),
-        "seed_t101",
-    )
-    _must_ok(
-        srv.call_tool(
-            "invoke_action",
-            {"session_id": fid, "action": "RepairTicket.dispatch", "params": {"ticket_id": "T-101", "technician_name": "张伟"}},
-        ),
-        "seed_t101_dispatch",
-    )
-    _must_ok(
-        srv.call_tool(
-            "invoke_action",
-            {
-                "session_id": fid,
-                "action": "create_repair_ticket",
-                "params": {"ticket_id": "T-102", "unit_id": "B-201", "description": "走廊射灯频闪", "priority": "normal"},
-            },
-        ),
-        "seed_t102",
-    )
-    _must_ok(
-        srv.call_tool(
-            "invoke_action",
-            {
-                "session_id": fid,
-                "action": "create_repair_ticket",
-                "params": {"ticket_id": "T-103", "unit_id": "C-305", "description": "冷却水泵异响需检修", "priority": "urgent"},
-            },
-        ),
-        "seed_t103",
-    )
-    _must_ok(
-        srv.call_tool(
-            "invoke_action",
-            {"session_id": fid, "action": "RepairTicket.dispatch", "params": {"ticket_id": "T-103", "technician_name": "王强"}},
-        ),
-        "seed_t103_dispatch",
-    )
-    _must_ok(
-        srv.call_tool(
-            "invoke_action",
-            {"session_id": fid, "action": "RepairTicket.start_repair", "params": {"ticket_id": "T-103", "arrival_note": "已到机房排查轴承"}},
-        ),
-        "seed_t103_start",
-    )
 
     scenarios["facility"] = {
         "key": "facility",

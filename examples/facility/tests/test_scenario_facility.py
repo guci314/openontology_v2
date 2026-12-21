@@ -38,7 +38,7 @@ from examples.facility.domain.facility_domain import (
     RepairTicket,
 )
 from examples.facility.runtime.facility_runtime import build_runtime
-from openontology import Actor, InvariantError
+from openontology import Actor, InvariantError, PermissionDeniedError
 from openontology.mcp import fde_tools
 from openontology.mcp.builder_tools import ScenarioStep
 from openontology.runtime import OrganAdapter
@@ -55,6 +55,10 @@ def _dispatcher(runtime: Any):
 
 def _technician(runtime: Any):
     return runtime.osdk(Actor(actor_id="organ:tech", role="FieldTechnicianOrgan"))
+
+
+def _system(runtime: Any):
+    return runtime.osdk(Actor(actor_id="system:receipt-relay", role="system"))
 
 
 def _seed(runtime: Any):
@@ -143,6 +147,8 @@ def test_dispatcher_lifecycle_drives_ticket_and_dispatch_work_order_together() -
     try:
         dispatcher = _seed(runtime)
         tech = _technician(runtime)
+        system = _system(runtime)
+        tech = _technician(runtime)
 
         # -- update priority + description (no WorkItem is emitted by update_ticket) --
         update = dispatcher.actions.invoke(
@@ -199,37 +205,31 @@ def test_dispatcher_lifecycle_drives_ticket_and_dispatch_work_order_together() -
         assert "_entity_type" not in command.context
         assert not any(str(key).startswith("_") for key in command.context)
 
-        # -- technician arrival & completion via ontology-unaware A2A WorkItem,
-        # while internal DispatcherRole consumes replies and advances RepairTicket --
+        # -- technician arrival via ontology-unaware A2A WorkItem --
+        # Note: kernel _push_work_item_reply only fires on COMPLETED/REJECTED (not IN_PROGRESS),
+        # so the DispatchWorkOrder moves to IN_PROGRESS while RepairTicket stays dispatched until
+        # completion (or an explicit IN_PROGRESS reply delivery).
         tech.work_items.start("WI-T-1")
-        start = dispatcher.actions.invoke(
-            "RepairTicket.start_repair",
-            ticket_id="T-1",
-            arrival_note="已到场，关闭总阀",
-        )
-        assert start.status == "COMMITTED"
-        ticket = dispatcher.objects(RepairTicket).get("T-1")
-        assert ticket.status == "in_progress"
-        assert "关闭总阀" in ticket.technician_note
         order = dispatcher.work_items.get("WI-T-1")
         assert order.status == "IN_PROGRESS"
+        ticket = dispatcher.objects(RepairTicket).get("T-1")
+        assert ticket.status == "dispatched"
         # Advancing an existing order must not re-push the organ inbox (no polling, no dupes).
         assert _dispatch_targets(runtime) == ["FieldTechnicianOrgan"]
         assert len(organ.pending_commands) == 1
 
-        # -- technician completion via structured A2A receipt -> routes reply to DispatcherRole --
+        # -- technician completion via structured A2A receipt -> runtime auto-relays resolve --
         tech.work_items.complete(
             "WI-T-1",
             resolution="维修完工：更换 PPR 三通接头，打压无渗漏",
             result_payload={"technician_note": "更换 PPR 三通接头，打压无渗漏", "parts_replaced": "PPR三通x1"},
         )
-        assert any(r["item_id"] == "WI-T-1" and r["reply_role"] == "DispatcherRole" for r in runtime.reply_log)
-        resolve = dispatcher.actions.invoke(
-            "RepairTicket.resolve",
-            ticket_id="T-1",
-            technician_note="更换 PPR 三通接头，打压无渗漏",
+        assert any(
+            r["item_id"] == "WI-T-1"
+            and r["reply_role"] == "DispatcherRole"
+            and r["delivered_to_runner"] is True
+            for r in runtime.reply_log
         )
-        assert resolve.status == "COMMITTED"
         ticket = dispatcher.objects(RepairTicket).get("T-1")
         assert ticket.status == "resolved"
         assert "打压无渗漏" in ticket.technician_note
@@ -258,10 +258,9 @@ def test_dispatcher_lifecycle_drives_ticket_and_dispatch_work_order_together() -
         assert ("RepairTicket.dispatch", "COMMITTED") in actions
         assert ("DispatchWorkOrder.start", "COMMITTED") in actions
         assert ("DispatchWorkOrder.complete", "COMMITTED") in actions
-        assert ("RepairTicket.start_repair", "COMMITTED") in actions
         assert ("RepairTicket.resolve", "COMMITTED") in actions
         assert ("RepairTicket.close", "COMMITTED") in actions
-        assert len(runtime.ledger(limit=50)) == 9
+        assert len(runtime.ledger(limit=50)) == 8
     finally:
         runtime.close()
 
@@ -273,6 +272,8 @@ def test_cancel_cancels_open_dispatch_order_and_normal_priority_has_no_urgent_ma
     runtime = build_runtime()
     try:
         dispatcher = _seed(runtime)
+        tech = _technician(runtime)
+        system = _system(runtime)
         dispatcher.actions.invoke(
             "RepairTicket.dispatch",
             ticket_id="T-1",
@@ -310,6 +311,8 @@ def test_return_to_open_and_redispatch_preserves_order_history() -> None:
     runtime = build_runtime()
     try:
         dispatcher = _seed(runtime)
+        tech = _technician(runtime)
+        system = _system(runtime)
         tech = _technician(runtime)
         organ = runtime.get_binding("FieldTechnicianOrgan")
 
@@ -354,12 +357,6 @@ def test_return_to_open_and_redispatch_preserves_order_history() -> None:
 
         # Advance the re-dispatched ticket; only WI-T-1-2 moves, WI-T-1 stays CANCELLED.
         tech.work_items.start("WI-T-1-2")
-        start = dispatcher.actions.invoke(
-            "RepairTicket.start_repair",
-            ticket_id="T-1",
-            arrival_note="赵师傅已到场",
-        )
-        assert start.status == "COMMITTED"
         assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1").status == "CANCELLED"
         assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1-2").status == "IN_PROGRESS"
 
@@ -368,16 +365,11 @@ def test_return_to_open_and_redispatch_preserves_order_history() -> None:
             resolution="更换阀门完成",
             result_payload={"technician_note": "更换阀门完成", "parts_replaced": ""},
         )
-        resolve = dispatcher.actions.invoke(
-            "RepairTicket.resolve",
-            ticket_id="T-1",
-            technician_note="更换阀门完成",
-        )
-        assert resolve.status == "COMMITTED"
         assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1").status == "CANCELLED"
         second_order = dispatcher.objects(DispatchWorkOrder).get("WI-T-1-2")
         assert second_order.status == "COMPLETED"
         assert "更换阀门完成" in second_order.resolution
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "resolved"
 
         close = dispatcher.actions.invoke("RepairTicket.close", ticket_id="T-1")
         assert close.status == "COMMITTED"
@@ -399,6 +391,8 @@ def test_guards_reject_illegal_writes_with_deterministic_codes() -> None:
     runtime = build_runtime()
     try:
         dispatcher = _seed(runtime)
+        tech = _technician(runtime)
+        system = _system(runtime)
 
         # -- create_repair_ticket guards --
         assert _error_code(
@@ -445,9 +439,9 @@ def test_guards_reject_illegal_writes_with_deterministic_codes() -> None:
             lambda: dispatcher.actions.invoke("RepairTicket.update_ticket", ticket_id="T-1")
         ) == "TICKET_UPDATE_EMPTY"
 
-        # -- lifecycle ordering guards on the still-open ticket --
+        # -- lifecycle ordering guards on the still-open ticket (system actor) --
         assert _error_code(
-            lambda: dispatcher.actions.invoke(
+            lambda: system.actions.invoke(
                 "RepairTicket.resolve", ticket_id="T-1", technician_note="x"
             )
         ) == "TICKET_NOT_IN_PROGRESS"
@@ -455,7 +449,7 @@ def test_guards_reject_illegal_writes_with_deterministic_codes() -> None:
             lambda: dispatcher.actions.invoke("RepairTicket.close", ticket_id="T-1")
         ) == "TICKET_NOT_RESOLVED"
         assert _error_code(
-            lambda: dispatcher.actions.invoke(
+            lambda: system.actions.invoke(
                 "RepairTicket.start_repair", ticket_id="T-1"
             )
         ) == "TICKET_NOT_DISPATCHED"
@@ -516,17 +510,31 @@ def test_guards_reject_illegal_writes_with_deterministic_codes() -> None:
             )
         ) == "CANCELLATION_REASON_REQUIRED"
 
-        dispatcher.actions.invoke("RepairTicket.start_repair", ticket_id="T-1")
+        # Without receipts, even the system actor cannot start or resolve.
         assert _error_code(
-            lambda: dispatcher.actions.invoke(
-                "RepairTicket.resolve", ticket_id="T-1", technician_note="   "
+            lambda: system.actions.invoke("RepairTicket.start_repair", ticket_id="T-1")
+        ) == "DISPATCH_START_RECEIPT_REQUIRED"
+        assert _error_code(
+            lambda: system.actions.invoke(
+                "RepairTicket.resolve", ticket_id="T-1", technician_note="修好了"
             )
-        ) == "TECHNICIAN_NOTE_REQUIRED"
+        ) == "DISPATCH_COMPLETION_RECEIPT_REQUIRED"
 
-        # -- terminal state guards: close a resolved ticket, then no further writes --
-        dispatcher.actions.invoke(
-            "RepairTicket.resolve", ticket_id="T-1", technician_note="修好了"
+        tech.work_items.start("WI-T-1")
+        system.actions.invoke("RepairTicket.start_repair", ticket_id="T-1")
+        assert _error_code(
+            lambda: system.actions.invoke(
+                "RepairTicket.resolve", ticket_id="T-1", technician_note="修好了"
+            )
+        ) == "DISPATCH_COMPLETION_RECEIPT_REQUIRED"
+
+        # -- completion receipt auto-resolves; close then locks terminal state --
+        tech.work_items.complete(
+            "WI-T-1",
+            resolution="修好了",
+            result_payload={"technician_note": "修好了", "parts_replaced": ""},
         )
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "resolved"
         dispatcher.actions.invoke("RepairTicket.close", ticket_id="T-1")
         assert _error_code(
             lambda: dispatcher.actions.invoke(
@@ -543,6 +551,88 @@ def test_guards_reject_illegal_writes_with_deterministic_codes() -> None:
         t2 = dispatcher.objects(RepairTicket).get("T-2")
         assert t2 is not None and t2.status == "open"
         assert dispatcher.objects(AssetUnit).get("A-101") is not None
+    finally:
+        runtime.close()
+
+
+# ---------------------------------------------------------------------------
+# 4b. Role permission boundary & receipt relay idempotency
+# ---------------------------------------------------------------------------
+def test_receipt_relay_enforces_system_only_and_receipt_gates() -> None:
+    runtime = build_runtime()
+    try:
+        dispatcher = _seed(runtime)
+        tech = _technician(runtime)
+        system = _system(runtime)
+
+        dispatcher.actions.invoke(
+            "RepairTicket.dispatch",
+            ticket_id="T-1",
+            technician_name="王师傅",
+            work_item_id="WI-T-1",
+        )
+
+        # DispatcherRole cannot invoke start_repair, resolve, or WorkItem.start/complete.
+        for action_name, params in (
+            ("RepairTicket.start_repair", {"ticket_id": "T-1"}),
+            ("RepairTicket.resolve", {"ticket_id": "T-1", "technician_note": "代填"}),
+            ("WorkItem.start", {"item_id": "WI-T-1"}),
+            ("WorkItem.complete", {"item_id": "WI-T-1", "resolution": "代完工"}),
+        ):
+            with pytest.raises(PermissionDeniedError) as exc:
+                dispatcher.actions.invoke(action_name, **params)
+            assert exc.value.code == "PERMISSION_DENIED"
+
+        # Without a real DispatchWorkOrder receipt, even system cannot advance.
+        assert _error_code(
+            lambda: system.actions.invoke("RepairTicket.start_repair", ticket_id="T-1")
+        ) == "DISPATCH_START_RECEIPT_REQUIRED"
+        assert _error_code(
+            lambda: system.actions.invoke(
+                "RepairTicket.resolve", ticket_id="T-1", technician_note="无回执"
+            )
+        ) == "DISPATCH_COMPLETION_RECEIPT_REQUIRED"
+
+        # Simulated IN_PROGRESS reply delivery advances dispatched -> in_progress idempotently.
+        tech.work_items.start("WI-T-1")
+        handler = runtime.get_binding("DispatcherRole")
+        in_progress_item = dispatcher.objects(DispatchWorkOrder).get("WI-T-1").to_dict()
+        handler.handle_work_item_reply(runtime, in_progress_item)
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+        # Re-delivering IN_PROGRESS is idempotent.
+        handler.handle_work_item_reply(runtime, in_progress_item)
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+
+        # Non-DispatchWorkOrder items are safely ignored by the relay.
+        handler.handle_work_item_reply(
+            runtime,
+            {
+                "_entity_type": "WorkItem",
+                "item_id": "WI-OTHER",
+                "reply_role": "DispatcherRole",
+                "to_target": "FieldTechnicianOrgan",
+                "status": "COMPLETED",
+            },
+        )
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+
+        # Technician completion receipt auto-resolves ticket; repeated replay is idempotent.
+        tech.work_items.complete(
+            "WI-T-1",
+            resolution="更换密封圈完成",
+            result_payload={"technician_note": "更换密封圈完成", "parts_replaced": "密封圈x1"},
+        )
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "resolved"
+        assert dispatcher.objects(RepairTicket).get("T-1").technician_note == "更换密封圈完成"
+        completed_item = dispatcher.objects(DispatchWorkOrder).get("WI-T-1").to_dict()
+        handler.handle_work_item_reply(runtime, completed_item)
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "resolved"
+
+        # Dispatcher closes; replaying COMPLETED on a closed ticket stays idempotent.
+        dispatcher.actions.invoke("RepairTicket.close", ticket_id="T-1")
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "closed"
+        handler.handle_work_item_reply(runtime, completed_item)
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "closed"
     finally:
         runtime.close()
 
