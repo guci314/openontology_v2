@@ -1,0 +1,298 @@
+"""LINQ-style ObjectSet query compiler (belongs strictly to Runtime / PSM).
+
+Compiles declarative object-set operations (``where``, ``traverse``, ``order_by``,
+``limit``, ``offset``, ``count``, ``aggregate``) into real SQLAlchemy 2.0 ``select()``
+statements with:
+* Push-down RLS filtering on every entity hop (prevents cross-tenant join leaks)
+* Structural anti-side-channel enforcement on ``__masked_fields__`` (where, order_by, aggregate)
+* Automatic bidirectional ``Ref[T]`` traversal without exposing table names or SQL JOINs
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any, Sequence
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql import Select
+
+from ..dsl import Actor, Entity
+from ..errors import SideChannelViolationError
+
+_SUPPORTED_OPS = frozenset(
+    {"eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "contains", "startswith", "endswith", "is_null"}
+)
+_SUPPORTED_AGGS = frozenset({"sum", "avg", "min", "max", "count"})
+
+
+@dataclass(frozen=True)
+class Predicate:
+    field: str
+    op: str
+    value: Any
+
+
+@dataclass(frozen=True)
+class OrderSpec:
+    field: str
+    desc: bool = False
+
+
+@dataclass(frozen=True)
+class TraverseHop:
+    source_cls: type[Entity]
+    target_cls: type[Entity]
+    source_predicates: tuple[Predicate, ...]
+    via: str | None = None
+
+
+def _coerce_scalar(base_type: Any, val: Any) -> Any:
+    """Coerce ISO-8601 JSON strings into Python ``date``/``datetime`` for SQLAlchemy bindings."""
+    if val is None or not isinstance(val, str):
+        return val
+    if base_type is datetime:
+        return datetime.fromisoformat(val.replace("Z", "+00:00"))
+    if base_type is date:
+        if "T" in val or " " in val:
+            return datetime.fromisoformat(val.replace("Z", "+00:00")).date()
+        return date.fromisoformat(val)
+    return val
+
+
+def parse_predicates(entity_cls: type[Entity], filters: dict[str, Any]) -> tuple[Predicate, ...]:
+    """Parse ``field__op=value`` kwargs into validated ``Predicate`` objects."""
+    preds: list[Predicate] = []
+    fields_map = entity_cls.__oo_fields__
+    masked = entity_cls.__oo_masked__
+
+    for raw_key, val in filters.items():
+        if "__" in raw_key:
+            fname, op = raw_key.rsplit("__", 1)
+            if op not in _SUPPORTED_OPS:
+                raise ValueError(f"Unsupported filter operator {op!r} in {raw_key!r}")
+        else:
+            fname, op = raw_key, "eq"
+
+        if fname not in fields_map:
+            raise ValueError(f"Unknown field {fname!r} on entity {entity_cls.__name__!r}")
+        if fname in masked:
+            raise SideChannelViolationError(
+                f"Filtering on masked field {entity_cls.__name__}.{fname} is forbidden",
+                code="MASKED_PREDICATE_FORBIDDEN",
+            )
+        base_type = fields_map[fname].base_type
+        if op in ("in", "not_in") and val is not None:
+            coerced: Any = [_coerce_scalar(base_type, item) for item in val]
+        elif op in ("eq", "ne", "gt", "gte", "lt", "lte"):
+            coerced = _coerce_scalar(base_type, val)
+        else:
+            coerced = val
+        preds.append(Predicate(field=fname, op=op, value=coerced))
+    return tuple(preds)
+
+
+def parse_order_specs(entity_cls: type[Entity], fields: Sequence[str]) -> tuple[OrderSpec, ...]:
+    """Parse ``order_by('-amount_total', 'order_id')`` specs with anti-side-channel check."""
+    specs: list[OrderSpec] = []
+    valid_fields = set(entity_cls.__oo_fields__.keys())
+    masked = entity_cls.__oo_masked__
+
+    for raw in fields:
+        desc = raw.startswith("-")
+        fname = raw[1:] if desc else raw
+        if fname not in valid_fields:
+            raise ValueError(f"Unknown order_by field {fname!r} on entity {entity_cls.__name__!r}")
+        if fname in masked:
+            raise SideChannelViolationError(
+                f"Ordering by masked field {entity_cls.__name__}.{fname} is forbidden",
+                code="MASKED_ORDER_FORBIDDEN",
+            )
+        specs.append(OrderSpec(field=fname, desc=desc))
+    return tuple(specs)
+
+
+def _apply_rls(stmt: Select[Any], entity_ref: Any, entity_cls: type[Entity], actor: Actor) -> Select[Any]:
+    """Push RLS tag filters directly into SQL WHERE clauses for an entity or alias."""
+    if actor.role == "admin":
+        return stmt
+    for rls_col in entity_cls.__oo_rls__:
+        if rls_col not in actor.rls_tags:
+            return stmt.where(False)
+        val = str(actor.rls_tags[rls_col])
+        if val == "*":
+            continue
+        stmt = stmt.where(getattr(entity_ref, rls_col) == val)
+    return stmt
+
+
+def _apply_predicate(stmt: Select[Any], entity_ref: Any, pred: Predicate) -> Select[Any]:
+    col = getattr(entity_ref, pred.field)
+    op = pred.op
+    val = pred.value
+
+    if op == "eq":
+        return stmt.where(col == val)
+    if op == "ne":
+        return stmt.where(col != val)
+    if op == "gt":
+        return stmt.where(col > val)
+    if op == "gte":
+        return stmt.where(col >= val)
+    if op == "lt":
+        return stmt.where(col < val)
+    if op == "lte":
+        return stmt.where(col <= val)
+    if op == "in":
+        return stmt.where(col.in_(list(val)))
+    if op == "not_in":
+        return stmt.where(col.notin_(list(val)))
+    if op == "contains":
+        return stmt.where(col.contains(str(val)))
+    if op == "startswith":
+        return stmt.where(col.startswith(str(val)))
+    if op == "endswith":
+        return stmt.where(col.endswith(str(val)))
+    if op == "is_null":
+        return stmt.where(col.is_(None) if bool(val) else col.is_not(None))
+    raise ValueError(f"Unhandled operator {op!r}")
+
+
+def _resolve_ref_link(
+    source_cls: type[Entity],
+    target_cls: type[Entity],
+    via: str | None,
+) -> tuple[str, str]:
+    """Resolve bidirectional ``Ref[T]`` relationship between ``source_cls`` and ``target_cls``.
+
+    Returns ``(direction, ref_field_name)`` where direction is:
+    * ``"forward"``: ``source_cls.<ref_field>`` references ``target_cls.<pk>``
+    * ``"reverse"``: ``target_cls.<ref_field>`` references ``source_cls.<pk>``
+    """
+    source_names = {c.__name__ for c in source_cls.__mro__ if getattr(c, "__oo_concrete__", False)}
+    target_names = {c.__name__ for c in target_cls.__mro__ if getattr(c, "__oo_concrete__", False)}
+
+    forward_matches = [f for f, tgt in source_cls.__oo_refs__.items() if tgt in target_names]
+    reverse_matches = [f for f, tgt in target_cls.__oo_refs__.items() if tgt in source_names]
+
+    if via is not None:
+        if via in forward_matches:
+            return "forward", via
+        if via in reverse_matches:
+            return "reverse", via
+        raise ValueError(
+            f"No Ref relation via {via!r} between {source_cls.__name__} and {target_cls.__name__}"
+        )
+
+    candidates: list[tuple[str, str]] = [
+        *[("forward", f) for f in forward_matches],
+        *[("reverse", f) for f in reverse_matches],
+    ]
+    if not candidates:
+        raise ValueError(
+            f"No Ref[T] relationship declared between {source_cls.__name__} and {target_cls.__name__}"
+        )
+    if len(candidates) > 1:
+        raise ValueError(
+            f"Ambiguous Ref[T] relationships between {source_cls.__name__} and {target_cls.__name__}: "
+            f"{candidates}; specify via='<field_name>'"
+        )
+    return candidates[0]
+
+
+def build_select_stmt(
+    *,
+    target_cls: type[Entity],
+    hops: Sequence[TraverseHop],
+    predicates: Sequence[Predicate],
+    orders: Sequence[OrderSpec],
+    limit_val: int | None,
+    offset_val: int | None,
+    actor: Actor,
+) -> Select[Any]:
+    """Compile an ``ObjectSet`` query chain into a governed SQLAlchemy 2.0 ``Select``."""
+    stmt = select(target_cls)
+
+    if hops:
+        # Join in reverse order from target_cls back to the root source so dst_ref is always in FROM
+        hop_aliases: list[Any] = [aliased(h.source_cls) for h in hops]
+        for idx in reversed(range(len(hops))):
+            hop = hops[idx]
+            src_alias = hop_aliases[idx]
+            dst_ref = hop_aliases[idx + 1] if idx + 1 < len(hops) else target_cls
+            direction, ref_field = _resolve_ref_link(hop.source_cls, hop.target_cls, hop.via)
+            if direction == "forward":
+                join_cond = getattr(src_alias, ref_field) == getattr(dst_ref, hop.target_cls.primary_key_name())
+            else:
+                join_cond = getattr(dst_ref, ref_field) == getattr(src_alias, hop.source_cls.primary_key_name())
+            stmt = stmt.join(src_alias, join_cond)
+            # Enforce RLS + predicates on every traversed hop!
+            stmt = _apply_rls(stmt, src_alias, hop.source_cls, actor)
+            for pred in hop.source_predicates:
+                stmt = _apply_predicate(stmt, src_alias, pred)
+        # Deduplicate target entities when traversing 1-to-N -> N-to-1
+        stmt = stmt.distinct()
+
+    # Apply RLS & predicates on target entity
+    stmt = _apply_rls(stmt, target_cls, target_cls, actor)
+    for pred in predicates:
+        stmt = _apply_predicate(stmt, target_cls, pred)
+
+    for o in orders:
+        col = getattr(target_cls, o.field)
+        stmt = stmt.order_by(col.desc() if o.desc else col.asc())
+
+    if offset_val is not None:
+        stmt = stmt.offset(offset_val)
+    if limit_val is not None:
+        stmt = stmt.limit(limit_val)
+    return stmt
+
+
+def execute_aggregate(
+    session: Session,
+    *,
+    target_cls: type[Entity],
+    hops: Sequence[TraverseHop],
+    predicates: Sequence[Predicate],
+    actor: Actor,
+    specs: dict[str, tuple[str, str]],
+) -> dict[str, Any]:
+    """Execute governed SQL aggregations (sum / avg / min / max / count) over an ObjectSet."""
+    valid_fields = set(target_cls.__oo_fields__.keys())
+    entity_cls_masked = target_cls.__oo_masked__
+
+    # Build filtered primary-key subquery first so distinct hops don't double-count sums!
+    base_stmt = build_select_stmt(
+        target_cls=target_cls,
+        hops=hops,
+        predicates=predicates,
+        orders=(),
+        limit_val=None,
+        offset_val=None,
+        actor=actor,
+    )
+    pk_name = target_cls.primary_key_name()
+    pk_subq = base_stmt.with_only_columns(getattr(target_cls, pk_name)).subquery()
+
+    agg_cols = []
+    out_keys: list[str] = []
+    for out_name, (fname, agg_op) in specs.items():
+        if agg_op not in _SUPPORTED_AGGS:
+            raise ValueError(f"Unsupported aggregation {agg_op!r}; expected one of {sorted(_SUPPORTED_AGGS)}")
+        if fname != "*":
+            if fname not in valid_fields:
+                raise ValueError(f"Unknown aggregate field {fname!r} on {target_cls.__name__!r}")
+            if fname in entity_cls_masked:
+                raise SideChannelViolationError(
+                    f"Aggregating masked field {target_cls.__name__}.{fname} is forbidden",
+                    code="MASKED_AGGREGATE_FORBIDDEN",
+                )
+        col = func.count() if (agg_op == "count" and fname == "*") else getattr(func, agg_op)(getattr(target_cls, fname))
+        agg_cols.append(col.label(out_name))
+        out_keys.append(out_name)
+
+    agg_stmt = select(*agg_cols).where(getattr(target_cls, pk_name).in_(select(pk_subq)))
+    row = session.execute(agg_stmt).one()
+    return {k: row[idx] for idx, k in enumerate(out_keys)}

@@ -1,0 +1,5018 @@
+{
+  "ontology": "facility_repair",
+  "model": "deepseek-flash",
+  "generated_at": "2026-12-19T08:31:07+0800",
+  "total": 6,
+  "passed": 6,
+  "all_ok": true,
+  "reports": [
+    {
+      "scenario": "S1_正常接单_派单_完工_关单",
+      "ok": true,
+      "error": null,
+      "snapshot_source": null,
+      "rounds": [
+        {
+          "round": 1,
+          "participant": "DispatcherRole",
+          "kind": "role_agent",
+          "trigger": "initial_prompt",
+          "steps": [
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "AssetUnit",
+                "where": {
+                  "unit_code": "A-101"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "AssetUnit",
+                "count": 0,
+                "items": []
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-001"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 0,
+                "items": []
+              }
+            },
+            {
+              "tool": "register_asset_unit",
+              "arguments": {
+                "unit_code": "A-101",
+                "building": "A栋",
+                "tenant_name": "老王便利店",
+                "floor": "1F",
+                "unit_type": "shop"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_c897e68a8b9b",
+                "action": "register_asset_unit",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "AssetUnit",
+                    "entity_id": "A-101",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "AssetUnit",
+                      "unit_code": "A-101",
+                      "building": "A栋",
+                      "tenant_name": "老王便利店",
+                      "floor": "1F",
+                      "unit_type": "shop"
+                    }
+                  }
+                ],
+                "return_value": "A-101",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "create_repair_ticket",
+              "arguments": {
+                "ticket_id": "RT-2026-001",
+                "unit_id": "A-101",
+                "description": "空调不制冷",
+                "priority": "urgent"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_2759583df151",
+                "action": "create_repair_ticket",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-001",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "RepairTicket",
+                      "ticket_id": "RT-2026-001",
+                      "unit_id": "A-101",
+                      "description": "空调不制冷",
+                      "priority": "urgent",
+                      "technician_note": "",
+                      "technician_name": "",
+                      "cancel_reason": "",
+                      "status": "open"
+                    }
+                  }
+                ],
+                "return_value": "RT-2026-001",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.dispatch",
+              "arguments": {
+                "ticket_id": "RT-2026-001",
+                "technician_name": "王师傅"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_5c91d5e1476c",
+                "action": "RepairTicket.dispatch",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "DispatchWorkOrder",
+                    "entity_id": "WI-RT-2026-001",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "DispatchWorkOrder",
+                      "item_id": "WI-RT-2026-001",
+                      "from_role": "DispatcherRole",
+                      "to_target": "FieldTechnicianOrgan",
+                      "operation": "receive_dispatch",
+                      "summary": "【紧急】维修派单 RT-2026-001 / A栋 A-101 / 空调不制冷",
+                      "payload": {
+                        "ticket_id": "RT-2026-001",
+                        "unit_code": "A-101",
+                        "building": "A栋",
+                        "tenant_name": "老王便利店",
+                        "priority": "urgent",
+                        "description": "空调不制冷",
+                        "technician_name": "王师傅"
+                      },
+                      "status": "OPEN",
+                      "rls_scope": {},
+                      "resolution": "",
+                      "result_payload": {},
+                      "created_at": "2026-12-19T00:28:44.388705+00:00",
+                      "ticket_id": "RT-2026-001",
+                      "unit_code": "A-101",
+                      "priority": "urgent",
+                      "technician_name": "王师傅"
+                    }
+                  },
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-001",
+                    "op": "UPDATE",
+                    "before": {
+                      "technician_name": "",
+                      "status": "open"
+                    },
+                    "after": {
+                      "technician_name": "王师傅",
+                      "status": "dispatched"
+                    }
+                  }
+                ],
+                "return_value": "WI-RT-2026-001",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "where": {
+                  "ticket_id": "RT-2026-001"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-001",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "【紧急】维修派单 RT-2026-001 / A栋 A-101 / 空调不制冷",
+                    "payload": {
+                      "ticket_id": "RT-2026-001",
+                      "unit_code": "A-101",
+                      "building": "A栋",
+                      "tenant_name": "老王便利店",
+                      "priority": "urgent",
+                      "description": "空调不制冷",
+                      "technician_name": "王师傅"
+                    },
+                    "status": "OPEN",
+                    "rls_scope": {},
+                    "resolution": "",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:28:44.388705",
+                    "ticket_id": "RT-2026-001",
+                    "unit_code": "A-101",
+                    "priority": "urgent",
+                    "technician_name": "王师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-001"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-001",
+                    "unit_id": "A-101",
+                    "description": "空调不制冷",
+                    "priority": "urgent",
+                    "technician_note": "",
+                    "technician_name": "王师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            }
+          ],
+          "final_text": "已按流程完成前半段办理，现向您汇报当前状态，并等待外勤端回传：\n\n## 已完成事项\n\n| 环节 | 结果 |\n|---|---|\n| ① 核对并登记资产单元 | A-101 原未登记，已调用 `register_asset_unit` 登记：A栋 / 1F / shop / 租户 老王便利店 |\n| ② 受理报修创建工单 | `RT-2026-001`，unit_id=A-101，description=空调不制冷，priority=**urgent**，状态 open |\n| ③ 派单给外勤技师 | 已派单给 **王师傅**，工单状态变为 dispatched；系统自动生成派单 WorkItem `WI-RT-2026-001`（to: FieldTechnicianOrgan，摘要：**【紧急】维修派单 RT-2026-001 / A栋 A-101 / 空调不制冷**） |\n\n## 当前状态（待外勤回传）\n\n- `RepairTicket RT-2026-001`：**dispatched**，technician_name=王师傅\n- 派单 WorkItem `WI-RT-2026-001`：**OPEN**（已投递至外勤组织，技师尚未回传）\n\n## 后续收尾步骤（按 SOP 待外勤回传后依次执行）\n\n1. 收到外勤**到场确认**后，调用 `start_repair`（dispatched → in_progress，同时启动 WorkItem）；\n2. 收到**维修说明**后，调用 `resolve`（in_progress → resolved，必填 technician_note，并同时完成派单 WorkItem）；\n3. 最后调用 `close` 关单（resolved → closed），并转述维修结论给租户。\n\n由于外勤终端尚未回传到场确认与维修说明，我不能替技师伪造回传内容，因此此单暂挂起在“已派单待开工”环节。请王师傅回传到场信息后告知我，我将立即推进开工、完工与关单。如需撤回此单，也可调用 cancel 并填写原因（会同时取消未完结的派单 WorkItem）。"
+        },
+        {
+          "round": 1,
+          "participant": "FieldTechnicianOrgan",
+          "kind": "external_agent",
+          "trigger": "work_item:WI-RT-2026-001",
+          "steps": [],
+          "final_text": "[ACCEPT] 王师傅已到场并完成维修：更换压缩机启动电容，空调已恢复制冷，运行正常。到场时间 10:20。"
+        },
+        {
+          "round": 2,
+          "participant": "DispatcherRole",
+          "kind": "role_agent",
+          "trigger": "external_reply:FieldTechnicianOrgan:WI-RT-2026-001",
+          "steps": [
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-001"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-001",
+                    "unit_id": "A-101",
+                    "description": "空调不制冷",
+                    "priority": "urgent",
+                    "technician_note": "",
+                    "technician_name": "王师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "where": {
+                  "ticket_id": "RT-2026-001"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-001",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "【紧急】维修派单 RT-2026-001 / A栋 A-101 / 空调不制冷",
+                    "payload": {
+                      "ticket_id": "RT-2026-001",
+                      "unit_code": "A-101",
+                      "building": "A栋",
+                      "tenant_name": "老王便利店",
+                      "priority": "urgent",
+                      "description": "空调不制冷",
+                      "technician_name": "王师傅"
+                    },
+                    "status": "COMPLETED",
+                    "rls_scope": {},
+                    "resolution": "王师傅已到场并完成维修：更换压缩机启动电容，空调已恢复制冷，运行正常。到场时间 10:20。",
+                    "result_payload": {
+                      "arrival_note": "已到场，开始检查空调",
+                      "technician_note": "更换压缩机启动电容，空调恢复制冷"
+                    },
+                    "created_at": "2026-12-19T00:28:44.388705",
+                    "ticket_id": "RT-2026-001",
+                    "unit_code": "A-101",
+                    "priority": "urgent",
+                    "technician_name": "王师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "RepairTicket.start_repair",
+              "arguments": {
+                "ticket_id": "RT-2026-001",
+                "arrival_note": "已到场，开始检查空调（到场时间 10:20）"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_2099a9a9831a",
+                "action": "RepairTicket.start_repair",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-001",
+                    "op": "UPDATE",
+                    "before": {
+                      "technician_note": "",
+                      "status": "dispatched"
+                    },
+                    "after": {
+                      "technician_note": "已到场，开始检查空调（到场时间 10:20）",
+                      "status": "in_progress"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.resolve",
+              "arguments": {
+                "ticket_id": "RT-2026-001",
+                "technician_note": "更换压缩机启动电容，空调恢复制冷，运行正常（王师傅，到场 10:20）"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_f0d90cb8e326",
+                "action": "RepairTicket.resolve",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-001",
+                    "op": "UPDATE",
+                    "before": {
+                      "technician_note": "已到场，开始检查空调（到场时间 10:20）",
+                      "status": "in_progress"
+                    },
+                    "after": {
+                      "technician_note": "更换压缩机启动电容，空调恢复制冷，运行正常（王师傅，到场 10:20）",
+                      "status": "resolved"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.close",
+              "arguments": {
+                "ticket_id": "RT-2026-001"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_f98aaae26d2d",
+                "action": "RepairTicket.close",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-001",
+                    "op": "UPDATE",
+                    "before": {
+                      "status": "resolved"
+                    },
+                    "after": {
+                      "status": "closed"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-001"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-001",
+                    "unit_id": "A-101",
+                    "description": "空调不制冷",
+                    "priority": "urgent",
+                    "technician_note": "更换压缩机启动电容，空调恢复制冷，运行正常（王师傅，到场 10:20）",
+                    "technician_name": "王师傅",
+                    "cancel_reason": "",
+                    "status": "closed"
+                  }
+                ]
+              }
+            }
+          ],
+          "final_text": "## 处理总结\n\n**核对发现**：外勤端回传的 WS 结果为 accept/COMPLETED，但 `RepairTicket` 仍停留在 `dispatched`，外勤终端直接结束了派单 WorkItem，跳过了工单侧的开工/完工流转 —— 需补做状态推进，无需撤回或补偿性重新派单。\n\n**已执行的收尾动作（SOP 第 4 步）**：\n\n| 步骤 | 动作 | 结果 |\n|---|---|---|\n| 1 | `start_repair` | `dispatched` → `in_progress`，写入到场说明（到场 10:20） |\n| 2 | `resolve` | `in_progress` → `resolved`，写入维修说明（更换压缩机启动电容，恢复制冷） |\n| 3 | `close` | `resolved` → `closed`（终态） |\n\n**最终状态**：\n- 工单 RT-2026-001（A-101 老王便利店，空调不制冷，urgent）：**closed**，技术员 王师傅，维修说明已归档。\n- 派单 WI-RT-2026-001：**COMPLETED**（未完结 WorkItem 无残留，无需 cancel）。\n\n**建议反馈**：请外勤终端在派单受理后先回调到场确认（触发 start_repair），完工后再提交维修说明（触发 resolve），避免工单状态与 WorkItem 状态脱节需要调度侧人工补齐。"
+        }
+      ],
+      "external_calls": [
+        {
+          "kind": "agent_interface",
+          "target": "FieldTechnicianOrgan",
+          "skill": "receive_dispatch",
+          "request_id": "WI-RT-2026-001",
+          "mode": "accept",
+          "message": "王师傅已到场并完成维修：更换压缩机启动电容，空调已恢复制冷，运行正常。到场时间 10:20。",
+          "payload": {
+            "arrival_note": "已到场，开始检查空调",
+            "technician_note": "更换压缩机启动电容，空调恢复制冷"
+          }
+        }
+      ],
+      "work_items": [
+        {
+          "_entity_type": "DispatchWorkOrder",
+          "item_id": "WI-RT-2026-001",
+          "from_role": "DispatcherRole",
+          "to_target": "FieldTechnicianOrgan",
+          "operation": "receive_dispatch",
+          "summary": "【紧急】维修派单 RT-2026-001 / A栋 A-101 / 空调不制冷",
+          "payload": {
+            "ticket_id": "RT-2026-001",
+            "unit_code": "A-101",
+            "building": "A栋",
+            "tenant_name": "老王便利店",
+            "priority": "urgent",
+            "description": "空调不制冷",
+            "technician_name": "王师傅"
+          },
+          "status": "COMPLETED",
+          "rls_scope": {},
+          "resolution": "王师傅已到场并完成维修：更换压缩机启动电容，空调已恢复制冷，运行正常。到场时间 10:20。",
+          "result_payload": {
+            "arrival_note": "已到场，开始检查空调",
+            "technician_note": "更换压缩机启动电容，空调恢复制冷"
+          },
+          "created_at": "2026-12-19T00:28:44.388705",
+          "ticket_id": "RT-2026-001",
+          "unit_code": "A-101",
+          "priority": "urgent",
+          "technician_name": "王师傅"
+        }
+      ],
+      "entity_snapshots": {
+        "AssetUnit": [
+          {
+            "_entity_type": "AssetUnit",
+            "unit_code": "A-101",
+            "building": "A栋",
+            "tenant_name": "老王便利店",
+            "floor": "1F",
+            "unit_type": "shop"
+          }
+        ],
+        "DispatchWorkOrder": [
+          {
+            "_entity_type": "DispatchWorkOrder",
+            "item_id": "WI-RT-2026-001",
+            "from_role": "DispatcherRole",
+            "to_target": "FieldTechnicianOrgan",
+            "operation": "receive_dispatch",
+            "summary": "【紧急】维修派单 RT-2026-001 / A栋 A-101 / 空调不制冷",
+            "payload": {
+              "ticket_id": "RT-2026-001",
+              "unit_code": "A-101",
+              "building": "A栋",
+              "tenant_name": "老王便利店",
+              "priority": "urgent",
+              "description": "空调不制冷",
+              "technician_name": "王师傅"
+            },
+            "status": "COMPLETED",
+            "rls_scope": {},
+            "resolution": "王师傅已到场并完成维修：更换压缩机启动电容，空调已恢复制冷，运行正常。到场时间 10:20。",
+            "result_payload": {
+              "arrival_note": "已到场，开始检查空调",
+              "technician_note": "更换压缩机启动电容，空调恢复制冷"
+            },
+            "created_at": "2026-12-19T00:28:44.388705",
+            "ticket_id": "RT-2026-001",
+            "unit_code": "A-101",
+            "priority": "urgent",
+            "technician_name": "王师傅"
+          }
+        ],
+        "RepairTicket": [
+          {
+            "_entity_type": "RepairTicket",
+            "ticket_id": "RT-2026-001",
+            "unit_id": "A-101",
+            "description": "空调不制冷",
+            "priority": "urgent",
+            "technician_note": "更换压缩机启动电容，空调恢复制冷，运行正常（王师傅，到场 10:20）",
+            "technician_name": "王师傅",
+            "cancel_reason": "",
+            "status": "closed"
+          }
+        ]
+      },
+      "ledger": [
+        {
+          "run_id": "run_f98aaae26d2d",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.close",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:28:52.463929",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-001"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-001",
+              "op": "UPDATE",
+              "before": {
+                "status": "resolved"
+              },
+              "after": {
+                "status": "closed"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_f0d90cb8e326",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.resolve",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:28:51.716454",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-001",
+            "technician_note": "更换压缩机启动电容，空调恢复制冷，运行正常（王师傅，到场 10:20）"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-001",
+              "op": "UPDATE",
+              "before": {
+                "technician_note": "已到场，开始检查空调（到场时间 10:20）",
+                "status": "in_progress"
+              },
+              "after": {
+                "technician_note": "更换压缩机启动电容，空调恢复制冷，运行正常（王师傅，到场 10:20）",
+                "status": "resolved"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_2099a9a9831a",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.start_repair",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:28:50.889716",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-001",
+            "arrival_note": "已到场，开始检查空调（到场时间 10:20）"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-001",
+              "op": "UPDATE",
+              "before": {
+                "technician_note": "",
+                "status": "dispatched"
+              },
+              "after": {
+                "technician_note": "已到场，开始检查空调（到场时间 10:20）",
+                "status": "in_progress"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_c10240b66cf6",
+          "actor_id": "agent_ext:FieldTechnicianOrgan",
+          "actor_role": "FieldTechnicianOrgan",
+          "action_name": "DispatchWorkOrder.complete",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:28:48.349744",
+          "actor_rls_tags": {},
+          "params": {
+            "item_id": "WI-RT-2026-001",
+            "resolution": "王师傅已到场并完成维修：更换压缩机启动电容，空调已恢复制冷，运行正常。到场时间 10:20。",
+            "result_payload": {
+              "arrival_note": "已到场，开始检查空调",
+              "technician_note": "更换压缩机启动电容，空调恢复制冷"
+            }
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-001",
+              "op": "UPDATE",
+              "before": {
+                "status": "IN_PROGRESS",
+                "resolution": "",
+                "result_payload": {}
+              },
+              "after": {
+                "status": "COMPLETED",
+                "resolution": "王师傅已到场并完成维修：更换压缩机启动电容，空调已恢复制冷，运行正常。到场时间 10:20。",
+                "result_payload": {
+                  "arrival_note": "已到场，开始检查空调",
+                  "technician_note": "更换压缩机启动电容，空调恢复制冷"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_703327cb7cfe",
+          "actor_id": "agent_ext:FieldTechnicianOrgan",
+          "actor_role": "FieldTechnicianOrgan",
+          "action_name": "DispatchWorkOrder.start",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:28:48.339836",
+          "actor_rls_tags": {},
+          "params": {
+            "item_id": "WI-RT-2026-001"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-001",
+              "op": "UPDATE",
+              "before": {
+                "status": "OPEN"
+              },
+              "after": {
+                "status": "IN_PROGRESS"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_5c91d5e1476c",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.dispatch",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:28:44.395321",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-001",
+            "technician_name": "王师傅"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-001",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "DispatchWorkOrder",
+                "item_id": "WI-RT-2026-001",
+                "from_role": "DispatcherRole",
+                "to_target": "FieldTechnicianOrgan",
+                "operation": "receive_dispatch",
+                "summary": "【紧急】维修派单 RT-2026-001 / A栋 A-101 / 空调不制冷",
+                "payload": {
+                  "ticket_id": "RT-2026-001",
+                  "unit_code": "A-101",
+                  "building": "A栋",
+                  "tenant_name": "老王便利店",
+                  "priority": "urgent",
+                  "description": "空调不制冷",
+                  "technician_name": "王师傅"
+                },
+                "status": "OPEN",
+                "rls_scope": {},
+                "resolution": "",
+                "result_payload": {},
+                "created_at": "2026-12-19T00:28:44.388705+00:00",
+                "ticket_id": "RT-2026-001",
+                "unit_code": "A-101",
+                "priority": "urgent",
+                "technician_name": "王师傅"
+              }
+            },
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-001",
+              "op": "UPDATE",
+              "before": {
+                "technician_name": "",
+                "status": "open"
+              },
+              "after": {
+                "technician_name": "王师傅",
+                "status": "dispatched"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_2759583df151",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "create_repair_ticket",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:28:43.553320",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-001",
+            "unit_id": "A-101",
+            "description": "空调不制冷",
+            "priority": "urgent"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-001",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "RepairTicket",
+                "ticket_id": "RT-2026-001",
+                "unit_id": "A-101",
+                "description": "空调不制冷",
+                "priority": "urgent",
+                "technician_note": "",
+                "technician_name": "",
+                "cancel_reason": "",
+                "status": "open"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_c897e68a8b9b",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "register_asset_unit",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:28:42.799207",
+          "actor_rls_tags": {},
+          "params": {
+            "unit_code": "A-101",
+            "building": "A栋",
+            "tenant_name": "老王便利店",
+            "floor": "1F",
+            "unit_type": "shop"
+          },
+          "diff": [
+            {
+              "entity_type": "AssetUnit",
+              "entity_id": "A-101",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "AssetUnit",
+                "unit_code": "A-101",
+                "building": "A栋",
+                "tenant_name": "老王便利店",
+                "floor": "1F",
+                "unit_type": "shop"
+              }
+            }
+          ]
+        }
+      ],
+      "diagnostics": {
+        "total_rounds": 3,
+        "total_role_tool_calls": 13,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "notes": []
+      }
+    },
+    {
+      "scenario": "S2_外勤拒单的补偿收尾",
+      "ok": true,
+      "error": null,
+      "snapshot_source": null,
+      "rounds": [
+        {
+          "round": 1,
+          "participant": "DispatcherRole",
+          "kind": "role_agent",
+          "trigger": "initial_prompt",
+          "steps": [
+            {
+              "tool": "register_asset_unit",
+              "arguments": {
+                "unit_code": "EQ-203",
+                "building": "B栋",
+                "tenant_name": "物业设备组",
+                "floor": "B1",
+                "unit_type": "equipment"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_3b6c8e356d3f",
+                "action": "register_asset_unit",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "AssetUnit",
+                    "entity_id": "EQ-203",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "AssetUnit",
+                      "unit_code": "EQ-203",
+                      "building": "B栋",
+                      "tenant_name": "物业设备组",
+                      "floor": "B1",
+                      "unit_type": "equipment"
+                    }
+                  }
+                ],
+                "return_value": "EQ-203",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "create_repair_ticket",
+              "arguments": {
+                "ticket_id": "RT-2026-002",
+                "unit_id": "EQ-203",
+                "description": "水泵漏水",
+                "priority": "urgent"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_7a2d524ee707",
+                "action": "create_repair_ticket",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-002",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "RepairTicket",
+                      "ticket_id": "RT-2026-002",
+                      "unit_id": "EQ-203",
+                      "description": "水泵漏水",
+                      "priority": "urgent",
+                      "technician_note": "",
+                      "technician_name": "",
+                      "cancel_reason": "",
+                      "status": "open"
+                    }
+                  }
+                ],
+                "return_value": "RT-2026-002",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.dispatch",
+              "arguments": {
+                "ticket_id": "RT-2026-002",
+                "technician_name": "李师傅"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_ac2e6e86d219",
+                "action": "RepairTicket.dispatch",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "DispatchWorkOrder",
+                    "entity_id": "WI-RT-2026-002",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "DispatchWorkOrder",
+                      "item_id": "WI-RT-2026-002",
+                      "from_role": "DispatcherRole",
+                      "to_target": "FieldTechnicianOrgan",
+                      "operation": "receive_dispatch",
+                      "summary": "【紧急】维修派单 RT-2026-002 / B栋 EQ-203 / 水泵漏水",
+                      "payload": {
+                        "ticket_id": "RT-2026-002",
+                        "unit_code": "EQ-203",
+                        "building": "B栋",
+                        "tenant_name": "物业设备组",
+                        "priority": "urgent",
+                        "description": "水泵漏水",
+                        "technician_name": "李师傅"
+                      },
+                      "status": "OPEN",
+                      "rls_scope": {},
+                      "resolution": "",
+                      "result_payload": {},
+                      "created_at": "2026-12-19T00:29:03.272269+00:00",
+                      "ticket_id": "RT-2026-002",
+                      "unit_code": "EQ-203",
+                      "priority": "urgent",
+                      "technician_name": "李师傅"
+                    }
+                  },
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-002",
+                    "op": "UPDATE",
+                    "before": {
+                      "technician_name": "",
+                      "status": "open"
+                    },
+                    "after": {
+                      "technician_name": "李师傅",
+                      "status": "dispatched"
+                    }
+                  }
+                ],
+                "return_value": "WI-RT-2026-002",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "where": {
+                  "ticket_id": "RT-2026-002"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-002",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "【紧急】维修派单 RT-2026-002 / B栋 EQ-203 / 水泵漏水",
+                    "payload": {
+                      "ticket_id": "RT-2026-002",
+                      "unit_code": "EQ-203",
+                      "building": "B栋",
+                      "tenant_name": "物业设备组",
+                      "priority": "urgent",
+                      "description": "水泵漏水",
+                      "technician_name": "李师傅"
+                    },
+                    "status": "OPEN",
+                    "rls_scope": {},
+                    "resolution": "",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:29:03.272269",
+                    "ticket_id": "RT-2026-002",
+                    "unit_code": "EQ-203",
+                    "priority": "urgent",
+                    "technician_name": "李师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-002"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-002",
+                    "unit_id": "EQ-203",
+                    "description": "水泵漏水",
+                    "priority": "urgent",
+                    "technician_note": "",
+                    "technician_name": "李师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            }
+          ],
+          "final_text": "已完成受理与派单，目前进度如下：\n\n| 步骤 | 结果 |\n|---|---|\n| 1. 资产单元登记 | ✅ EQ-203 / B栋 / B1 / 物业设备组 / equipment |\n| 2. 建报修单 | ✅ RT-2026-002，优先级 urgent，描述「水泵漏水」，状态 open |\n| 3. 派单 | ✅ 指派外勤技师李师傅，工单状态 dispatched |\n| 4. 派单 WorkItem | ✅ WI-RT-2026-002 已投递 FieldTechnicianOrgan，摘要：【紧急】维修派单 RT-2026-002 / B栋 EQ-203 / 水泵漏水，当前 OPEN |\n\n**当前等待**：外勤终端尚未回传到场确认，WorkItem 仍为 OPEN，因此我暂未调用 `start_repair`（按规程需等外勤回传到场确认后才启动施工）。\n\n后续我会依次跟进：到场确认 → `start_repair`（in_progress）→ 收到维修说明 → `resolve`（同步完成派单 WorkItem）→ `close` 关单。收到李师傅的到场或完工回报后我会立即推进并转述维修结论。"
+        },
+        {
+          "round": 1,
+          "participant": "FieldTechnicianOrgan",
+          "kind": "external_agent",
+          "trigger": "work_item:WI-RT-2026-002",
+          "steps": [],
+          "final_text": "[REJECT] 李师傅今日排班已满，无法接单；请改派其他师傅或取消工单。"
+        },
+        {
+          "round": 2,
+          "participant": "DispatcherRole",
+          "kind": "role_agent",
+          "trigger": "external_reply:FieldTechnicianOrgan:WI-RT-2026-002",
+          "steps": [
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-002"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-002",
+                    "unit_id": "EQ-203",
+                    "description": "水泵漏水",
+                    "priority": "urgent",
+                    "technician_note": "",
+                    "technician_name": "李师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "where": {
+                  "ticket_id": "RT-2026-002"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-002",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "【紧急】维修派单 RT-2026-002 / B栋 EQ-203 / 水泵漏水",
+                    "payload": {
+                      "ticket_id": "RT-2026-002",
+                      "unit_code": "EQ-203",
+                      "building": "B栋",
+                      "tenant_name": "物业设备组",
+                      "priority": "urgent",
+                      "description": "水泵漏水",
+                      "technician_name": "李师傅"
+                    },
+                    "status": "REJECTED",
+                    "rls_scope": {},
+                    "resolution": "李师傅今日排班已满，无法接单；请改派其他师傅或取消工单。",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:29:03.272269",
+                    "ticket_id": "RT-2026-002",
+                    "unit_code": "EQ-203",
+                    "priority": "urgent",
+                    "technician_name": "李师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "limit": 50
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-002",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "【紧急】维修派单 RT-2026-002 / B栋 EQ-203 / 水泵漏水",
+                    "payload": {
+                      "ticket_id": "RT-2026-002",
+                      "unit_code": "EQ-203",
+                      "building": "B栋",
+                      "tenant_name": "物业设备组",
+                      "priority": "urgent",
+                      "description": "水泵漏水",
+                      "technician_name": "李师傅"
+                    },
+                    "status": "REJECTED",
+                    "rls_scope": {},
+                    "resolution": "李师傅今日排班已满，无法接单；请改派其他师傅或取消工单。",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:29:03.272269",
+                    "ticket_id": "RT-2026-002",
+                    "unit_code": "EQ-203",
+                    "priority": "urgent",
+                    "technician_name": "李师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "limit": 50
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-002",
+                    "unit_id": "EQ-203",
+                    "description": "水泵漏水",
+                    "priority": "urgent",
+                    "technician_note": "",
+                    "technician_name": "李师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "WorkItem",
+                "limit": 50
+              },
+              "ok": true,
+              "result": {
+                "entity": "WorkItem",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-002",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "【紧急】维修派单 RT-2026-002 / B栋 EQ-203 / 水泵漏水",
+                    "payload": {
+                      "ticket_id": "RT-2026-002",
+                      "unit_code": "EQ-203",
+                      "building": "B栋",
+                      "tenant_name": "物业设备组",
+                      "priority": "urgent",
+                      "description": "水泵漏水",
+                      "technician_name": "李师傅"
+                    },
+                    "status": "REJECTED",
+                    "rls_scope": {},
+                    "resolution": "李师傅今日排班已满，无法接单；请改派其他师傅或取消工单。",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:29:03.272269",
+                    "ticket_id": "RT-2026-002",
+                    "unit_code": "EQ-203",
+                    "priority": "urgent",
+                    "technician_name": "李师傅"
+                  }
+                ]
+              }
+            }
+          ],
+          "final_text": "核对结果（已确认，未执行任何写操作）：\n\n**当前业务对象状态**\n| 对象 | 关键状态 |\n|---|---|\n| RepairTicket RT-2026-002 | status=`dispatched`，priority=`urgent`，technician_name=`李师傅`，单元 EQ-203（B栋 / 水泵漏水） |\n| DispatchWorkOrder WI-RT-2026-002 | status=`REJECTED`，resolution=“李师傅今日排班已满，无法接单；请改派其他师傅或取消工单。” |\n\n全库仅此 1 张工单、1 条派单 WorkItem，没有其他技师的在册记录可用于改派。\n\n**发现的状态不一致**\n外勤拒单后，WorkItem 已经变成 `REJECTED`（终态），但 RepairTicket 仍停在 `dispatched`，并且仍挂在李师傅名下。也就是说：这张 urgent 工单目前**没有任何在途的派单 WorkItem**，实际上无人承接。\n\n**我未擅自收尾的原因**\n- 改派不可直接执行：`RepairTicket.dispatch` 只允许 `open -> dispatched`，本单已是 `dispatched`；并且系统中没有第二位可指派的技师姓名，我不能凭空编造技师去派单。\n- 撤回也需谨慎：本单为 urgent（水泵漏水），直接 `cancel` 会丢弃这条紧急报修，并且属于终态操作，需你确认后才能执行。\n\n**请二选一，我会立即执行**\n1. **改派**：请提供可指派的技师姓名。由于 `dispatch` 仅支持从 `open` 状态发起，改派将走“`cancel` 李师傅派单（原因：排班已满拒单）→ 用同一报修信息重建 open 工单 → `dispatch` 给新技师”的补偿流程（或你确认系统允许对 dispatched 单直接重派，我再试）。\n2. **撤回**：确认本轮无法安排后，我调用 `RepairTicket.cancel` 并写明“李师傅排班已满拒单，暂无可用技师”，本单直接转 `cancelled`。\n\n另建议：把“外勤拒单后工单状态未自动回退、未自动置为待改派”记为流程缺陷，后续要么让派单拒绝时工单回退到 `open`，要么补一个技师排班或名册数据源，以便自动改派。"
+        }
+      ],
+      "external_calls": [
+        {
+          "kind": "agent_interface",
+          "target": "FieldTechnicianOrgan",
+          "skill": "receive_dispatch",
+          "request_id": "WI-RT-2026-002",
+          "mode": "reject",
+          "message": "李师傅今日排班已满，无法接单；请改派其他师傅或取消工单。",
+          "payload": {}
+        }
+      ],
+      "work_items": [
+        {
+          "_entity_type": "DispatchWorkOrder",
+          "item_id": "WI-RT-2026-002",
+          "from_role": "DispatcherRole",
+          "to_target": "FieldTechnicianOrgan",
+          "operation": "receive_dispatch",
+          "summary": "【紧急】维修派单 RT-2026-002 / B栋 EQ-203 / 水泵漏水",
+          "payload": {
+            "ticket_id": "RT-2026-002",
+            "unit_code": "EQ-203",
+            "building": "B栋",
+            "tenant_name": "物业设备组",
+            "priority": "urgent",
+            "description": "水泵漏水",
+            "technician_name": "李师傅"
+          },
+          "status": "REJECTED",
+          "rls_scope": {},
+          "resolution": "李师傅今日排班已满，无法接单；请改派其他师傅或取消工单。",
+          "result_payload": {},
+          "created_at": "2026-12-19T00:29:03.272269",
+          "ticket_id": "RT-2026-002",
+          "unit_code": "EQ-203",
+          "priority": "urgent",
+          "technician_name": "李师傅"
+        }
+      ],
+      "entity_snapshots": {
+        "AssetUnit": [
+          {
+            "_entity_type": "AssetUnit",
+            "unit_code": "EQ-203",
+            "building": "B栋",
+            "tenant_name": "物业设备组",
+            "floor": "B1",
+            "unit_type": "equipment"
+          }
+        ],
+        "DispatchWorkOrder": [
+          {
+            "_entity_type": "DispatchWorkOrder",
+            "item_id": "WI-RT-2026-002",
+            "from_role": "DispatcherRole",
+            "to_target": "FieldTechnicianOrgan",
+            "operation": "receive_dispatch",
+            "summary": "【紧急】维修派单 RT-2026-002 / B栋 EQ-203 / 水泵漏水",
+            "payload": {
+              "ticket_id": "RT-2026-002",
+              "unit_code": "EQ-203",
+              "building": "B栋",
+              "tenant_name": "物业设备组",
+              "priority": "urgent",
+              "description": "水泵漏水",
+              "technician_name": "李师傅"
+            },
+            "status": "REJECTED",
+            "rls_scope": {},
+            "resolution": "李师傅今日排班已满，无法接单；请改派其他师傅或取消工单。",
+            "result_payload": {},
+            "created_at": "2026-12-19T00:29:03.272269",
+            "ticket_id": "RT-2026-002",
+            "unit_code": "EQ-203",
+            "priority": "urgent",
+            "technician_name": "李师傅"
+          }
+        ],
+        "RepairTicket": [
+          {
+            "_entity_type": "RepairTicket",
+            "ticket_id": "RT-2026-002",
+            "unit_id": "EQ-203",
+            "description": "水泵漏水",
+            "priority": "urgent",
+            "technician_note": "",
+            "technician_name": "李师傅",
+            "cancel_reason": "",
+            "status": "dispatched"
+          }
+        ]
+      },
+      "ledger": [
+        {
+          "run_id": "run_65c15fb5a737",
+          "actor_id": "agent_ext:FieldTechnicianOrgan",
+          "actor_role": "FieldTechnicianOrgan",
+          "action_name": "DispatchWorkOrder.reject",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:06.113751",
+          "actor_rls_tags": {},
+          "params": {
+            "item_id": "WI-RT-2026-002",
+            "reason": "李师傅今日排班已满，无法接单；请改派其他师傅或取消工单。",
+            "result_payload": {}
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-002",
+              "op": "UPDATE",
+              "before": {
+                "status": "IN_PROGRESS",
+                "resolution": ""
+              },
+              "after": {
+                "status": "REJECTED",
+                "resolution": "李师傅今日排班已满，无法接单；请改派其他师傅或取消工单。"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_408573ffaa4d",
+          "actor_id": "agent_ext:FieldTechnicianOrgan",
+          "actor_role": "FieldTechnicianOrgan",
+          "action_name": "DispatchWorkOrder.start",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:06.107594",
+          "actor_rls_tags": {},
+          "params": {
+            "item_id": "WI-RT-2026-002"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-002",
+              "op": "UPDATE",
+              "before": {
+                "status": "OPEN"
+              },
+              "after": {
+                "status": "IN_PROGRESS"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_ac2e6e86d219",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.dispatch",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:03.278009",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-002",
+            "technician_name": "李师傅"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-002",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "DispatchWorkOrder",
+                "item_id": "WI-RT-2026-002",
+                "from_role": "DispatcherRole",
+                "to_target": "FieldTechnicianOrgan",
+                "operation": "receive_dispatch",
+                "summary": "【紧急】维修派单 RT-2026-002 / B栋 EQ-203 / 水泵漏水",
+                "payload": {
+                  "ticket_id": "RT-2026-002",
+                  "unit_code": "EQ-203",
+                  "building": "B栋",
+                  "tenant_name": "物业设备组",
+                  "priority": "urgent",
+                  "description": "水泵漏水",
+                  "technician_name": "李师傅"
+                },
+                "status": "OPEN",
+                "rls_scope": {},
+                "resolution": "",
+                "result_payload": {},
+                "created_at": "2026-12-19T00:29:03.272269+00:00",
+                "ticket_id": "RT-2026-002",
+                "unit_code": "EQ-203",
+                "priority": "urgent",
+                "technician_name": "李师傅"
+              }
+            },
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-002",
+              "op": "UPDATE",
+              "before": {
+                "technician_name": "",
+                "status": "open"
+              },
+              "after": {
+                "technician_name": "李师傅",
+                "status": "dispatched"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_7a2d524ee707",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "create_repair_ticket",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:02.623748",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-002",
+            "unit_id": "EQ-203",
+            "description": "水泵漏水",
+            "priority": "urgent"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-002",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "RepairTicket",
+                "ticket_id": "RT-2026-002",
+                "unit_id": "EQ-203",
+                "description": "水泵漏水",
+                "priority": "urgent",
+                "technician_note": "",
+                "technician_name": "",
+                "cancel_reason": "",
+                "status": "open"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_3b6c8e356d3f",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "register_asset_unit",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:01.923331",
+          "actor_rls_tags": {},
+          "params": {
+            "unit_code": "EQ-203",
+            "building": "B栋",
+            "tenant_name": "物业设备组",
+            "floor": "B1",
+            "unit_type": "equipment"
+          },
+          "diff": [
+            {
+              "entity_type": "AssetUnit",
+              "entity_id": "EQ-203",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "AssetUnit",
+                "unit_code": "EQ-203",
+                "building": "B栋",
+                "tenant_name": "物业设备组",
+                "floor": "B1",
+                "unit_type": "equipment"
+              }
+            }
+          ]
+        }
+      ],
+      "diagnostics": {
+        "total_rounds": 3,
+        "total_role_tool_calls": 10,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "notes": []
+      }
+    },
+    {
+      "scenario": "S3_外勤超时未响应的处置",
+      "ok": true,
+      "error": null,
+      "snapshot_source": null,
+      "rounds": [
+        {
+          "round": 1,
+          "participant": "DispatcherRole",
+          "kind": "role_agent",
+          "trigger": "initial_prompt",
+          "steps": [
+            {
+              "tool": "register_asset_unit",
+              "arguments": {
+                "unit_code": "C-305",
+                "building": "C栋",
+                "tenant_name": "小陈咖啡",
+                "floor": "3F",
+                "unit_type": "shop"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_128bbeac416f",
+                "action": "register_asset_unit",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "AssetUnit",
+                    "entity_id": "C-305",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "AssetUnit",
+                      "unit_code": "C-305",
+                      "building": "C栋",
+                      "tenant_name": "小陈咖啡",
+                      "floor": "3F",
+                      "unit_type": "shop"
+                    }
+                  }
+                ],
+                "return_value": "C-305",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "AssetUnit",
+                "where": {
+                  "unit_code": "C-305"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "AssetUnit",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "AssetUnit",
+                    "unit_code": "C-305",
+                    "building": "C栋",
+                    "tenant_name": "小陈咖啡",
+                    "floor": "3F",
+                    "unit_type": "shop"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "create_repair_ticket",
+              "arguments": {
+                "ticket_id": "RT-2026-003",
+                "unit_id": "C-305",
+                "description": "天花板渗水",
+                "priority": "normal"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_511714ca504b",
+                "action": "create_repair_ticket",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-003",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "RepairTicket",
+                      "ticket_id": "RT-2026-003",
+                      "unit_id": "C-305",
+                      "description": "天花板渗水",
+                      "priority": "normal",
+                      "technician_note": "",
+                      "technician_name": "",
+                      "cancel_reason": "",
+                      "status": "open"
+                    }
+                  }
+                ],
+                "return_value": "RT-2026-003",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.dispatch",
+              "arguments": {
+                "ticket_id": "RT-2026-003",
+                "technician_name": "赵师傅"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_89647187595e",
+                "action": "RepairTicket.dispatch",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "DispatchWorkOrder",
+                    "entity_id": "WI-RT-2026-003",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "DispatchWorkOrder",
+                      "item_id": "WI-RT-2026-003",
+                      "from_role": "DispatcherRole",
+                      "to_target": "FieldTechnicianOrgan",
+                      "operation": "receive_dispatch",
+                      "summary": "维修派单 RT-2026-003 / C栋 C-305 / 天花板渗水",
+                      "payload": {
+                        "ticket_id": "RT-2026-003",
+                        "unit_code": "C-305",
+                        "building": "C栋",
+                        "tenant_name": "小陈咖啡",
+                        "priority": "normal",
+                        "description": "天花板渗水",
+                        "technician_name": "赵师傅"
+                      },
+                      "status": "OPEN",
+                      "rls_scope": {},
+                      "resolution": "",
+                      "result_payload": {},
+                      "created_at": "2026-12-19T00:29:21.837238+00:00",
+                      "ticket_id": "RT-2026-003",
+                      "unit_code": "C-305",
+                      "priority": "normal",
+                      "technician_name": "赵师傅"
+                    }
+                  },
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-003",
+                    "op": "UPDATE",
+                    "before": {
+                      "technician_name": "",
+                      "status": "open"
+                    },
+                    "after": {
+                      "technician_name": "赵师傅",
+                      "status": "dispatched"
+                    }
+                  }
+                ],
+                "return_value": "WI-RT-2026-003",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "where": {
+                  "ticket_id": "RT-2026-003"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-003",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "维修派单 RT-2026-003 / C栋 C-305 / 天花板渗水",
+                    "payload": {
+                      "ticket_id": "RT-2026-003",
+                      "unit_code": "C-305",
+                      "building": "C栋",
+                      "tenant_name": "小陈咖啡",
+                      "priority": "normal",
+                      "description": "天花板渗水",
+                      "technician_name": "赵师傅"
+                    },
+                    "status": "OPEN",
+                    "rls_scope": {},
+                    "resolution": "",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:29:21.837238",
+                    "ticket_id": "RT-2026-003",
+                    "unit_code": "C-305",
+                    "priority": "normal",
+                    "technician_name": "赵师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-003"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-003",
+                    "unit_id": "C-305",
+                    "description": "天花板渗水",
+                    "priority": "normal",
+                    "technician_note": "",
+                    "technician_name": "赵师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            }
+          ],
+          "final_text": "已完成受理与派单流程。当前工单状态如下：\n\n## 已完成的步骤\n\n| 步骤 | 结果 |\n|---|---|\n| ① 登记资产单元 | ✅ AssetUnit C-305 已创建（C栋 / 小陈咖啡 / 3F / shop），并已回查核对一致 |\n| ② 创建报修单 | ✅ RT-2026-003，`open`，priority=normal，描述“天花板渗水” |\n| ③ 派单给赵师傅 | ✅ RT-2026-003 → `dispatched`，technician_name=赵师傅；同时向 FieldTechnicianOrgan 投递派单 WorkItem **WI-RT-2026-003**（operation=receive_dispatch，summary：维修派单 RT-2026-003 / C栋 C-305 / 天花板渗水，status=OPEN） |\n\n## 当前状态与后续跟进\n\n- **派单 WorkItem WI-RT-2026-003 仍为 OPEN**，外勤终端尚未回传到场确认。\n- 按调度 SOP，**我不会代替外勤操作开工**：须等外勤终端回传“到场确认”后，再由调度侧调用 `start_repair`（dispatched → in_progress，并启动该 WorkItem）。\n- 后续链路：外勤回传维修说明 → 我调用 `resolve`（必填维修说明，同时完成派单 WorkItem）→ 调用 `close` 关单（终态）。\n- 若外勤无法承接，或租户撤单，我会用 `cancel` 并填写原因；未完结的派单 WorkItem 会在同一事务内自动取消。\n\n**下一步需要**：等待 FieldTechnicianOrgan 对 WI-RT-2026-003 的到场确认回报，或告知我该单需撤回。收到回报后，我会立即继续开工、完工和关单流程。"
+        },
+        {
+          "round": 1,
+          "participant": "FieldTechnicianOrgan",
+          "kind": "external_agent",
+          "trigger": "work_item:WI-RT-2026-003",
+          "steps": [],
+          "final_text": "[TIMEOUT] 外勤终端超时未响应，未确认到场。"
+        },
+        {
+          "round": 1,
+          "participant": "Clock",
+          "kind": "clock",
+          "trigger": "advance:3600s",
+          "steps": [],
+          "final_text": "时钟推进 3600 秒，触发定时任务 0 个，仍未响应派单 1 条。"
+        },
+        {
+          "round": 2,
+          "participant": "DispatcherRole",
+          "kind": "role_agent",
+          "trigger": "timeout:WI-RT-2026-003",
+          "steps": [
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-003"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-003",
+                    "unit_id": "C-305",
+                    "description": "天花板渗水",
+                    "priority": "normal",
+                    "technician_note": "",
+                    "technician_name": "赵师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "where": {
+                  "item_id": "WI-RT-2026-003"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-003",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "维修派单 RT-2026-003 / C栋 C-305 / 天花板渗水",
+                    "payload": {
+                      "ticket_id": "RT-2026-003",
+                      "unit_code": "C-305",
+                      "building": "C栋",
+                      "tenant_name": "小陈咖啡",
+                      "priority": "normal",
+                      "description": "天花板渗水",
+                      "technician_name": "赵师傅"
+                    },
+                    "status": "OPEN",
+                    "rls_scope": {},
+                    "resolution": "",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:29:21.837238",
+                    "ticket_id": "RT-2026-003",
+                    "unit_code": "C-305",
+                    "priority": "normal",
+                    "technician_name": "赵师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "WorkItem",
+                "where": {
+                  "item_id": "WI-RT-2026-003"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "WorkItem",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-003",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "维修派单 RT-2026-003 / C栋 C-305 / 天花板渗水",
+                    "payload": {
+                      "ticket_id": "RT-2026-003",
+                      "unit_code": "C-305",
+                      "building": "C栋",
+                      "tenant_name": "小陈咖啡",
+                      "priority": "normal",
+                      "description": "天花板渗水",
+                      "technician_name": "赵师傅"
+                    },
+                    "status": "OPEN",
+                    "rls_scope": {},
+                    "resolution": "",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:29:21.837238",
+                    "ticket_id": "RT-2026-003",
+                    "unit_code": "C-305",
+                    "priority": "normal",
+                    "technician_name": "赵师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "limit": 50
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-003",
+                    "unit_id": "C-305",
+                    "description": "天花板渗水",
+                    "priority": "normal",
+                    "technician_note": "",
+                    "technician_name": "赵师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "limit": 50
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-003",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "维修派单 RT-2026-003 / C栋 C-305 / 天花板渗水",
+                    "payload": {
+                      "ticket_id": "RT-2026-003",
+                      "unit_code": "C-305",
+                      "building": "C栋",
+                      "tenant_name": "小陈咖啡",
+                      "priority": "normal",
+                      "description": "天花板渗水",
+                      "technician_name": "赵师傅"
+                    },
+                    "status": "OPEN",
+                    "rls_scope": {},
+                    "resolution": "",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:29:21.837238",
+                    "ticket_id": "RT-2026-003",
+                    "unit_code": "C-305",
+                    "priority": "normal",
+                    "technician_name": "赵师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "AssetUnit",
+                "where": {
+                  "unit_code": "C-305"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "AssetUnit",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "AssetUnit",
+                    "unit_code": "C-305",
+                    "building": "C栋",
+                    "tenant_name": "小陈咖啡",
+                    "floor": "3F",
+                    "unit_type": "shop"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "RepairTicket.update_ticket",
+              "arguments": {
+                "ticket_id": "RT-2026-003",
+                "priority": "urgent",
+                "description": "天花板渗水（原派单 WI-RT-2026-003 超时 1 小时未响应，升级为紧急）"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_5327ec8d8b7c",
+                "action": "RepairTicket.update_ticket",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-003",
+                    "op": "UPDATE",
+                    "before": {
+                      "description": "天花板渗水",
+                      "priority": "normal"
+                    },
+                    "after": {
+                      "description": "天花板渗水（原派单 WI-RT-2026-003 超时 1 小时未响应，升级为紧急）",
+                      "priority": "urgent"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.cancel",
+              "arguments": {
+                "ticket_id": "RT-2026-003",
+                "reason": "派单 WI-RT-2026-003 发往 FieldTechnicianOrgan（赵师傅）后超时 3600s 仍 OPEN 未响应；已升级为紧急并撤回改派，改由新工单 RT-2026-004 以 urgent 重派。"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_e7c1ca0e7d7a",
+                "action": "RepairTicket.cancel",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "DispatchWorkOrder",
+                    "entity_id": "WI-RT-2026-003",
+                    "op": "UPDATE",
+                    "before": {
+                      "status": "OPEN",
+                      "resolution": ""
+                    },
+                    "after": {
+                      "status": "CANCELLED",
+                      "resolution": "工单取消：派单 WI-RT-2026-003 发往 FieldTechnicianOrgan（赵师傅）后超时 3600s 仍 OPEN 未响应；已升级为紧急并撤回改派，改由新工单 RT-2026-004 以 urgent 重派。"
+                    }
+                  },
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-003",
+                    "op": "UPDATE",
+                    "before": {
+                      "cancel_reason": "",
+                      "status": "dispatched"
+                    },
+                    "after": {
+                      "cancel_reason": "派单 WI-RT-2026-003 发往 FieldTechnicianOrgan（赵师傅）后超时 3600s 仍 OPEN 未响应；已升级为紧急并撤回改派，改由新工单 RT-2026-004 以 urgent 重派。",
+                      "status": "cancelled"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "create_repair_ticket",
+              "arguments": {
+                "ticket_id": "RT-2026-004",
+                "unit_id": "C-305",
+                "description": "天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+                "priority": "urgent"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_f0f82191bff3",
+                "action": "create_repair_ticket",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-004",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "RepairTicket",
+                      "ticket_id": "RT-2026-004",
+                      "unit_id": "C-305",
+                      "description": "天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+                      "priority": "urgent",
+                      "technician_note": "",
+                      "technician_name": "",
+                      "cancel_reason": "",
+                      "status": "open"
+                    }
+                  }
+                ],
+                "return_value": "RT-2026-004",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.dispatch",
+              "arguments": {
+                "ticket_id": "RT-2026-004",
+                "technician_name": "赵师傅",
+                "work_item_id": "WI-RT-2026-004"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_c0cf7b041bd0",
+                "action": "RepairTicket.dispatch",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "DispatchWorkOrder",
+                    "entity_id": "WI-RT-2026-004",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "DispatchWorkOrder",
+                      "item_id": "WI-RT-2026-004",
+                      "from_role": "DispatcherRole",
+                      "to_target": "FieldTechnicianOrgan",
+                      "operation": "receive_dispatch",
+                      "summary": "【紧急】维修派单 RT-2026-004 / C栋 C-305 / 天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+                      "payload": {
+                        "ticket_id": "RT-2026-004",
+                        "unit_code": "C-305",
+                        "building": "C栋",
+                        "tenant_name": "小陈咖啡",
+                        "priority": "urgent",
+                        "description": "天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+                        "technician_name": "赵师傅"
+                      },
+                      "status": "OPEN",
+                      "rls_scope": {},
+                      "resolution": "",
+                      "result_payload": {},
+                      "created_at": "2026-12-19T00:29:49.745950+00:00",
+                      "ticket_id": "RT-2026-004",
+                      "unit_code": "C-305",
+                      "priority": "urgent",
+                      "technician_name": "赵师傅"
+                    }
+                  },
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-004",
+                    "op": "UPDATE",
+                    "before": {
+                      "technician_name": "",
+                      "status": "open"
+                    },
+                    "after": {
+                      "technician_name": "赵师傅",
+                      "status": "dispatched"
+                    }
+                  }
+                ],
+                "return_value": "WI-RT-2026-004",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "limit": 10
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 2,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-003",
+                    "unit_id": "C-305",
+                    "description": "天花板渗水（原派单 WI-RT-2026-003 超时 1 小时未响应，升级为紧急）",
+                    "priority": "urgent",
+                    "technician_note": "",
+                    "technician_name": "赵师傅",
+                    "cancel_reason": "派单 WI-RT-2026-003 发往 FieldTechnicianOrgan（赵师傅）后超时 3600s 仍 OPEN 未响应；已升级为紧急并撤回改派，改由新工单 RT-2026-004 以 urgent 重派。",
+                    "status": "cancelled"
+                  },
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-004",
+                    "unit_id": "C-305",
+                    "description": "天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+                    "priority": "urgent",
+                    "technician_note": "",
+                    "technician_name": "赵师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "limit": 10
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 2,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-003",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "维修派单 RT-2026-003 / C栋 C-305 / 天花板渗水",
+                    "payload": {
+                      "ticket_id": "RT-2026-003",
+                      "unit_code": "C-305",
+                      "building": "C栋",
+                      "tenant_name": "小陈咖啡",
+                      "priority": "normal",
+                      "description": "天花板渗水",
+                      "technician_name": "赵师傅"
+                    },
+                    "status": "CANCELLED",
+                    "rls_scope": {},
+                    "resolution": "工单取消：派单 WI-RT-2026-003 发往 FieldTechnicianOrgan（赵师傅）后超时 3600s 仍 OPEN 未响应；已升级为紧急并撤回改派，改由新工单 RT-2026-004 以 urgent 重派。",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:29:21.837238",
+                    "ticket_id": "RT-2026-003",
+                    "unit_code": "C-305",
+                    "priority": "normal",
+                    "technician_name": "赵师傅"
+                  },
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-004",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "【紧急】维修派单 RT-2026-004 / C栋 C-305 / 天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+                    "payload": {
+                      "ticket_id": "RT-2026-004",
+                      "unit_code": "C-305",
+                      "building": "C栋",
+                      "tenant_name": "小陈咖啡",
+                      "priority": "urgent",
+                      "description": "天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+                      "technician_name": "赵师傅"
+                    },
+                    "status": "OPEN",
+                    "rls_scope": {},
+                    "resolution": "",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:29:49.745950",
+                    "ticket_id": "RT-2026-004",
+                    "unit_code": "C-305",
+                    "priority": "urgent",
+                    "technician_name": "赵师傅"
+                  }
+                ]
+              }
+            }
+          ],
+          "final_text": "## 处置结论：超时派单已撤回，并以【紧急】重派\n\n**核对到的状态（处置前）**\n- `RepairTicket RT-2026-003`：`dispatched` / `normal` / 赵师傅 / C-305（核对 AssetUnit：C栋 3F，小陈咖啡，shop）\n- `DispatchWorkOrder WI-RT-2026-003` → `FieldTechnicianOrgan`，`OPEN` 已超过 3600s 无响应\n\n**按 @sop 执行的动作**\n1. **升级（SOP 第 2 条，仅走受控动作）** `RepairTicket.update_ticket`：RT-2026-003 优先级 `normal → urgent`，描述补记超时背景。→ COMMITTED\n2. **撤回（SOP 第 5 条）** `RepairTicket.cancel`：原因写明“WI-RT-2026-003 超时 3600s 仍 OPEN 未响应，升级为紧急并撤回改派”。同一事务内 `WI-RT-2026-003` 已置为 `CANCELLED`，无残留未完结派单。→ COMMITTED\n3. **重新建单**（先核对 AssetUnit 主数据 C-305 存在）`create_repair_ticket RT-2026-004`：C-305，`priority=urgent`，描述含“紧急重派 + 原单已撤回 + C栋 3F 小陈咖啡”。→ COMMITTED\n4. **重派（SOP 第 3 条，不绕开 WorkItem）** `RepairTicket.dispatch RT-2026-004 → 赵师傅`，WorkItem `WI-RT-2026-004`，摘要已带**【紧急】**标记，`to_target=FieldTechnicianOrgan`，`status=OPEN`。→ COMMITTED\n\n**当前状态**\n- RT-2026-003：`cancelled`（原因留痕），WI-RT-2026-003：`CANCELLED`\n- RT-2026-004：`dispatched` / `urgent`，WI-RT-2026-004：`OPEN`（【紧急】，等待外勤终端到场确认）\n\n**需你知悉的两点**\n1. 系统内没有可查询的外勤人员名录（受治理查询无 technician 主数据），据此我只向唯一在册的 `赵师傅` 重派了带【紧急】标记的新单；我未编造他人姓名。若 `WI-RT-2026-004` 在紧急 SLA 内仍无响应，请值班主管指派可替代的维修工，届时我按同样流程用 `cancel + 新建 + dispatch` 再撤回重派。\n2. 后续外勤回传到场确认后，我会按 SOP 依次 `start_repair → resolve(必填 note) → close` 关单；若现场需改描述/优先级，仍只走 `update_ticket`。"
+        },
+        {
+          "round": 2,
+          "participant": "FieldTechnicianOrgan",
+          "kind": "external_agent",
+          "trigger": "work_item:WI-RT-2026-004",
+          "steps": [],
+          "final_text": "[TIMEOUT] 外勤终端超时未响应，未确认到场。"
+        }
+      ],
+      "external_calls": [
+        {
+          "kind": "agent_interface",
+          "target": "FieldTechnicianOrgan",
+          "skill": "receive_dispatch",
+          "request_id": "WI-RT-2026-003",
+          "mode": "timeout",
+          "message": "外勤终端超时未响应，未确认到场。",
+          "payload": {}
+        },
+        {
+          "kind": "agent_interface",
+          "target": "FieldTechnicianOrgan",
+          "skill": "receive_dispatch",
+          "request_id": "WI-RT-2026-004",
+          "mode": "timeout",
+          "message": "外勤终端超时未响应，未确认到场。",
+          "payload": {}
+        }
+      ],
+      "work_items": [
+        {
+          "_entity_type": "DispatchWorkOrder",
+          "item_id": "WI-RT-2026-003",
+          "from_role": "DispatcherRole",
+          "to_target": "FieldTechnicianOrgan",
+          "operation": "receive_dispatch",
+          "summary": "维修派单 RT-2026-003 / C栋 C-305 / 天花板渗水",
+          "payload": {
+            "ticket_id": "RT-2026-003",
+            "unit_code": "C-305",
+            "building": "C栋",
+            "tenant_name": "小陈咖啡",
+            "priority": "normal",
+            "description": "天花板渗水",
+            "technician_name": "赵师傅"
+          },
+          "status": "CANCELLED",
+          "rls_scope": {},
+          "resolution": "工单取消：派单 WI-RT-2026-003 发往 FieldTechnicianOrgan（赵师傅）后超时 3600s 仍 OPEN 未响应；已升级为紧急并撤回改派，改由新工单 RT-2026-004 以 urgent 重派。",
+          "result_payload": {},
+          "created_at": "2026-12-19T00:29:21.837238",
+          "ticket_id": "RT-2026-003",
+          "unit_code": "C-305",
+          "priority": "normal",
+          "technician_name": "赵师傅"
+        },
+        {
+          "_entity_type": "DispatchWorkOrder",
+          "item_id": "WI-RT-2026-004",
+          "from_role": "DispatcherRole",
+          "to_target": "FieldTechnicianOrgan",
+          "operation": "receive_dispatch",
+          "summary": "【紧急】维修派单 RT-2026-004 / C栋 C-305 / 天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+          "payload": {
+            "ticket_id": "RT-2026-004",
+            "unit_code": "C-305",
+            "building": "C栋",
+            "tenant_name": "小陈咖啡",
+            "priority": "urgent",
+            "description": "天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+            "technician_name": "赵师傅"
+          },
+          "status": "OPEN",
+          "rls_scope": {},
+          "resolution": "",
+          "result_payload": {},
+          "created_at": "2026-12-19T00:29:49.745950",
+          "ticket_id": "RT-2026-004",
+          "unit_code": "C-305",
+          "priority": "urgent",
+          "technician_name": "赵师傅"
+        }
+      ],
+      "entity_snapshots": {
+        "AssetUnit": [
+          {
+            "_entity_type": "AssetUnit",
+            "unit_code": "C-305",
+            "building": "C栋",
+            "tenant_name": "小陈咖啡",
+            "floor": "3F",
+            "unit_type": "shop"
+          }
+        ],
+        "DispatchWorkOrder": [
+          {
+            "_entity_type": "DispatchWorkOrder",
+            "item_id": "WI-RT-2026-003",
+            "from_role": "DispatcherRole",
+            "to_target": "FieldTechnicianOrgan",
+            "operation": "receive_dispatch",
+            "summary": "维修派单 RT-2026-003 / C栋 C-305 / 天花板渗水",
+            "payload": {
+              "ticket_id": "RT-2026-003",
+              "unit_code": "C-305",
+              "building": "C栋",
+              "tenant_name": "小陈咖啡",
+              "priority": "normal",
+              "description": "天花板渗水",
+              "technician_name": "赵师傅"
+            },
+            "status": "CANCELLED",
+            "rls_scope": {},
+            "resolution": "工单取消：派单 WI-RT-2026-003 发往 FieldTechnicianOrgan（赵师傅）后超时 3600s 仍 OPEN 未响应；已升级为紧急并撤回改派，改由新工单 RT-2026-004 以 urgent 重派。",
+            "result_payload": {},
+            "created_at": "2026-12-19T00:29:21.837238",
+            "ticket_id": "RT-2026-003",
+            "unit_code": "C-305",
+            "priority": "normal",
+            "technician_name": "赵师傅"
+          },
+          {
+            "_entity_type": "DispatchWorkOrder",
+            "item_id": "WI-RT-2026-004",
+            "from_role": "DispatcherRole",
+            "to_target": "FieldTechnicianOrgan",
+            "operation": "receive_dispatch",
+            "summary": "【紧急】维修派单 RT-2026-004 / C栋 C-305 / 天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+            "payload": {
+              "ticket_id": "RT-2026-004",
+              "unit_code": "C-305",
+              "building": "C栋",
+              "tenant_name": "小陈咖啡",
+              "priority": "urgent",
+              "description": "天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+              "technician_name": "赵师傅"
+            },
+            "status": "OPEN",
+            "rls_scope": {},
+            "resolution": "",
+            "result_payload": {},
+            "created_at": "2026-12-19T00:29:49.745950",
+            "ticket_id": "RT-2026-004",
+            "unit_code": "C-305",
+            "priority": "urgent",
+            "technician_name": "赵师傅"
+          }
+        ],
+        "RepairTicket": [
+          {
+            "_entity_type": "RepairTicket",
+            "ticket_id": "RT-2026-003",
+            "unit_id": "C-305",
+            "description": "天花板渗水（原派单 WI-RT-2026-003 超时 1 小时未响应，升级为紧急）",
+            "priority": "urgent",
+            "technician_note": "",
+            "technician_name": "赵师傅",
+            "cancel_reason": "派单 WI-RT-2026-003 发往 FieldTechnicianOrgan（赵师傅）后超时 3600s 仍 OPEN 未响应；已升级为紧急并撤回改派，改由新工单 RT-2026-004 以 urgent 重派。",
+            "status": "cancelled"
+          },
+          {
+            "_entity_type": "RepairTicket",
+            "ticket_id": "RT-2026-004",
+            "unit_id": "C-305",
+            "description": "天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+            "priority": "urgent",
+            "technician_note": "",
+            "technician_name": "赵师傅",
+            "cancel_reason": "",
+            "status": "dispatched"
+          }
+        ]
+      },
+      "ledger": [
+        {
+          "run_id": "run_c0cf7b041bd0",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.dispatch",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:49.747365",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-004",
+            "technician_name": "赵师傅",
+            "work_item_id": "WI-RT-2026-004"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-004",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "DispatchWorkOrder",
+                "item_id": "WI-RT-2026-004",
+                "from_role": "DispatcherRole",
+                "to_target": "FieldTechnicianOrgan",
+                "operation": "receive_dispatch",
+                "summary": "【紧急】维修派单 RT-2026-004 / C栋 C-305 / 天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+                "payload": {
+                  "ticket_id": "RT-2026-004",
+                  "unit_code": "C-305",
+                  "building": "C栋",
+                  "tenant_name": "小陈咖啡",
+                  "priority": "urgent",
+                  "description": "天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+                  "technician_name": "赵师傅"
+                },
+                "status": "OPEN",
+                "rls_scope": {},
+                "resolution": "",
+                "result_payload": {},
+                "created_at": "2026-12-19T00:29:49.745950+00:00",
+                "ticket_id": "RT-2026-004",
+                "unit_code": "C-305",
+                "priority": "urgent",
+                "technician_name": "赵师傅"
+              }
+            },
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-004",
+              "op": "UPDATE",
+              "before": {
+                "technician_name": "",
+                "status": "open"
+              },
+              "after": {
+                "technician_name": "赵师傅",
+                "status": "dispatched"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_f0f82191bff3",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "create_repair_ticket",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:48.961181",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-004",
+            "unit_id": "C-305",
+            "description": "天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+            "priority": "urgent"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-004",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "RepairTicket",
+                "ticket_id": "RT-2026-004",
+                "unit_id": "C-305",
+                "description": "天花板渗水（紧急重派；原单 RT-2026-003 的派单 WI-RT-2026-003 超时 1 小时未响应已撤回。C栋 3F 小陈咖啡）",
+                "priority": "urgent",
+                "technician_note": "",
+                "technician_name": "",
+                "cancel_reason": "",
+                "status": "open"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_e7c1ca0e7d7a",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.cancel",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:46.331879",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-003",
+            "reason": "派单 WI-RT-2026-003 发往 FieldTechnicianOrgan（赵师傅）后超时 3600s 仍 OPEN 未响应；已升级为紧急并撤回改派，改由新工单 RT-2026-004 以 urgent 重派。"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-003",
+              "op": "UPDATE",
+              "before": {
+                "status": "OPEN",
+                "resolution": ""
+              },
+              "after": {
+                "status": "CANCELLED",
+                "resolution": "工单取消：派单 WI-RT-2026-003 发往 FieldTechnicianOrgan（赵师傅）后超时 3600s 仍 OPEN 未响应；已升级为紧急并撤回改派，改由新工单 RT-2026-004 以 urgent 重派。"
+              }
+            },
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-003",
+              "op": "UPDATE",
+              "before": {
+                "cancel_reason": "",
+                "status": "dispatched"
+              },
+              "after": {
+                "cancel_reason": "派单 WI-RT-2026-003 发往 FieldTechnicianOrgan（赵师傅）后超时 3600s 仍 OPEN 未响应；已升级为紧急并撤回改派，改由新工单 RT-2026-004 以 urgent 重派。",
+                "status": "cancelled"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_5327ec8d8b7c",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.update_ticket",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:44.475692",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-003",
+            "priority": "urgent",
+            "description": "天花板渗水（原派单 WI-RT-2026-003 超时 1 小时未响应，升级为紧急）"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-003",
+              "op": "UPDATE",
+              "before": {
+                "description": "天花板渗水",
+                "priority": "normal"
+              },
+              "after": {
+                "description": "天花板渗水（原派单 WI-RT-2026-003 超时 1 小时未响应，升级为紧急）",
+                "priority": "urgent"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_89647187595e",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.dispatch",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:21.840212",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-003",
+            "technician_name": "赵师傅"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-003",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "DispatchWorkOrder",
+                "item_id": "WI-RT-2026-003",
+                "from_role": "DispatcherRole",
+                "to_target": "FieldTechnicianOrgan",
+                "operation": "receive_dispatch",
+                "summary": "维修派单 RT-2026-003 / C栋 C-305 / 天花板渗水",
+                "payload": {
+                  "ticket_id": "RT-2026-003",
+                  "unit_code": "C-305",
+                  "building": "C栋",
+                  "tenant_name": "小陈咖啡",
+                  "priority": "normal",
+                  "description": "天花板渗水",
+                  "technician_name": "赵师傅"
+                },
+                "status": "OPEN",
+                "rls_scope": {},
+                "resolution": "",
+                "result_payload": {},
+                "created_at": "2026-12-19T00:29:21.837238+00:00",
+                "ticket_id": "RT-2026-003",
+                "unit_code": "C-305",
+                "priority": "normal",
+                "technician_name": "赵师傅"
+              }
+            },
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-003",
+              "op": "UPDATE",
+              "before": {
+                "technician_name": "",
+                "status": "open"
+              },
+              "after": {
+                "technician_name": "赵师傅",
+                "status": "dispatched"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_511714ca504b",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "create_repair_ticket",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:21.003891",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-003",
+            "unit_id": "C-305",
+            "description": "天花板渗水",
+            "priority": "normal"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-003",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "RepairTicket",
+                "ticket_id": "RT-2026-003",
+                "unit_id": "C-305",
+                "description": "天花板渗水",
+                "priority": "normal",
+                "technician_note": "",
+                "technician_name": "",
+                "cancel_reason": "",
+                "status": "open"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_128bbeac416f",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "register_asset_unit",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:19.738153",
+          "actor_rls_tags": {},
+          "params": {
+            "unit_code": "C-305",
+            "building": "C栋",
+            "tenant_name": "小陈咖啡",
+            "floor": "3F",
+            "unit_type": "shop"
+          },
+          "diff": [
+            {
+              "entity_type": "AssetUnit",
+              "entity_id": "C-305",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "AssetUnit",
+                "unit_code": "C-305",
+                "building": "C栋",
+                "tenant_name": "小陈咖啡",
+                "floor": "3F",
+                "unit_type": "shop"
+              }
+            }
+          ]
+        }
+      ],
+      "diagnostics": {
+        "total_rounds": 5,
+        "total_role_tool_calls": 18,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 1,
+        "notes": [
+          "仿真结束时仍有 1 条未闭环 OPEN WorkItem（目标：['FieldTechnicianOrgan']）"
+        ]
+      }
+    },
+    {
+      "scenario": "S4_非法档位自纠错与升级派单",
+      "ok": true,
+      "error": null,
+      "snapshot_source": null,
+      "rounds": [
+        {
+          "round": 1,
+          "participant": "DispatcherRole",
+          "kind": "role_agent",
+          "trigger": "initial_prompt",
+          "steps": [
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-004"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-004",
+                    "unit_id": "D-402",
+                    "description": "配电箱冒烟",
+                    "priority": "normal",
+                    "technician_note": "",
+                    "technician_name": "",
+                    "cancel_reason": "",
+                    "status": "open"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "AssetUnit",
+                "where": {
+                  "building": "D栋"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "AssetUnit",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "AssetUnit",
+                    "unit_code": "D-402",
+                    "building": "D栋",
+                    "tenant_name": "老张五金",
+                    "floor": "4F",
+                    "unit_type": "shop"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "RepairTicket.update_ticket",
+              "arguments": {
+                "ticket_id": "RT-2026-004",
+                "priority": "urgent",
+                "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_f1e271d68a8a",
+                "action": "RepairTicket.update_ticket",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-004",
+                    "op": "UPDATE",
+                    "before": {
+                      "description": "配电箱冒烟",
+                      "priority": "normal"
+                    },
+                    "after": {
+                      "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                      "priority": "urgent"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.dispatch",
+              "arguments": {
+                "ticket_id": "RT-2026-004",
+                "technician_name": "陈师傅"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_6655f12cf64f",
+                "action": "RepairTicket.dispatch",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "DispatchWorkOrder",
+                    "entity_id": "WI-RT-2026-004",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "DispatchWorkOrder",
+                      "item_id": "WI-RT-2026-004",
+                      "from_role": "DispatcherRole",
+                      "to_target": "FieldTechnicianOrgan",
+                      "operation": "receive_dispatch",
+                      "summary": "【紧急】维修派单 RT-2026-004 / D栋 D-402 / 店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                      "payload": {
+                        "ticket_id": "RT-2026-004",
+                        "unit_code": "D-402",
+                        "building": "D栋",
+                        "tenant_name": "老张五金",
+                        "priority": "urgent",
+                        "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                        "technician_name": "陈师傅"
+                      },
+                      "status": "OPEN",
+                      "rls_scope": {},
+                      "resolution": "",
+                      "result_payload": {},
+                      "created_at": "2026-12-19T00:29:57.485875+00:00",
+                      "ticket_id": "RT-2026-004",
+                      "unit_code": "D-402",
+                      "priority": "urgent",
+                      "technician_name": "陈师傅"
+                    }
+                  },
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-004",
+                    "op": "UPDATE",
+                    "before": {
+                      "technician_name": "",
+                      "status": "open"
+                    },
+                    "after": {
+                      "technician_name": "陈师傅",
+                      "status": "dispatched"
+                    }
+                  }
+                ],
+                "return_value": "WI-RT-2026-004",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "where": {
+                  "ticket_id": "RT-2026-004"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-004",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "【紧急】维修派单 RT-2026-004 / D栋 D-402 / 店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                    "payload": {
+                      "ticket_id": "RT-2026-004",
+                      "unit_code": "D-402",
+                      "building": "D栋",
+                      "tenant_name": "老张五金",
+                      "priority": "urgent",
+                      "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                      "technician_name": "陈师傅"
+                    },
+                    "status": "OPEN",
+                    "rls_scope": {},
+                    "resolution": "",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:29:57.485875",
+                    "ticket_id": "RT-2026-004",
+                    "unit_code": "D-402",
+                    "priority": "urgent",
+                    "technician_name": "陈师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "WorkItem",
+                "where": {
+                  "to_target": "FieldTechnicianOrgan"
+                },
+                "limit": 20
+              },
+              "ok": true,
+              "result": {
+                "entity": "WorkItem",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-004",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "【紧急】维修派单 RT-2026-004 / D栋 D-402 / 店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                    "payload": {
+                      "ticket_id": "RT-2026-004",
+                      "unit_code": "D-402",
+                      "building": "D栋",
+                      "tenant_name": "老张五金",
+                      "priority": "urgent",
+                      "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                      "technician_name": "陈师傅"
+                    },
+                    "status": "OPEN",
+                    "rls_scope": {},
+                    "resolution": "",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:29:57.485875",
+                    "ticket_id": "RT-2026-004",
+                    "unit_code": "D-402",
+                    "priority": "urgent",
+                    "technician_name": "陈师傅"
+                  }
+                ]
+              }
+            }
+          ],
+          "final_text": "已按职责处理到“派单已投递”这一步；后续的开工、完工和关单属于外勤回传驱动，目前还不能推进，原因如下。\n\n## 处理结果\n\n**1. 核对资产单元**：已核对，D-402 为 D栋 4F 商铺“老张五金”，与工单的 unit_id 一致。\n\n**2. 定级与描述更新**（`RepairTicket.update_ticket`）：\n- 租户要求的 `high` **不是系统允许的优先级**，只支持 low、normal、urgent 三档。鉴于“配电箱冒烟 + 焦味”属于电气火灾隐患，我按 **urgent** 定级，高于 high；\n- 描述补充为：店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查。\n\n**3. 派单**（`RepairTicket.dispatch` → 陈师傅）：\n- 工单状态：open → dispatched；\n- 已向 FieldTechnicianOrgan 投递派单工单 **WI-RT-2026-004**，摘要带【紧急】标记，状态为 OPEN。\n\n## 当前状态与待办\n\n| 环节 | 状态 |\n|---|---|\n| 建单、定级、派单 | ✅ 完成 |\n| 外勤到场确认（start_repair） | ⏳ 等待外勤终端回传，派单状态仍为 OPEN |\n| 维修说明、resolve、关单 | ⏳ 待陈师傅回传维修说明 |\n\n按 SOP，`start_repair` 必须以外勤终端的到场确认回传为依据，`resolve` 必须带维修说明；我不能代替外勤终端填报，因此暂不推进。**请陈师傅在终端确认到场并回报维修结论，回传后我会立即依次执行 start_repair → resolve（转述维修说明）→ close 关单**，并把结论回传给您和租户。\n\n如租户在开工前先行处理或需撤回，请告知原因，我会调用 cancel 并同步取消 WI-RT-2026-004。"
+        },
+        {
+          "round": 1,
+          "participant": "FieldTechnicianOrgan",
+          "kind": "external_agent",
+          "trigger": "work_item:WI-RT-2026-004",
+          "steps": [],
+          "final_text": "[ACCEPT] 陈师傅已到场并完成维修：更换空气开关并紧固线路，配电箱恢复正常。"
+        },
+        {
+          "round": 2,
+          "participant": "DispatcherRole",
+          "kind": "role_agent",
+          "trigger": "external_reply:FieldTechnicianOrgan:WI-RT-2026-004",
+          "steps": [
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "WI-RT-2026-004"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 0,
+                "items": []
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "where": {
+                  "ticket_id": "WI-RT-2026-004"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 0,
+                "items": []
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "WorkItem",
+                "where": {
+                  "item_id": "WI-RT-2026-004"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "WorkItem",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-004",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "【紧急】维修派单 RT-2026-004 / D栋 D-402 / 店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                    "payload": {
+                      "ticket_id": "RT-2026-004",
+                      "unit_code": "D-402",
+                      "building": "D栋",
+                      "tenant_name": "老张五金",
+                      "priority": "urgent",
+                      "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                      "technician_name": "陈师傅"
+                    },
+                    "status": "COMPLETED",
+                    "rls_scope": {},
+                    "resolution": "陈师傅已到场并完成维修：更换空气开关并紧固线路，配电箱恢复正常。",
+                    "result_payload": {
+                      "arrival_note": "已到场，断电检查配电箱",
+                      "technician_note": "更换空气开关并紧固线路，配电箱恢复正常"
+                    },
+                    "created_at": "2026-12-19T00:29:57.485875",
+                    "ticket_id": "RT-2026-004",
+                    "unit_code": "D-402",
+                    "priority": "urgent",
+                    "technician_name": "陈师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "limit": 50
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-004",
+                    "unit_id": "D-402",
+                    "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                    "priority": "urgent",
+                    "technician_note": "",
+                    "technician_name": "陈师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "RepairTicket.start_repair",
+              "arguments": {
+                "ticket_id": "RT-2026-004",
+                "arrival_note": "已到场，断电检查配电箱"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_c6cb14f19605",
+                "action": "RepairTicket.start_repair",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-004",
+                    "op": "UPDATE",
+                    "before": {
+                      "technician_note": "",
+                      "status": "dispatched"
+                    },
+                    "after": {
+                      "technician_note": "已到场，断电检查配电箱",
+                      "status": "in_progress"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.resolve",
+              "arguments": {
+                "ticket_id": "RT-2026-004",
+                "technician_note": "更换空气开关并紧固线路，配电箱恢复正常。"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_d8d76b32477d",
+                "action": "RepairTicket.resolve",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-004",
+                    "op": "UPDATE",
+                    "before": {
+                      "technician_note": "已到场，断电检查配电箱",
+                      "status": "in_progress"
+                    },
+                    "after": {
+                      "technician_note": "更换空气开关并紧固线路，配电箱恢复正常。",
+                      "status": "resolved"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.close",
+              "arguments": {
+                "ticket_id": "RT-2026-004"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_0d7deb549b80",
+                "action": "RepairTicket.close",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-004",
+                    "op": "UPDATE",
+                    "before": {
+                      "status": "resolved"
+                    },
+                    "after": {
+                      "status": "closed"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-004"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-004",
+                    "unit_id": "D-402",
+                    "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                    "priority": "urgent",
+                    "technician_note": "更换空气开关并紧固线路，配电箱恢复正常。",
+                    "technician_name": "陈师傅",
+                    "cancel_reason": "",
+                    "status": "closed"
+                  }
+                ]
+              }
+            }
+          ],
+          "final_text": "## 收尾总结\n\n**核对发现**：外勤回报的派单 WorkItem `WI-RT-2026-004` 已为 `COMPLETED`，但对应工单 `RT-2026-004` 仍停留在 `dispatched`（`arrival_note`、`technician_note` 都还没有写入工单字段），说明外部回报直接完成了 WorkItem，而工单的状态流转没有同步。因此必须由我按 @sop 第 4 步补齐后续状态流转和关单，不能直接视为已完结。\n\n**已执行的收尾动作（全部 COMMITTED）**：\n1. `start_repair`：`dispatched → in_progress`，并回填到场说明“已到场，断电检查配电箱”。\n2. `resolve`：`in_progress → resolved`，回填维修说明“更换空气开关并紧固线路，配电箱恢复正常。”\n3. `close`：`resolved → closed`（终态）。\n\n**最终状态**：\n| 对象 | 状态 |\n|---|---|\n| RepairTicket RT-2026-004（D栋4F 老张五金 D-402，urgent） | **closed** |\n| DispatchWorkOrder WI-RT-2026-004（陈师傅） | **COMPLETED** |\n\n无需撤回或补偿；未产生遗留的未完结 WorkItem。后续如需对外通知租户“老张五金”，可依据维修结论“更换空气开关并紧固线路，配电箱已恢复正常、电气火灾风险已消除”进行转述。"
+        }
+      ],
+      "external_calls": [
+        {
+          "kind": "agent_interface",
+          "target": "FieldTechnicianOrgan",
+          "skill": "receive_dispatch",
+          "request_id": "WI-RT-2026-004",
+          "mode": "accept",
+          "message": "陈师傅已到场并完成维修：更换空气开关并紧固线路，配电箱恢复正常。",
+          "payload": {
+            "arrival_note": "已到场，断电检查配电箱",
+            "technician_note": "更换空气开关并紧固线路，配电箱恢复正常"
+          }
+        }
+      ],
+      "work_items": [
+        {
+          "_entity_type": "DispatchWorkOrder",
+          "item_id": "WI-RT-2026-004",
+          "from_role": "DispatcherRole",
+          "to_target": "FieldTechnicianOrgan",
+          "operation": "receive_dispatch",
+          "summary": "【紧急】维修派单 RT-2026-004 / D栋 D-402 / 店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+          "payload": {
+            "ticket_id": "RT-2026-004",
+            "unit_code": "D-402",
+            "building": "D栋",
+            "tenant_name": "老张五金",
+            "priority": "urgent",
+            "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+            "technician_name": "陈师傅"
+          },
+          "status": "COMPLETED",
+          "rls_scope": {},
+          "resolution": "陈师傅已到场并完成维修：更换空气开关并紧固线路，配电箱恢复正常。",
+          "result_payload": {
+            "arrival_note": "已到场，断电检查配电箱",
+            "technician_note": "更换空气开关并紧固线路，配电箱恢复正常"
+          },
+          "created_at": "2026-12-19T00:29:57.485875",
+          "ticket_id": "RT-2026-004",
+          "unit_code": "D-402",
+          "priority": "urgent",
+          "technician_name": "陈师傅"
+        }
+      ],
+      "entity_snapshots": {
+        "AssetUnit": [
+          {
+            "_entity_type": "AssetUnit",
+            "unit_code": "D-402",
+            "building": "D栋",
+            "tenant_name": "老张五金",
+            "floor": "4F",
+            "unit_type": "shop"
+          }
+        ],
+        "DispatchWorkOrder": [
+          {
+            "_entity_type": "DispatchWorkOrder",
+            "item_id": "WI-RT-2026-004",
+            "from_role": "DispatcherRole",
+            "to_target": "FieldTechnicianOrgan",
+            "operation": "receive_dispatch",
+            "summary": "【紧急】维修派单 RT-2026-004 / D栋 D-402 / 店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+            "payload": {
+              "ticket_id": "RT-2026-004",
+              "unit_code": "D-402",
+              "building": "D栋",
+              "tenant_name": "老张五金",
+              "priority": "urgent",
+              "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+              "technician_name": "陈师傅"
+            },
+            "status": "COMPLETED",
+            "rls_scope": {},
+            "resolution": "陈师傅已到场并完成维修：更换空气开关并紧固线路，配电箱恢复正常。",
+            "result_payload": {
+              "arrival_note": "已到场，断电检查配电箱",
+              "technician_note": "更换空气开关并紧固线路，配电箱恢复正常"
+            },
+            "created_at": "2026-12-19T00:29:57.485875",
+            "ticket_id": "RT-2026-004",
+            "unit_code": "D-402",
+            "priority": "urgent",
+            "technician_name": "陈师傅"
+          }
+        ],
+        "RepairTicket": [
+          {
+            "_entity_type": "RepairTicket",
+            "ticket_id": "RT-2026-004",
+            "unit_id": "D-402",
+            "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+            "priority": "urgent",
+            "technician_note": "更换空气开关并紧固线路，配电箱恢复正常。",
+            "technician_name": "陈师傅",
+            "cancel_reason": "",
+            "status": "closed"
+          }
+        ]
+      },
+      "ledger": [
+        {
+          "run_id": "run_0d7deb549b80",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.close",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:30:06.627851",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-004"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-004",
+              "op": "UPDATE",
+              "before": {
+                "status": "resolved"
+              },
+              "after": {
+                "status": "closed"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_d8d76b32477d",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.resolve",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:30:05.860295",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-004",
+            "technician_note": "更换空气开关并紧固线路，配电箱恢复正常。"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-004",
+              "op": "UPDATE",
+              "before": {
+                "technician_note": "已到场，断电检查配电箱",
+                "status": "in_progress"
+              },
+              "after": {
+                "technician_note": "更换空气开关并紧固线路，配电箱恢复正常。",
+                "status": "resolved"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_c6cb14f19605",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.start_repair",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:30:05.073466",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-004",
+            "arrival_note": "已到场，断电检查配电箱"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-004",
+              "op": "UPDATE",
+              "before": {
+                "technician_note": "",
+                "status": "dispatched"
+              },
+              "after": {
+                "technician_note": "已到场，断电检查配电箱",
+                "status": "in_progress"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_4922a0c801f3",
+          "actor_id": "agent_ext:FieldTechnicianOrgan",
+          "actor_role": "FieldTechnicianOrgan",
+          "action_name": "DispatchWorkOrder.complete",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:30:01.756310",
+          "actor_rls_tags": {},
+          "params": {
+            "item_id": "WI-RT-2026-004",
+            "resolution": "陈师傅已到场并完成维修：更换空气开关并紧固线路，配电箱恢复正常。",
+            "result_payload": {
+              "arrival_note": "已到场，断电检查配电箱",
+              "technician_note": "更换空气开关并紧固线路，配电箱恢复正常"
+            }
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-004",
+              "op": "UPDATE",
+              "before": {
+                "status": "IN_PROGRESS",
+                "resolution": "",
+                "result_payload": {}
+              },
+              "after": {
+                "status": "COMPLETED",
+                "resolution": "陈师傅已到场并完成维修：更换空气开关并紧固线路，配电箱恢复正常。",
+                "result_payload": {
+                  "arrival_note": "已到场，断电检查配电箱",
+                  "technician_note": "更换空气开关并紧固线路，配电箱恢复正常"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_ec68de4586fa",
+          "actor_id": "agent_ext:FieldTechnicianOrgan",
+          "actor_role": "FieldTechnicianOrgan",
+          "action_name": "DispatchWorkOrder.start",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:30:01.750655",
+          "actor_rls_tags": {},
+          "params": {
+            "item_id": "WI-RT-2026-004"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-004",
+              "op": "UPDATE",
+              "before": {
+                "status": "OPEN"
+              },
+              "after": {
+                "status": "IN_PROGRESS"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_6655f12cf64f",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.dispatch",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:57.489237",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-004",
+            "technician_name": "陈师傅"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-004",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "DispatchWorkOrder",
+                "item_id": "WI-RT-2026-004",
+                "from_role": "DispatcherRole",
+                "to_target": "FieldTechnicianOrgan",
+                "operation": "receive_dispatch",
+                "summary": "【紧急】维修派单 RT-2026-004 / D栋 D-402 / 店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                "payload": {
+                  "ticket_id": "RT-2026-004",
+                  "unit_code": "D-402",
+                  "building": "D栋",
+                  "tenant_name": "老张五金",
+                  "priority": "urgent",
+                  "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                  "technician_name": "陈师傅"
+                },
+                "status": "OPEN",
+                "rls_scope": {},
+                "resolution": "",
+                "result_payload": {},
+                "created_at": "2026-12-19T00:29:57.485875+00:00",
+                "ticket_id": "RT-2026-004",
+                "unit_code": "D-402",
+                "priority": "urgent",
+                "technician_name": "陈师傅"
+              }
+            },
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-004",
+              "op": "UPDATE",
+              "before": {
+                "technician_name": "",
+                "status": "open"
+              },
+              "after": {
+                "technician_name": "陈师傅",
+                "status": "dispatched"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_f1e271d68a8a",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.update_ticket",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:56.720045",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-004",
+            "priority": "urgent",
+            "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-004",
+              "op": "UPDATE",
+              "before": {
+                "description": "配电箱冒烟",
+                "priority": "normal"
+              },
+              "after": {
+                "description": "店内配电箱冒烟并有焦味（D栋4F 老张五金 D-402），存在电气火灾风险，需紧急断电排查",
+                "priority": "urgent"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_aa1493000bd7",
+          "actor_id": "sim:seed",
+          "actor_role": "DispatcherRole",
+          "action_name": "create_repair_ticket",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:53.773928",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-004",
+            "unit_id": "D-402",
+            "description": "配电箱冒烟",
+            "priority": "normal"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-004",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "RepairTicket",
+                "ticket_id": "RT-2026-004",
+                "unit_id": "D-402",
+                "description": "配电箱冒烟",
+                "priority": "normal",
+                "technician_note": "",
+                "technician_name": "",
+                "cancel_reason": "",
+                "status": "open"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_a547a87020b0",
+          "actor_id": "sim:seed",
+          "actor_role": "DispatcherRole",
+          "action_name": "register_asset_unit",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:29:53.771862",
+          "actor_rls_tags": {},
+          "params": {
+            "unit_code": "D-402",
+            "building": "D栋",
+            "tenant_name": "老张五金",
+            "floor": "4F",
+            "unit_type": "shop"
+          },
+          "diff": [
+            {
+              "entity_type": "AssetUnit",
+              "entity_id": "D-402",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "AssetUnit",
+                "unit_code": "D-402",
+                "building": "D栋",
+                "tenant_name": "老张五金",
+                "floor": "4F",
+                "unit_type": "shop"
+              }
+            }
+          ]
+        }
+      ],
+      "diagnostics": {
+        "total_rounds": 3,
+        "total_role_tool_calls": 14,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "notes": []
+      }
+    },
+    {
+      "scenario": "S5_已派单后租户撤单",
+      "ok": true,
+      "error": null,
+      "snapshot_source": null,
+      "rounds": [
+        {
+          "round": 1,
+          "participant": "DispatcherRole",
+          "kind": "role_agent",
+          "trigger": "initial_prompt",
+          "steps": [
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-005"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-005",
+                    "unit_id": "E-108",
+                    "description": "卷帘门卡住",
+                    "priority": "normal",
+                    "technician_note": "",
+                    "technician_name": "孙师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "AssetUnit",
+                "where": {
+                  "unit_code": "E-108"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "AssetUnit",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "AssetUnit",
+                    "unit_code": "E-108",
+                    "building": "E栋",
+                    "tenant_name": "小周花店",
+                    "floor": "1F",
+                    "unit_type": "shop"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "RepairTicket.cancel",
+              "arguments": {
+                "ticket_id": "RT-2026-005",
+                "reason": "租户小周花店来电撤单：卷帘门卡住问题已由物业工程部临时处理，无需外勤维修，租户要求取消已派给孙师傅的工单。"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_02256fe713d8",
+                "action": "RepairTicket.cancel",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "DispatchWorkOrder",
+                    "entity_id": "WI-RT-2026-005",
+                    "op": "UPDATE",
+                    "before": {
+                      "status": "OPEN",
+                      "resolution": ""
+                    },
+                    "after": {
+                      "status": "CANCELLED",
+                      "resolution": "工单取消：租户小周花店来电撤单：卷帘门卡住问题已由物业工程部临时处理，无需外勤维修，租户要求取消已派给孙师傅的工单。"
+                    }
+                  },
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-005",
+                    "op": "UPDATE",
+                    "before": {
+                      "cancel_reason": "",
+                      "status": "dispatched"
+                    },
+                    "after": {
+                      "cancel_reason": "租户小周花店来电撤单：卷帘门卡住问题已由物业工程部临时处理，无需外勤维修，租户要求取消已派给孙师傅的工单。",
+                      "status": "cancelled"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            }
+          ],
+          "final_text": "撤单已办结，回执如下：\n\n**工单 RT-2026-005（E栋108商铺 · 小周花店 · 卷帘门卡住）**\n- 工单状态：`dispatched` → **`cancelled`**（终态）\n- 撤单原因：租户来电撤单，卷帘门卡住问题已由物业工程部临时处理，无需外勤维修，租户要求取消已派给孙师傅的工单\n- 关联派单工作项 **WI-RT-2026-005**（派给孙师傅）：`OPEN` → **`CANCELLED`**，与报修单在同一事务内一并取消，孙师傅侧不会再收到有效派活\n\n补充说明：本次是按租户明确要求撤单，工单未经过开工/维修环节，因此不走 resolve/close 结案路径；如后续卷帘门再次出现故障，可重新受理建单并再次派单给孙师傅。"
+        }
+      ],
+      "external_calls": [],
+      "work_items": [
+        {
+          "_entity_type": "DispatchWorkOrder",
+          "item_id": "WI-RT-2026-005",
+          "from_role": "DispatcherRole",
+          "to_target": "FieldTechnicianOrgan",
+          "operation": "receive_dispatch",
+          "summary": "维修派单 RT-2026-005 / E栋 E-108 / 卷帘门卡住",
+          "payload": {
+            "ticket_id": "RT-2026-005",
+            "unit_code": "E-108",
+            "building": "E栋",
+            "tenant_name": "小周花店",
+            "priority": "normal",
+            "description": "卷帘门卡住",
+            "technician_name": "孙师傅"
+          },
+          "status": "CANCELLED",
+          "rls_scope": {},
+          "resolution": "工单取消：租户小周花店来电撤单：卷帘门卡住问题已由物业工程部临时处理，无需外勤维修，租户要求取消已派给孙师傅的工单。",
+          "result_payload": {},
+          "created_at": "2026-12-19T00:30:09.213478",
+          "ticket_id": "RT-2026-005",
+          "unit_code": "E-108",
+          "priority": "normal",
+          "technician_name": "孙师傅"
+        }
+      ],
+      "entity_snapshots": {
+        "AssetUnit": [
+          {
+            "_entity_type": "AssetUnit",
+            "unit_code": "E-108",
+            "building": "E栋",
+            "tenant_name": "小周花店",
+            "floor": "1F",
+            "unit_type": "shop"
+          }
+        ],
+        "DispatchWorkOrder": [
+          {
+            "_entity_type": "DispatchWorkOrder",
+            "item_id": "WI-RT-2026-005",
+            "from_role": "DispatcherRole",
+            "to_target": "FieldTechnicianOrgan",
+            "operation": "receive_dispatch",
+            "summary": "维修派单 RT-2026-005 / E栋 E-108 / 卷帘门卡住",
+            "payload": {
+              "ticket_id": "RT-2026-005",
+              "unit_code": "E-108",
+              "building": "E栋",
+              "tenant_name": "小周花店",
+              "priority": "normal",
+              "description": "卷帘门卡住",
+              "technician_name": "孙师傅"
+            },
+            "status": "CANCELLED",
+            "rls_scope": {},
+            "resolution": "工单取消：租户小周花店来电撤单：卷帘门卡住问题已由物业工程部临时处理，无需外勤维修，租户要求取消已派给孙师傅的工单。",
+            "result_payload": {},
+            "created_at": "2026-12-19T00:30:09.213478",
+            "ticket_id": "RT-2026-005",
+            "unit_code": "E-108",
+            "priority": "normal",
+            "technician_name": "孙师傅"
+          }
+        ],
+        "RepairTicket": [
+          {
+            "_entity_type": "RepairTicket",
+            "ticket_id": "RT-2026-005",
+            "unit_id": "E-108",
+            "description": "卷帘门卡住",
+            "priority": "normal",
+            "technician_note": "",
+            "technician_name": "孙师傅",
+            "cancel_reason": "租户小周花店来电撤单：卷帘门卡住问题已由物业工程部临时处理，无需外勤维修，租户要求取消已派给孙师傅的工单。",
+            "status": "cancelled"
+          }
+        ]
+      },
+      "ledger": [
+        {
+          "run_id": "run_02256fe713d8",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.cancel",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:30:39.952348",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-005",
+            "reason": "租户小周花店来电撤单：卷帘门卡住问题已由物业工程部临时处理，无需外勤维修，租户要求取消已派给孙师傅的工单。"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-005",
+              "op": "UPDATE",
+              "before": {
+                "status": "OPEN",
+                "resolution": ""
+              },
+              "after": {
+                "status": "CANCELLED",
+                "resolution": "工单取消：租户小周花店来电撤单：卷帘门卡住问题已由物业工程部临时处理，无需外勤维修，租户要求取消已派给孙师傅的工单。"
+              }
+            },
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-005",
+              "op": "UPDATE",
+              "before": {
+                "cancel_reason": "",
+                "status": "dispatched"
+              },
+              "after": {
+                "cancel_reason": "租户小周花店来电撤单：卷帘门卡住问题已由物业工程部临时处理，无需外勤维修，租户要求取消已派给孙师傅的工单。",
+                "status": "cancelled"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_0f7a4cc493e0",
+          "actor_id": "sim:seed",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.dispatch",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:30:09.214710",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-005",
+            "technician_name": "孙师傅"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-005",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "DispatchWorkOrder",
+                "item_id": "WI-RT-2026-005",
+                "from_role": "DispatcherRole",
+                "to_target": "FieldTechnicianOrgan",
+                "operation": "receive_dispatch",
+                "summary": "维修派单 RT-2026-005 / E栋 E-108 / 卷帘门卡住",
+                "payload": {
+                  "ticket_id": "RT-2026-005",
+                  "unit_code": "E-108",
+                  "building": "E栋",
+                  "tenant_name": "小周花店",
+                  "priority": "normal",
+                  "description": "卷帘门卡住",
+                  "technician_name": "孙师傅"
+                },
+                "status": "OPEN",
+                "rls_scope": {},
+                "resolution": "",
+                "result_payload": {},
+                "created_at": "2026-12-19T00:30:09.213478+00:00",
+                "ticket_id": "RT-2026-005",
+                "unit_code": "E-108",
+                "priority": "normal",
+                "technician_name": "孙师傅"
+              }
+            },
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-005",
+              "op": "UPDATE",
+              "before": {
+                "technician_name": "",
+                "status": "open"
+              },
+              "after": {
+                "technician_name": "孙师傅",
+                "status": "dispatched"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_f8b3cf8df996",
+          "actor_id": "sim:seed",
+          "actor_role": "DispatcherRole",
+          "action_name": "create_repair_ticket",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:30:09.212139",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-005",
+            "unit_id": "E-108",
+            "description": "卷帘门卡住",
+            "priority": "normal"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-005",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "RepairTicket",
+                "ticket_id": "RT-2026-005",
+                "unit_id": "E-108",
+                "description": "卷帘门卡住",
+                "priority": "normal",
+                "technician_note": "",
+                "technician_name": "",
+                "cancel_reason": "",
+                "status": "open"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_31ebc552eea7",
+          "actor_id": "sim:seed",
+          "actor_role": "DispatcherRole",
+          "action_name": "register_asset_unit",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:30:09.206279",
+          "actor_rls_tags": {},
+          "params": {
+            "unit_code": "E-108",
+            "building": "E栋",
+            "tenant_name": "小周花店",
+            "floor": "1F",
+            "unit_type": "shop"
+          },
+          "diff": [
+            {
+              "entity_type": "AssetUnit",
+              "entity_id": "E-108",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "AssetUnit",
+                "unit_code": "E-108",
+                "building": "E栋",
+                "tenant_name": "小周花店",
+                "floor": "1F",
+                "unit_type": "shop"
+              }
+            }
+          ]
+        }
+      ],
+      "diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 3,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "notes": []
+      }
+    },
+    {
+      "scenario": "S6_外勤仅ack进度_内部Role驱动WorkItem完结",
+      "ok": true,
+      "error": null,
+      "snapshot_source": null,
+      "rounds": [
+        {
+          "round": 1,
+          "participant": "DispatcherRole",
+          "kind": "role_agent",
+          "trigger": "initial_prompt",
+          "steps": [
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "AssetUnit",
+                "where": {
+                  "unit_code": "F-501"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "AssetUnit",
+                "count": 0,
+                "items": []
+              }
+            },
+            {
+              "tool": "register_asset_unit",
+              "arguments": {
+                "unit_code": "F-501",
+                "building": "F栋",
+                "tenant_name": "阿芳面馆",
+                "floor": "5F",
+                "unit_type": "shop"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_62c92f4a5809",
+                "action": "register_asset_unit",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "AssetUnit",
+                    "entity_id": "F-501",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "AssetUnit",
+                      "unit_code": "F-501",
+                      "building": "F栋",
+                      "tenant_name": "阿芳面馆",
+                      "floor": "5F",
+                      "unit_type": "shop"
+                    }
+                  }
+                ],
+                "return_value": "F-501",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "create_repair_ticket",
+              "arguments": {
+                "ticket_id": "RT-2026-006",
+                "unit_id": "F-501",
+                "description": "洗手池下水管漏水",
+                "priority": "normal"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_54ed61657981",
+                "action": "create_repair_ticket",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-006",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "RepairTicket",
+                      "ticket_id": "RT-2026-006",
+                      "unit_id": "F-501",
+                      "description": "洗手池下水管漏水",
+                      "priority": "normal",
+                      "technician_note": "",
+                      "technician_name": "",
+                      "cancel_reason": "",
+                      "status": "open"
+                    }
+                  }
+                ],
+                "return_value": "RT-2026-006",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.dispatch",
+              "arguments": {
+                "ticket_id": "RT-2026-006",
+                "technician_name": "周师傅"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_94c0489d1b68",
+                "action": "RepairTicket.dispatch",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "DispatchWorkOrder",
+                    "entity_id": "WI-RT-2026-006",
+                    "op": "CREATE",
+                    "before": {},
+                    "after": {
+                      "_entity_type": "DispatchWorkOrder",
+                      "item_id": "WI-RT-2026-006",
+                      "from_role": "DispatcherRole",
+                      "to_target": "FieldTechnicianOrgan",
+                      "operation": "receive_dispatch",
+                      "summary": "维修派单 RT-2026-006 / F栋 F-501 / 洗手池下水管漏水",
+                      "payload": {
+                        "ticket_id": "RT-2026-006",
+                        "unit_code": "F-501",
+                        "building": "F栋",
+                        "tenant_name": "阿芳面馆",
+                        "priority": "normal",
+                        "description": "洗手池下水管漏水",
+                        "technician_name": "周师傅"
+                      },
+                      "status": "OPEN",
+                      "rls_scope": {},
+                      "resolution": "",
+                      "result_payload": {},
+                      "created_at": "2026-12-19T00:30:56.193329+00:00",
+                      "ticket_id": "RT-2026-006",
+                      "unit_code": "F-501",
+                      "priority": "normal",
+                      "technician_name": "周师傅"
+                    }
+                  },
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-006",
+                    "op": "UPDATE",
+                    "before": {
+                      "technician_name": "",
+                      "status": "open"
+                    },
+                    "after": {
+                      "technician_name": "周师傅",
+                      "status": "dispatched"
+                    }
+                  }
+                ],
+                "return_value": "WI-RT-2026-006",
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "where": {
+                  "ticket_id": "RT-2026-006"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-006",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "维修派单 RT-2026-006 / F栋 F-501 / 洗手池下水管漏水",
+                    "payload": {
+                      "ticket_id": "RT-2026-006",
+                      "unit_code": "F-501",
+                      "building": "F栋",
+                      "tenant_name": "阿芳面馆",
+                      "priority": "normal",
+                      "description": "洗手池下水管漏水",
+                      "technician_name": "周师傅"
+                    },
+                    "status": "OPEN",
+                    "rls_scope": {},
+                    "resolution": "",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:30:56.193329",
+                    "ticket_id": "RT-2026-006",
+                    "unit_code": "F-501",
+                    "priority": "normal",
+                    "technician_name": "周师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-006"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-006",
+                    "unit_id": "F-501",
+                    "description": "洗手池下水管漏水",
+                    "priority": "normal",
+                    "technician_note": "",
+                    "technician_name": "周师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "WorkItem",
+                "limit": 30
+              },
+              "ok": true,
+              "result": {
+                "entity": "WorkItem",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-006",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "维修派单 RT-2026-006 / F栋 F-501 / 洗手池下水管漏水",
+                    "payload": {
+                      "ticket_id": "RT-2026-006",
+                      "unit_code": "F-501",
+                      "building": "F栋",
+                      "tenant_name": "阿芳面馆",
+                      "priority": "normal",
+                      "description": "洗手池下水管漏水",
+                      "technician_name": "周师傅"
+                    },
+                    "status": "OPEN",
+                    "rls_scope": {},
+                    "resolution": "",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:30:56.193329",
+                    "ticket_id": "RT-2026-006",
+                    "unit_code": "F-501",
+                    "priority": "normal",
+                    "technician_name": "周师傅"
+                  }
+                ]
+              }
+            }
+          ],
+          "final_text": "已完成报修受理与派单，当前进度如下：\n\n**已办理**\n1. **资产单元登记** — 查询发现 `F-501` 尚未登记，已补录主数据：F栋 5F、阿芳面馆、shop。\n2. **受理建单** — `RT-2026-006`，单元 F-501，描述「洗手池下水管漏水」，优先级 `normal`，初始状态 `open`。\n3. **派单** — 已通过 `RepairTicket.dispatch` 指派给**周师傅**，工单转为 `dispatched`；同时派单 WorkItem `WI-RT-2026-006` 已投递至 FieldTechnicianOrgan（状态 OPEN）。\n\n**待回传**\n- 外勤终端尚未回传到场确认，因此 `start_repair`（→ `in_progress`）暂未触发；\n- 派单 WorkItem 仍为 OPEN，我继续只查询工单队列，暂无其他外勤回传。\n\n**后续处理（每条回传到达后即办）**\n- 收到到场确认 → 调用 `start_repair` 开工；\n- 收到维修说明 → 调用 `resolve`（必填维修说明，同时完成派单 WorkItem）；\n- 报修人确认后 → 调用 `close` 关单；\n- 若需撤回 → 调用 `cancel` 并填原因（未完结派单 WorkItem 同事务取消）。\n\n外勤周师傅一旦回传，我会立即跟进处理至关单。"
+        },
+        {
+          "round": 1,
+          "participant": "FieldTechnicianOrgan",
+          "kind": "external_agent",
+          "trigger": "work_item:WI-RT-2026-006",
+          "steps": [],
+          "final_text": "[ACK] 周师傅已到场（10:05），检查为下水管接头老化；已更换接头并试水无渗漏，可以完工。"
+        },
+        {
+          "round": 2,
+          "participant": "DispatcherRole",
+          "kind": "role_agent",
+          "trigger": "external_reply:FieldTechnicianOrgan:WI-RT-2026-006",
+          "steps": [
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-006"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-006",
+                    "unit_id": "F-501",
+                    "description": "洗手池下水管漏水",
+                    "priority": "normal",
+                    "technician_note": "",
+                    "technician_name": "周师傅",
+                    "cancel_reason": "",
+                    "status": "dispatched"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "DispatchWorkOrder",
+                "where": {
+                  "ticket_id": "RT-2026-006"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "DispatchWorkOrder",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-006",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "维修派单 RT-2026-006 / F栋 F-501 / 洗手池下水管漏水",
+                    "payload": {
+                      "ticket_id": "RT-2026-006",
+                      "unit_code": "F-501",
+                      "building": "F栋",
+                      "tenant_name": "阿芳面馆",
+                      "priority": "normal",
+                      "description": "洗手池下水管漏水",
+                      "technician_name": "周师傅"
+                    },
+                    "status": "OPEN",
+                    "rls_scope": {},
+                    "resolution": "",
+                    "result_payload": {},
+                    "created_at": "2026-12-19T00:30:56.193329",
+                    "ticket_id": "RT-2026-006",
+                    "unit_code": "F-501",
+                    "priority": "normal",
+                    "technician_name": "周师傅"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "RepairTicket.start_repair",
+              "arguments": {
+                "ticket_id": "RT-2026-006",
+                "arrival_note": "周师傅 10:05 到场，拆检下水管（外勤终端回传）"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_9e74318d96d2",
+                "action": "RepairTicket.start_repair",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-006",
+                    "op": "UPDATE",
+                    "before": {
+                      "technician_note": "",
+                      "status": "dispatched"
+                    },
+                    "after": {
+                      "technician_note": "周师傅 10:05 到场，拆检下水管（外勤终端回传）",
+                      "status": "in_progress"
+                    }
+                  },
+                  {
+                    "entity_type": "DispatchWorkOrder",
+                    "entity_id": "WI-RT-2026-006",
+                    "op": "UPDATE",
+                    "before": {
+                      "status": "OPEN"
+                    },
+                    "after": {
+                      "status": "IN_PROGRESS"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.resolve",
+              "arguments": {
+                "ticket_id": "RT-2026-006",
+                "technician_note": "更换下水管接头并试水无渗漏"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_fe3131bad2e5",
+                "action": "RepairTicket.resolve",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "DispatchWorkOrder",
+                    "entity_id": "WI-RT-2026-006",
+                    "op": "UPDATE",
+                    "before": {
+                      "status": "IN_PROGRESS",
+                      "resolution": "",
+                      "result_payload": {}
+                    },
+                    "after": {
+                      "status": "COMPLETED",
+                      "resolution": "维修完工：更换下水管接头并试水无渗漏",
+                      "result_payload": {
+                        "ticket_id": "RT-2026-006",
+                        "technician_note": "更换下水管接头并试水无渗漏"
+                      }
+                    }
+                  },
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-006",
+                    "op": "UPDATE",
+                    "before": {
+                      "technician_note": "周师傅 10:05 到场，拆检下水管（外勤终端回传）",
+                      "status": "in_progress"
+                    },
+                    "after": {
+                      "technician_note": "更换下水管接头并试水无渗漏",
+                      "status": "resolved"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "RepairTicket.close",
+              "arguments": {
+                "ticket_id": "RT-2026-006"
+              },
+              "ok": true,
+              "result": {
+                "run_id": "run_370209e68de9",
+                "action": "RepairTicket.close",
+                "status": "COMMITTED",
+                "diff": [
+                  {
+                    "entity_type": "RepairTicket",
+                    "entity_id": "RT-2026-006",
+                    "op": "UPDATE",
+                    "before": {
+                      "status": "resolved"
+                    },
+                    "after": {
+                      "status": "closed"
+                    }
+                  }
+                ],
+                "return_value": null,
+                "error_code": null,
+                "error_message": null
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "RepairTicket",
+                "where": {
+                  "ticket_id": "RT-2026-006"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "RepairTicket",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "RepairTicket",
+                    "ticket_id": "RT-2026-006",
+                    "unit_id": "F-501",
+                    "description": "洗手池下水管漏水",
+                    "priority": "normal",
+                    "technician_note": "更换下水管接头并试水无渗漏",
+                    "technician_name": "周师傅",
+                    "cancel_reason": "",
+                    "status": "closed"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "oo_query_objects",
+              "arguments": {
+                "entity": "WorkItem",
+                "where": {
+                  "item_id": "WI-RT-2026-006"
+                }
+              },
+              "ok": true,
+              "result": {
+                "entity": "WorkItem",
+                "count": 1,
+                "items": [
+                  {
+                    "_entity_type": "DispatchWorkOrder",
+                    "item_id": "WI-RT-2026-006",
+                    "from_role": "DispatcherRole",
+                    "to_target": "FieldTechnicianOrgan",
+                    "operation": "receive_dispatch",
+                    "summary": "维修派单 RT-2026-006 / F栋 F-501 / 洗手池下水管漏水",
+                    "payload": {
+                      "ticket_id": "RT-2026-006",
+                      "unit_code": "F-501",
+                      "building": "F栋",
+                      "tenant_name": "阿芳面馆",
+                      "priority": "normal",
+                      "description": "洗手池下水管漏水",
+                      "technician_name": "周师傅"
+                    },
+                    "status": "COMPLETED",
+                    "rls_scope": {},
+                    "resolution": "维修完工：更换下水管接头并试水无渗漏",
+                    "result_payload": {
+                      "ticket_id": "RT-2026-006",
+                      "technician_note": "更换下水管接头并试水无渗漏"
+                    },
+                    "created_at": "2026-12-19T00:30:56.193329",
+                    "ticket_id": "RT-2026-006",
+                    "unit_code": "F-501",
+                    "priority": "normal",
+                    "technician_name": "周师傅"
+                  }
+                ]
+              }
+            }
+          ],
+          "final_text": "该工单已完成全部收尾，无需撤回或补偿。\n\n## 处理总结：RT-2026-006\n\n**核对发现的问题**：外勤回传的是 `ack` 结果，但系统侧工单状态仍停留在 `dispatched`，派单工作项 `WI-RT-2026-006` 仍为 `OPEN`。这说明外勤在终端口述的到场和完工信息没有提交到工单记录；如果直接关单，就会缺少中间状态和维修说明。因此根据 @sop 第 4 步，我按顺序补做了收尾动作。\n\n**执行动作（均 COMMITTED）**：\n1. `RepairTicket.start_repair`：传入到场说明“周师傅 10:05 到场，拆检下水管”，工单 `dispatched → in_progress`，工作项 `OPEN → IN_PROGRESS`。\n2. `RepairTicket.resolve`：维修说明“更换下水管接头并试水无渗漏”必填，工单 `in_progress → resolved`，工作项同步 `COMPLETED`，resolution 为“维修完工：更换下水管接头并试水无渗漏”。\n3. `RepairTicket.close`：工单 `resolved → closed`（终态）。\n\n**最终状态复核**：\n| 对象 | 状态 | 关键字段 |\n|---|---|---|\n| RepairTicket RT-2026-006 | `closed` | technician_name 周师傅；technician_note 更换下水管接头并试水无渗漏 |\n| WorkItem WI-RT-2026-006 | `COMPLETED` | resolution 维修完工：更换下水管接头并试水无渗漏 |\n\n**工单要素**：F栋 F-501 阿芳面馆，洗手池下水管漏水，priority normal，故障原因为下水管接头老化，已更换并试水无渗漏。\n\n**异常提醒（供后续改进）**：本次外勤只回了 `ack` 文本载荷，未推进工单状态机，需要调度员手工补录。建议要求 FieldTechnicianOrgan 在回传时直接驱动 `start_repair` / `resolve`，避免状态与实际进度脱节，以及重复补录的风险。"
+        }
+      ],
+      "external_calls": [
+        {
+          "kind": "agent_interface",
+          "target": "FieldTechnicianOrgan",
+          "skill": "receive_dispatch",
+          "request_id": "WI-RT-2026-006",
+          "mode": "ack",
+          "message": "周师傅已到场（10:05），检查为下水管接头老化；已更换接头并试水无渗漏，可以完工。",
+          "payload": {
+            "arrival_note": "已到场，拆检下水管",
+            "technician_note": "更换下水管接头并试水无渗漏"
+          }
+        }
+      ],
+      "work_items": [
+        {
+          "_entity_type": "DispatchWorkOrder",
+          "item_id": "WI-RT-2026-006",
+          "from_role": "DispatcherRole",
+          "to_target": "FieldTechnicianOrgan",
+          "operation": "receive_dispatch",
+          "summary": "维修派单 RT-2026-006 / F栋 F-501 / 洗手池下水管漏水",
+          "payload": {
+            "ticket_id": "RT-2026-006",
+            "unit_code": "F-501",
+            "building": "F栋",
+            "tenant_name": "阿芳面馆",
+            "priority": "normal",
+            "description": "洗手池下水管漏水",
+            "technician_name": "周师傅"
+          },
+          "status": "COMPLETED",
+          "rls_scope": {},
+          "resolution": "维修完工：更换下水管接头并试水无渗漏",
+          "result_payload": {
+            "ticket_id": "RT-2026-006",
+            "technician_note": "更换下水管接头并试水无渗漏"
+          },
+          "created_at": "2026-12-19T00:30:56.193329",
+          "ticket_id": "RT-2026-006",
+          "unit_code": "F-501",
+          "priority": "normal",
+          "technician_name": "周师傅"
+        }
+      ],
+      "entity_snapshots": {
+        "AssetUnit": [
+          {
+            "_entity_type": "AssetUnit",
+            "unit_code": "F-501",
+            "building": "F栋",
+            "tenant_name": "阿芳面馆",
+            "floor": "5F",
+            "unit_type": "shop"
+          }
+        ],
+        "DispatchWorkOrder": [
+          {
+            "_entity_type": "DispatchWorkOrder",
+            "item_id": "WI-RT-2026-006",
+            "from_role": "DispatcherRole",
+            "to_target": "FieldTechnicianOrgan",
+            "operation": "receive_dispatch",
+            "summary": "维修派单 RT-2026-006 / F栋 F-501 / 洗手池下水管漏水",
+            "payload": {
+              "ticket_id": "RT-2026-006",
+              "unit_code": "F-501",
+              "building": "F栋",
+              "tenant_name": "阿芳面馆",
+              "priority": "normal",
+              "description": "洗手池下水管漏水",
+              "technician_name": "周师傅"
+            },
+            "status": "COMPLETED",
+            "rls_scope": {},
+            "resolution": "维修完工：更换下水管接头并试水无渗漏",
+            "result_payload": {
+              "ticket_id": "RT-2026-006",
+              "technician_note": "更换下水管接头并试水无渗漏"
+            },
+            "created_at": "2026-12-19T00:30:56.193329",
+            "ticket_id": "RT-2026-006",
+            "unit_code": "F-501",
+            "priority": "normal",
+            "technician_name": "周师傅"
+          }
+        ],
+        "RepairTicket": [
+          {
+            "_entity_type": "RepairTicket",
+            "ticket_id": "RT-2026-006",
+            "unit_id": "F-501",
+            "description": "洗手池下水管漏水",
+            "priority": "normal",
+            "technician_note": "更换下水管接头并试水无渗漏",
+            "technician_name": "周师傅",
+            "cancel_reason": "",
+            "status": "closed"
+          }
+        ]
+      },
+      "ledger": [
+        {
+          "run_id": "run_370209e68de9",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.close",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:31:03.873517",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-006"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-006",
+              "op": "UPDATE",
+              "before": {
+                "status": "resolved"
+              },
+              "after": {
+                "status": "closed"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_fe3131bad2e5",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.resolve",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:31:03.215054",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-006",
+            "technician_note": "更换下水管接头并试水无渗漏"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-006",
+              "op": "UPDATE",
+              "before": {
+                "status": "IN_PROGRESS",
+                "resolution": "",
+                "result_payload": {}
+              },
+              "after": {
+                "status": "COMPLETED",
+                "resolution": "维修完工：更换下水管接头并试水无渗漏",
+                "result_payload": {
+                  "ticket_id": "RT-2026-006",
+                  "technician_note": "更换下水管接头并试水无渗漏"
+                }
+              }
+            },
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-006",
+              "op": "UPDATE",
+              "before": {
+                "technician_note": "周师傅 10:05 到场，拆检下水管（外勤终端回传）",
+                "status": "in_progress"
+              },
+              "after": {
+                "technician_note": "更换下水管接头并试水无渗漏",
+                "status": "resolved"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_9e74318d96d2",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.start_repair",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:31:02.487357",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-006",
+            "arrival_note": "周师傅 10:05 到场，拆检下水管（外勤终端回传）"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-006",
+              "op": "UPDATE",
+              "before": {
+                "technician_note": "",
+                "status": "dispatched"
+              },
+              "after": {
+                "technician_note": "周师傅 10:05 到场，拆检下水管（外勤终端回传）",
+                "status": "in_progress"
+              }
+            },
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-006",
+              "op": "UPDATE",
+              "before": {
+                "status": "OPEN"
+              },
+              "after": {
+                "status": "IN_PROGRESS"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_94c0489d1b68",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "RepairTicket.dispatch",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:30:56.197865",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-006",
+            "technician_name": "周师傅"
+          },
+          "diff": [
+            {
+              "entity_type": "DispatchWorkOrder",
+              "entity_id": "WI-RT-2026-006",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "DispatchWorkOrder",
+                "item_id": "WI-RT-2026-006",
+                "from_role": "DispatcherRole",
+                "to_target": "FieldTechnicianOrgan",
+                "operation": "receive_dispatch",
+                "summary": "维修派单 RT-2026-006 / F栋 F-501 / 洗手池下水管漏水",
+                "payload": {
+                  "ticket_id": "RT-2026-006",
+                  "unit_code": "F-501",
+                  "building": "F栋",
+                  "tenant_name": "阿芳面馆",
+                  "priority": "normal",
+                  "description": "洗手池下水管漏水",
+                  "technician_name": "周师傅"
+                },
+                "status": "OPEN",
+                "rls_scope": {},
+                "resolution": "",
+                "result_payload": {},
+                "created_at": "2026-12-19T00:30:56.193329+00:00",
+                "ticket_id": "RT-2026-006",
+                "unit_code": "F-501",
+                "priority": "normal",
+                "technician_name": "周师傅"
+              }
+            },
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-006",
+              "op": "UPDATE",
+              "before": {
+                "technician_name": "",
+                "status": "open"
+              },
+              "after": {
+                "technician_name": "周师傅",
+                "status": "dispatched"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_54ed61657981",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "create_repair_ticket",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:30:55.514784",
+          "actor_rls_tags": {},
+          "params": {
+            "ticket_id": "RT-2026-006",
+            "unit_id": "F-501",
+            "description": "洗手池下水管漏水",
+            "priority": "normal"
+          },
+          "diff": [
+            {
+              "entity_type": "RepairTicket",
+              "entity_id": "RT-2026-006",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "RepairTicket",
+                "ticket_id": "RT-2026-006",
+                "unit_id": "F-501",
+                "description": "洗手池下水管漏水",
+                "priority": "normal",
+                "technician_note": "",
+                "technician_name": "",
+                "cancel_reason": "",
+                "status": "open"
+              }
+            }
+          ]
+        },
+        {
+          "run_id": "run_62c92f4a5809",
+          "actor_id": "sim_agent:DispatcherRole",
+          "actor_role": "DispatcherRole",
+          "action_name": "register_asset_unit",
+          "status": "COMMITTED",
+          "error_code": null,
+          "error_message": null,
+          "created_at": "2026-12-19T00:30:54.622466",
+          "actor_rls_tags": {},
+          "params": {
+            "unit_code": "F-501",
+            "building": "F栋",
+            "tenant_name": "阿芳面馆",
+            "floor": "5F",
+            "unit_type": "shop"
+          },
+          "diff": [
+            {
+              "entity_type": "AssetUnit",
+              "entity_id": "F-501",
+              "op": "CREATE",
+              "before": {},
+              "after": {
+                "_entity_type": "AssetUnit",
+                "unit_code": "F-501",
+                "building": "F栋",
+                "tenant_name": "阿芳面馆",
+                "floor": "5F",
+                "unit_type": "shop"
+              }
+            }
+          ]
+        }
+      ],
+      "diagnostics": {
+        "total_rounds": 3,
+        "total_role_tool_calls": 14,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "notes": []
+      }
+    }
+  ],
+  "_elapsed_sec": 154.0
+}

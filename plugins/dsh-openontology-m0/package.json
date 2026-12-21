@@ -1,0 +1,34 @@
+{
+  "name": "dsh-openontology-m0",
+  "description": "DeepSeek Harness OpenOntology v4 M0 插件：自动渲染 RFC-0003 三卡片（Role 工作台 / Entity 对象与 FSM / Service 只读与 dry_run Diff），并注册物理禁文件与禁 Shell 的 oo-m0 专用本体论 Preset。",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/client.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

@@ -1,0 +1,403 @@
+"""Deterministic regression tests for the pure-PIM facility repair domain.
+
+The module under test (``examples.facility.domain.facility_domain``) stays pure PIM: it imports
+only ``openontology`` and the standard library. This test file alone assembles an in-memory
+``OntologyRuntime`` to prove the governed lifecycle, WorkItem mirroring and guard codes.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parents[3]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+import pytest
+
+from examples.facility.domain.facility_domain import (
+    AssetUnit,
+    DispatchWorkOrder,
+    RepairTicket,
+    facility,
+)
+from openontology import Actor, InvariantError
+from openontology.runtime import OntologyRuntime
+
+
+def _runtime() -> OntologyRuntime:
+    return OntologyRuntime(facility, db_url="sqlite:///:memory:", auto_dispatch=False)
+
+
+def _seeded():
+    runtime = _runtime()
+    dispatcher = runtime.osdk(Actor(actor_id="u:dispatcher", role="DispatcherRole"))
+    dispatcher.actions.invoke(
+        "register_asset_unit",
+        unit_code="A-101",
+        building="Tower A",
+        tenant_name="瑞幸咖啡",
+        floor="1F",
+        unit_type="shop",
+    )
+    dispatcher.actions.invoke(
+        "create_repair_ticket",
+        ticket_id="T-1",
+        unit_id="A-101",
+        description="后厨下水管渗漏",
+        priority="normal",
+    )
+    return runtime, dispatcher
+
+
+def _error_code(fn) -> str:
+    with pytest.raises(InvariantError) as exc:
+        fn()
+    return exc.value.code
+
+
+def test_facility_pim_2x2_shape_and_contracts() -> None:
+    assert set(facility.entities) == {
+        "WorkItem",
+        "AssetUnit",
+        "RepairTicket",
+        "DispatchWorkOrder",
+    }
+    assert RepairTicket.__oo_transitions__["dispatched"] == ("open", "in_progress", "resolved", "cancelled")
+    assert RepairTicket.__oo_transitions__["in_progress"] == ("resolved", "cancelled")
+    assert RepairTicket.__oo_transitions__["resolved"] == ("closed",)
+    assert DispatchWorkOrder.__oo_parent_entity__ is not None
+    assert DispatchWorkOrder.__oo_parent_entity__.__name__ == "WorkItem"
+
+    role = facility.roles["DispatcherRole"]
+    assert role.can_delegate_to == ("FieldTechnicianOrgan",)
+    assert "RepairTicket.dispatch" in role.allowed_actions
+    assert "RepairTicket.return_to_open" in role.allowed_actions
+
+    organ = facility.agent_interfaces["FieldTechnicianOrgan"]
+    assert organ.trust == "organ"
+    assert organ.to_agent_card()["ontologyAware"] is False
+
+    # No outbound external service contract remains on the boundary.
+    assert facility.service_interfaces == {}
+
+    create_spec = facility.actions["create_repair_ticket"]
+    assert set(create_spec.params_model.model_fields) == {
+        "ticket_id",
+        "unit_id",
+        "description",
+        "priority",
+    }
+
+
+def test_facility_lifecycle_closes_ticket_and_mirrors_work_items() -> None:
+    runtime, dispatcher = _seeded()
+    tech = runtime.osdk(Actor(actor_id="organ:tech", role="FieldTechnicianOrgan"))
+
+    dispatcher.actions.invoke(
+        "RepairTicket.update_ticket",
+        ticket_id="T-1",
+        priority="urgent",
+        description="下水管爆裂，积水蔓延",
+    )
+    dispatcher.actions.invoke(
+        "RepairTicket.dispatch",
+        ticket_id="T-1",
+        technician_name="王师傅",
+        work_item_id="WI-T-1",
+    )
+    # Ontology-unaware external technician operates strictly on the A2A DispatchWorkOrder
+    tech.work_items.start("WI-T-1")
+    dispatcher.actions.invoke(
+        "RepairTicket.start_repair",
+        ticket_id="T-1",
+        arrival_note="已到场，关闭总阀",
+    )
+    tech.work_items.complete(
+        "WI-T-1",
+        resolution="更换 PPR 三通接头，打压无渗漏",
+        result_payload={"technician_note": "更换 PPR 三通接头，打压无渗漏", "parts_replaced": "PPR三通x1"},
+    )
+    # Reply routes strictly back to internal DispatcherRole, which advances RepairTicket
+    replies = dispatcher.work_items.replies()
+    assert [r.item_id for r in replies] == ["WI-T-1"]
+    dispatcher.actions.invoke(
+        "RepairTicket.resolve",
+        ticket_id="T-1",
+        technician_note=replies[0].result_payload["technician_note"],
+    )
+    dispatcher.actions.invoke(
+        "RepairTicket.close",
+        ticket_id="T-1",
+    )
+
+    ticket = dispatcher.objects(RepairTicket).get("T-1")
+    assert ticket.status == "closed"
+    assert ticket.priority == "urgent"
+    assert ticket.technician_name == "王师傅"
+    assert "打压无渗漏" in ticket.technician_note
+
+    order = dispatcher.work_items.get("WI-T-1")
+    assert order.status == "COMPLETED"
+    assert "打压无渗漏" in order.resolution
+    assert order.to_target == "FieldTechnicianOrgan"
+    assert order.operation == "receive_dispatch"
+
+    # The dispatch order is the only cross-boundary signal emitted by the lifecycle:
+    # none of the former sync-side WorkItems is ever created.
+    for stale_id in ("SYNC-UPD", "SYNC-DISP", "SYNC-START", "SYNC-RES", "SYNC-CLO"):
+        assert dispatcher.work_items.get(stale_id) is None
+
+    assert len(runtime.ledger(limit=50)) == 9
+
+
+def test_facility_dispatch_marks_urgent_summary() -> None:
+    _runtime_unused, dispatcher = _seeded()
+    dispatcher.actions.invoke(
+        "RepairTicket.update_ticket",
+        ticket_id="T-1",
+        priority="urgent",
+    )
+    dispatcher.actions.invoke(
+        "RepairTicket.dispatch",
+        ticket_id="T-1",
+        technician_name="王师傅",
+    )
+
+    order = dispatcher.work_items.get("WI-T-1")
+    assert order.to_target == "FieldTechnicianOrgan"
+    assert order.operation == "receive_dispatch"
+    assert order.summary.startswith("【紧急】")
+    assert order.payload["ticket_id"] == "T-1"
+    assert order.payload["priority"] == "urgent"
+
+
+def test_facility_cancel_cancels_open_dispatch_order() -> None:
+    _runtime_unused, dispatcher = _seeded()
+    dispatcher.actions.invoke(
+        "RepairTicket.dispatch",
+        ticket_id="T-1",
+        technician_name="李师傅",
+        work_item_id="WI-T-1",
+    )
+    dispatcher.actions.invoke(
+        "RepairTicket.cancel",
+        ticket_id="T-1",
+        reason="租户自行处理，撤回报修",
+    )
+
+    ticket = dispatcher.objects(RepairTicket).get("T-1")
+    assert ticket.status == "cancelled"
+    assert ticket.cancel_reason == "租户自行处理，撤回报修"
+    order = dispatcher.work_items.get("WI-T-1")
+    assert order.status == "CANCELLED"
+    assert "工单取消" in order.resolution
+
+
+def test_facility_guards_reject_illegal_writes() -> None:
+    _runtime_unused, dispatcher = _seeded()
+
+    assert _error_code(
+        lambda: dispatcher.actions.invoke(
+            "RepairTicket.resolve", ticket_id="T-1", technician_note="x"
+        )
+    ) == "TICKET_NOT_IN_PROGRESS"
+    assert _error_code(
+        lambda: dispatcher.actions.invoke("RepairTicket.close", ticket_id="T-1")
+    ) == "TICKET_NOT_RESOLVED"
+    assert _error_code(
+        lambda: dispatcher.actions.invoke(
+            "RepairTicket.update_ticket", ticket_id="T-1", priority="high"
+        )
+    ) == "INVALID_TICKET_PRIORITY"
+    assert _error_code(
+        lambda: dispatcher.actions.invoke(
+            "RepairTicket.update_ticket", ticket_id="T-1"
+        )
+    ) == "TICKET_UPDATE_EMPTY"
+    assert _error_code(
+        lambda: dispatcher.actions.invoke(
+            "RepairTicket.dispatch", ticket_id="T-1", technician_name="   "
+        )
+    ) == "TECHNICIAN_REQUIRED"
+
+
+def test_facility_dispatch_rejects_duplicate_work_item_id() -> None:
+    _runtime_unused, dispatcher = _seeded()
+    dispatcher.actions.invoke(
+        "RepairTicket.dispatch",
+        ticket_id="T-1",
+        technician_name="王师傅",
+        work_item_id="WI-DUP",
+    )
+    dispatcher.actions.invoke(
+        "create_repair_ticket",
+        ticket_id="T-2",
+        unit_id="A-101",
+        description="展厅空调不制冷",
+    )
+    assert _error_code(
+        lambda: dispatcher.actions.invoke(
+            "RepairTicket.dispatch",
+            ticket_id="T-2",
+            technician_name="赵师傅",
+            work_item_id="WI-DUP",
+        )
+    ) == "WORK_ITEM_ALREADY_EXISTS"
+    ticket = dispatcher.objects(RepairTicket).get("T-2")
+    assert ticket.status == "open"
+
+
+def test_facility_return_to_open_and_redispatch_avoids_work_item_collision() -> None:
+    runtime, dispatcher = _seeded()
+    tech = runtime.osdk(Actor(actor_id="organ:tech", role="FieldTechnicianOrgan"))
+
+    first_res = dispatcher.actions.invoke(
+        "RepairTicket.dispatch",
+        ticket_id="T-1",
+        technician_name="李师傅",
+    )
+    first_wi = first_res.return_value
+    assert first_wi == "WI-T-1"
+
+    dispatcher.actions.invoke(
+        "RepairTicket.return_to_open",
+        ticket_id="T-1",
+        reason="外勤拒单，改派其他师傅",
+    )
+    ticket = dispatcher.objects(RepairTicket).get("T-1")
+    assert ticket.status == "open"
+    assert ticket.technician_name == ""
+
+    old_order = dispatcher.work_items.get(first_wi)
+    assert old_order.status == "CANCELLED"
+    assert "退回待派" in old_order.resolution
+
+    second_res = dispatcher.actions.invoke(
+        "RepairTicket.dispatch",
+        ticket_id="T-1",
+        technician_name="王强",
+    )
+    second_wi = second_res.return_value
+    assert second_wi == "WI-T-1-2"
+
+    tech.work_items.start(second_wi)
+    dispatcher.actions.invoke(
+        "RepairTicket.start_repair",
+        ticket_id="T-1",
+        arrival_note="王强已到场",
+    )
+    tech.work_items.complete(
+        second_wi,
+        resolution="更换止回阀，试水正常",
+        result_payload={"technician_note": "更换止回阀，试水正常", "parts_replaced": "止回阀x1"},
+    )
+    dispatcher.actions.invoke(
+        "RepairTicket.resolve",
+        ticket_id="T-1",
+        technician_note="更换止回阀，试水正常",
+    )
+    dispatcher.actions.invoke("RepairTicket.close", ticket_id="T-1")
+
+    ticket = dispatcher.objects(RepairTicket).get("T-1")
+    assert ticket.status == "closed"
+    assert ticket.technician_name == "王强"
+    assert "更换止回阀" in ticket.technician_note
+
+    new_order = dispatcher.work_items.get(second_wi)
+    assert new_order.status == "COMPLETED"
+    assert new_order.technician_name == "王强"
+    # Old cancelled order stays untouched.
+    assert dispatcher.work_items.get(first_wi).status == "CANCELLED"
+
+
+def test_facility_return_to_open_and_direct_redispatch_guards() -> None:
+    _runtime_unused, dispatcher = _seeded()
+
+    # Cannot return to open when ticket is still open.
+    assert _error_code(
+        lambda: dispatcher.actions.invoke(
+            "RepairTicket.return_to_open", ticket_id="T-1", reason="测试"
+        )
+    ) == "TICKET_NOT_DISPATCHED"
+
+    dispatcher.actions.invoke(
+        "RepairTicket.dispatch",
+        ticket_id="T-1",
+        technician_name="李师傅",
+    )
+
+    # Cannot dispatch directly while still dispatched.
+    assert _error_code(
+        lambda: dispatcher.actions.invoke(
+            "RepairTicket.dispatch", ticket_id="T-1", technician_name="王强"
+        )
+    ) == "TICKET_NOT_DISPATCHABLE"
+
+    # Cannot return to open with blank reason.
+    assert _error_code(
+        lambda: dispatcher.actions.invoke(
+            "RepairTicket.return_to_open", ticket_id="T-1", reason="   "
+        )
+    ) == "RETURN_REASON_REQUIRED"
+
+    ticket = dispatcher.objects(RepairTicket).get("T-1")
+    assert ticket.status == "dispatched"
+    assert ticket.technician_name == "李师傅"
+
+
+def test_facility_asset_unit_is_registered_once() -> None:
+    _runtime_unused, dispatcher = _seeded()
+    unit = dispatcher.objects(AssetUnit).get("A-101")
+    assert unit.building == "Tower A"
+    assert unit.tenant_name == "瑞幸咖啡"
+    assert _error_code(
+        lambda: dispatcher.actions.invoke(
+            "register_asset_unit",
+            unit_code="A-101",
+            building="Tower A",
+            tenant_name="重复",
+        )
+    ) == "UNIT_ALREADY_EXISTS"
+
+
+def test_facility_resolve_directly_from_dispatched_after_mailbox_complete() -> None:
+    runtime, dispatcher = _seeded()
+    tech = runtime.osdk(Actor(actor_id="organ:tech", role="FieldTechnicianOrgan"))
+
+    dispatcher.actions.invoke(
+        "RepairTicket.dispatch",
+        ticket_id="T-1",
+        technician_name="张三",
+        work_item_id="WI-T-1",
+    )
+    # Technician skips arrival/start and submits completion receipt directly from mailbox.
+    tech.work_items.complete(
+        "WI-T-1",
+        resolution="已直接修好",
+        result_payload={"technician_note": "更换密封圈", "parts_replaced": "密封圈x1"},
+    )
+    assert dispatcher.objects(RepairTicket).get("T-1").status == "dispatched"
+    assert dispatcher.work_items.get("WI-T-1").status == "COMPLETED"
+
+    # Blank technician_note is still rejected (red line preserved).
+    assert _error_code(
+        lambda: dispatcher.actions.invoke(
+            "RepairTicket.resolve", ticket_id="T-1", technician_note="   "
+        )
+    ) == "TECHNICIAN_NOTE_REQUIRED"
+
+    # Dispatcher can now resolve directly from dispatched using the technician's note, then close.
+    dispatcher.actions.invoke(
+        "RepairTicket.resolve",
+        ticket_id="T-1",
+        technician_note="更换密封圈",
+    )
+    ticket = dispatcher.objects(RepairTicket).get("T-1")
+    assert ticket.status == "resolved"
+    assert ticket.technician_note == "更换密封圈"
+
+    dispatcher.actions.invoke("RepairTicket.close", ticket_id="T-1")
+    assert dispatcher.objects(RepairTicket).get("T-1").status == "closed"
+    assert dispatcher.work_items.get("WI-T-1").status == "COMPLETED"

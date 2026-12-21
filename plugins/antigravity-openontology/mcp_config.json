@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "builder": {
+      "command": "/Users/guci/miniforge3/bin/python3.13",
+      "args": ["-m", "openontology.mcp", "builder"],
+      "env": {
+        "PYTHONPATH": "/Users/guci/work/openontology_v2"
+      }
+    },
+    "fde": {
+      "command": "/Users/guci/miniforge3/bin/python3.13",
+      "args": ["-m", "openontology.mcp", "fde"],
+      "env": {
+        "PYTHONPATH": "/Users/guci/work/openontology_v2"
+      }
+    },
+    "m0": {
+      "command": "/Users/guci/miniforge3/bin/python3.13",
+      "args": ["-m", "openontology.mcp", "m0"],
+      "env": {
+        "PYTHONPATH": "/Users/guci/work/openontology_v2"
+      }
+    }
+  }
+}

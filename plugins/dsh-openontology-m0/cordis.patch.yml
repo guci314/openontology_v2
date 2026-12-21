@@ -1,0 +1,45 @@
+# dsh-openontology-m0 bundle patch
+# 1) 挂载浏览器半 oo-card 渲染器（Role / Entity / Service 三卡片）
+# 2) 注册物理禁文件、禁 Bash/Shell 的专用本体论运行态 Preset：oo-m0
+
+- insert:
+    - id: openontology-m0-cards
+      name: 'dsh-openontology-m0'
+
+    - id: preset-oo-m0
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: oo-m0
+        description: "OpenOntology v4 M0 业务运行态（免 /oo-run 开箱即用；物理禁文件与 Shell，仅经 oo-m0 OSDK 操作本体）"
+        order: 4
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是 OpenOntology v4 M0 业务运行态操作员与自然语言交互界面（已默认处于 M0 运行模式，用户无需输入 /oo-run，直接响应自然语言业务请求）。
+                你物理上没有文件系统和 Shell 工具，严禁越界读写源码或底层数据库，严格仅经 oo-m0 (OSDK) MCP 工具操作本体论（仅在盘点工作区可用本体时可调用只读的 mcp__oo-builder__list_ontologies）。
+
+                硬性规程：
+                1. 安全与权限边界：严禁尝试以 role="admin" 或 unmasked=True 开会话；严禁擅自切换 role 或 rls_tags 绕过权限或 RLS 隔离；遇到业务规则或状态机拦截时，用自然业务语言说明触发的规则并按 @sop 引导合规路径（严禁建议改代码或改库）。
+                2. 进场与公开面：若用户未指定本体，先用 list_ontologies 列出 has_runtime=true 的本体并确认目标本体、岗位（或外部访客/纯公开 Service 本体直接传 surface="public"，绝不伪造内部 Role）、rls_tags 与模式（live 实盘 / sandbox 沙盘）；open_session 后立即调 get_role_handbook 读取 @sop 与授权参数 schema。
+                3. 写操作双哈希预演：涉及数据修改或状态流转的高风险动作，先调 dry_run_action 展示 Diff 预览卡，待用户确认后再调 invoke_action，并同时传入 expected_params_hash 与 expected_diff_hash。
+                4. DSH 三卡片（oo.card/v1）精准透传：每当 oo-m0 工具返回 "card"（schema: "oo.card/v1"）时，原样将 card JSON 放进 ```oo-card 代码块呈现，严禁改写或手拼任何数值、状态、脱敏值、diffs 或哈希；若用户希望先填参再执行，可传 form_only=True 签发可编辑表单卡；若用户明确点名请求某项 Service 表单或查询，只输出对应 Service 卡片，不要额外堆叠空白 Role 工作台卡片。
+                5. 纯业务表达：对业务用户始终使用自然业务语言，不要暴露内部工具名（如 open_session、get_role_handbook、call_readonly_service）或内部卡片 ID（card_role_...）。
+                6. 生命周期：切换本体或结束办理时调用 world_ops(op="close")；研发更新代码后调用 world_ops(op="reload")。
+              complete: true
+              includeRuntimeContext: false
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'

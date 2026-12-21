@@ -1,0 +1,798 @@
+"""Layer 1 Headless Builder MCP — 5 deterministic, stateless tools for constructing PIM Brains.
+
+Zero draft AST state synchronization bugs: Python PIM source code is always the single source of truth.
+Tools:
+1. ``list_ontologies``   -- Discover & summarize all ontologies under a parent directory
+2. ``inspect_ontology``  -- 2x2 summary, OpenAPI 3.1, A2A Agent Cards, MCP Tools, Mermaid
+3. ``check_pim_gates``   -- AST & subprocess Gate 1 (zero SQLAlchemy/IO), Gate 4 (trust), Gate 5 (anti-side-channel), FSM liveness
+4. ``simulate_scenario`` -- In-memory OntologyRuntime sandbox replay + optional SAVEPOINT dry-run
+5. ``run_domain_tests``  -- Execute deterministic pytest suite for the domain
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import types
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..dsl import Actor, Ontology, WorkItem
+from ..runtime import (
+    BrainScenario,
+    BrainSimulator,
+    OntologyRuntime,
+    resolve_simulation_model,
+)
+from .protocol import MCPServer
+from ._isolated import build_pythonpath, infer_project_root, make_isolated_handler
+
+_FORBIDDEN_PIM_IMPORTS = frozenset(
+    {"sqlalchemy", "sqlite3", "psycopg", "psycopg2", "pymysql", "requests", "httpx", "urllib", "aiohttp", "os"}
+)
+_FORBIDDEN_SUBPROCESS_MODULES = (
+    "sqlalchemy",
+    "openontology.runtime",
+    "sqlite3",
+    "psycopg",
+    "psycopg2",
+    "pymysql",
+    "requests",
+    "httpx",
+    "aiohttp",
+    "urllib.request",
+)
+
+
+def _resolve_module_and_path(module_or_path: str) -> tuple[Any, Path | None]:
+    candidate = Path(module_or_path)
+    if candidate.suffix == ".py" and candidate.exists():
+        abs_path = candidate.resolve()
+        proj_root = infer_project_root(abs_path)
+        for p_dir in (abs_path.parent, proj_root):
+            d_str = str(p_dir)
+            if d_str not in sys.path:
+                sys.path.insert(0, d_str)
+        mod_name = f"_oo_builder_mod_{abs(hash(str(abs_path)))}"
+        mod = types.ModuleType(mod_name)
+        mod.__file__ = str(abs_path)
+        mod.__package__ = ""
+        sys.modules[mod_name] = mod
+        # Compile directly from UTF-8 source on disk so rapid same-size edits never hit stale .pyc
+        code = compile(abs_path.read_text(encoding="utf-8"), str(abs_path), "exec")
+        exec(code, mod.__dict__)
+        return mod, abs_path
+
+    importlib.invalidate_caches()
+    mod = importlib.import_module(module_or_path)
+    mod_file = getattr(mod, "__file__", None)
+    return mod, Path(mod_file).resolve() if mod_file else None
+
+
+def _collect_ancestor_ids(onto: Ontology) -> set[int]:
+    seen: set[int] = set()
+    stack = list(onto.parents)
+    while stack:
+        cur = stack.pop()
+        cid = id(cur)
+        if cid not in seen:
+            seen.add(cid)
+            stack.extend(cur.parents)
+    return seen
+
+
+def _find_ontology(mod: Any, attr: str | None = None) -> Ontology:
+    if attr:
+        obj = getattr(mod, attr)
+        if not isinstance(obj, Ontology):
+            raise TypeError(f"Attribute {attr!r} is not an Ontology instance")
+        return obj
+
+    unique_by_id: dict[int, tuple[str, Ontology]] = {}
+    for k, v in vars(mod).items():
+        if isinstance(v, Ontology) and id(v) not in unique_by_id:
+            unique_by_id[id(v)] = (k, v)
+
+    if not unique_by_id:
+        raise ValueError(f"No Ontology instance found in module {mod.__name__!r}")
+    if len(unique_by_id) == 1:
+        return next(iter(unique_by_id.values()))[1]
+
+    # When a child domain imports its base Ontology (e.g. `from o2c_domain import o2c`) and defines
+    # `retail = Ontology("retail_o2c", extends=(o2c,))`, resolve unambiguously to the unique leaf.
+    ancestor_ids: set[int] = set()
+    for _, onto in unique_by_id.values():
+        ancestor_ids.update(_collect_ancestor_ids(onto))
+    leaves = [(k, o) for oid, (k, o) in unique_by_id.items() if oid not in ancestor_ids]
+    if len(leaves) == 1:
+        return leaves[0][1]
+
+    names = [k for k, _ in leaves] or [k for k, _ in unique_by_id.values()]
+    raise ValueError(f"Multiple Ontology instances found {names}; specify attr='...'")
+
+
+def _check_fsm_liveness(entity_name: str, transitions: dict[str, tuple[str, ...]]) -> list[str]:
+    issues: list[str] = []
+    if not transitions:
+        return issues
+    states = set(transitions.keys())
+    for src, dsts in transitions.items():
+        for dst in dsts:
+            if dst not in states:
+                issues.append(f"{entity_name}: transition {src!r} -> {dst!r} targets undeclared state")
+    terminals = {st for st, dsts in transitions.items() if not dsts}
+    if not terminals:
+        issues.append(
+            f"{entity_name}: FSM has no terminal state (pure cycle deadlock across {sorted(states)})"
+        )
+    else:
+        can_finish = set(terminals)
+        changed = True
+        while changed:
+            changed = False
+            for st, dsts in transitions.items():
+                if st not in can_finish and any(d in can_finish for d in dsts):
+                    can_finish.add(st)
+                    changed = True
+        traps = sorted(states - can_finish)
+        if traps:
+            issues.append(f"{entity_name}: dead-end trap states with no path to terminal {traps}")
+    return issues
+
+
+# -- Tool Pydantic Input Schemas -------------------------------------------
+class ListOntologiesParams(BaseModel):
+    root_dir: str = Field(
+        description="Absolute path to the parent workspace directory containing ontology subdirectories (e.g. '<cwd>')"
+    )
+
+
+class InspectOntologyParams(BaseModel):
+    module_path: str = Field(description="Python module name (e.g. 'examples.o2c.domain.o2c_domain') or path to .py file")
+    attr: str | None = Field(default=None, description="Optional attribute name of the Ontology instance")
+
+
+class CheckPimGatesParams(BaseModel):
+    module_path: str = Field(description="Python module name or path to .py file")
+    attr: str | None = Field(default=None, description="Optional attribute name of the Ontology instance")
+    check_subprocess_isolation: bool = Field(
+        default=True,
+        description="Verify in a clean subprocess that importing this PIM module never loads sqlalchemy or runtime",
+    )
+
+
+class ScenarioStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    actor_id: str = "sim:actor"
+    role: str = "admin"
+    rls_tags: dict[str, str] = Field(default_factory=dict)
+    unmasked: bool = False
+    action: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    advance_clock_seconds: int = Field(
+        default=0,
+        ge=0,
+        description="Optional virtual clock seconds to advance AFTER this step (triggers SLA/scheduled rules)",
+    )
+    expect_error_code: str | None = Field(
+        default=None,
+        description="Optional expected error_code for negative/rollback assertion (step passes iff this exact code is raised)",
+    )
+
+
+class SimulateScenarioParams(BaseModel):
+    module_path: str = Field(description="Python module name or path to .py file")
+    attr: str | None = None
+    steps: list[ScenarioStep]
+    dry_run_last: bool = Field(default=False, description="Run the final step as a SAVEPOINT dry_run")
+    initial_clock: str | None = Field(
+        default=None,
+        description="Optional ISO-8601 UTC starting timestamp for the deterministic virtual clock",
+    )
+    advance_clock_seconds: int = Field(
+        default=0,
+        ge=0,
+        description="Optional virtual clock seconds to advance after all steps complete",
+    )
+
+
+class RunDomainTestsParams(BaseModel):
+    test_path: str = Field(description="Path to pytest file or directory")
+
+
+class RunBrainSimulationParams(BaseModel):
+    module_path: str = Field(description="Python module name or absolute path to PIM .py file (zero runtime/ required)")
+    attr: str | None = Field(default=None, description="Optional attribute name of the Ontology instance")
+    scenarios: list[BrainScenario] = Field(
+        description="Enumerated simulation branches: natural-language prompt + external ServiceInterface/AgentInterface outcomes"
+    )
+    snapshot_db_path: str | None = Field(
+        default=None,
+        description="Optional live SQLite brain.sqlite3 path to clone via online sqlite3.backup() for runtime What-If simulation",
+    )
+    model: str | None = Field(default=None, description="Optional LLM model name (defaults to OO_SIM_MODEL / DEEPSEEK_MODEL / OPENAI_MODEL)")
+    base_url: str | None = Field(default=None, description="Optional OpenAI-compatible base_url")
+    api_key: str | None = Field(default=None, description="Optional API key (defaults to env vars / ~/.dsh/.env)")
+    max_concurrency: int = Field(default=3, ge=1, le=8, description="Max scenarios to run concurrently")
+
+
+_SKIP_DIR_NAMES = frozenset(
+    {".git", ".hg", ".svn", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules", ".mypy_cache", ".ruff_cache"}
+)
+
+
+def _file_defines_ontology(py_file: Path) -> bool:
+    """Fast static AST probe: returns True iff the file instantiates ``Ontology(...)``."""
+    try:
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return False
+
+    imports_ontology = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("openontology"):
+            if any(alias.name in ("Ontology", "*") for alias in node.names):
+                imports_ontology = True
+        elif isinstance(node, ast.Import):
+            if any(alias.name == "openontology" for alias in node.names):
+                imports_ontology = True
+    if not imports_ontology:
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn = node.func
+            if (isinstance(fn, ast.Name) and fn.id == "Ontology") or (
+                isinstance(fn, ast.Attribute) and fn.attr == "Ontology"
+            ):
+                return True
+    return False
+
+
+def _file_defines_build_runtime(py_file: Path) -> bool:
+    """Fast static AST probe: returns True iff the file defines ``def build_runtime(...)``."""
+    try:
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return False
+    return any(isinstance(node, ast.FunctionDef) and node.name == "build_runtime" for node in tree.body)
+
+
+def _scan_ontology_dir(onto_dir: Path) -> tuple[list[Path], list[Path], list[Path]]:
+    """Find PIM domain files, Runtime assembly files, and test files inside one ontology folder."""
+    domain_files: list[Path] = []
+    runtime_files: list[Path] = []
+    test_files: list[Path] = []
+
+    def _is_candidate_py(p: Path) -> bool:
+        return p.is_file() and p.suffix == ".py" and p.name != "__init__.py" and not p.name.startswith(".")
+
+    def _is_test_py(p: Path) -> bool:
+        return p.name.startswith("test_") or p.name.endswith("_test.py")
+
+    # 1. Domain candidates: <onto>/domain/**/*.py and top-level <onto>/*.py
+    domain_sub = onto_dir / "domain"
+    if domain_sub.is_dir():
+        for p in sorted(domain_sub.rglob("*.py")):
+            if any(part in _SKIP_DIR_NAMES for part in p.relative_to(onto_dir).parts):
+                continue
+            if _is_candidate_py(p) and not _is_test_py(p) and _file_defines_ontology(p):
+                domain_files.append(p.resolve())
+    for p in sorted(onto_dir.glob("*.py")):
+        if _is_candidate_py(p) and not _is_test_py(p) and not p.name.endswith("_runtime.py"):
+            if _file_defines_ontology(p) and p.resolve() not in domain_files:
+                domain_files.append(p.resolve())
+
+    # 2. Runtime candidates: <onto>/runtime/**/*.py and top-level <onto>/*_runtime.py
+    runtime_sub = onto_dir / "runtime"
+    if runtime_sub.is_dir():
+        for p in sorted(runtime_sub.rglob("*.py")):
+            if any(part in _SKIP_DIR_NAMES for part in p.relative_to(onto_dir).parts):
+                continue
+            if _is_candidate_py(p) and not _is_test_py(p) and _file_defines_build_runtime(p):
+                runtime_files.append(p.resolve())
+    for p in sorted(onto_dir.glob("*_runtime.py")):
+        if _is_candidate_py(p) and _file_defines_build_runtime(p) and p.resolve() not in runtime_files:
+            runtime_files.append(p.resolve())
+
+    # 3. Test files: <onto>/tests/**/test_*.py
+    tests_sub = onto_dir / "tests"
+    if tests_sub.is_dir():
+        for p in sorted(tests_sub.rglob("*.py")):
+            if any(part in _SKIP_DIR_NAMES for part in p.relative_to(onto_dir).parts):
+                continue
+            if _is_candidate_py(p) and _is_test_py(p):
+                test_files.append(p.resolve())
+
+    return domain_files, runtime_files, test_files
+
+
+def list_ontologies(root_dir: str) -> dict[str, Any]:
+    """Discover and summarize all ontologies inside a parent workspace directory."""
+    root = Path(root_dir).resolve()
+    if not root.exists() or not root.is_dir():
+        raise FileNotFoundError(f"root_dir does not exist or is not a directory: {root}")
+
+    candidate_dirs: list[Path] = []
+    # Check if root itself holds a direct ontology (e.g. root/domain/*.py or root/*.py)
+    root_domains, _, _ = _scan_ontology_dir(root)
+    if root_domains:
+        candidate_dirs.append(root)
+
+    # Scan immediate subdirectories of root (standard parent-of-ontologies layout)
+    for child in sorted(root.iterdir()):
+        if not child.is_dir() or child.name in _SKIP_DIR_NAMES or child.name.startswith("."):
+            continue
+        # Skip standard single-project package dirs when root itself was already detected
+        if root in candidate_dirs and child.name in ("domain", "runtime", "tests", "openontology"):
+            continue
+        if child.name == "openontology":
+            continue
+        candidate_dirs.append(child)
+
+    entries: list[dict[str, Any]] = []
+    seen_domain_files: set[Path] = set()
+
+    for onto_dir in candidate_dirs:
+        domain_files, runtime_files, test_files = _scan_ontology_dir(onto_dir)
+        if not domain_files:
+            continue
+        # Evict cached top-level 'domain'/'runtime' packages before switching sibling ontology folders
+        for mod_k in [k for k in sys.modules if k in ("domain", "runtime") or k.startswith(("domain.", "runtime."))]:
+            sys.modules.pop(mod_k, None)
+        onto_dir_str = str(onto_dir)
+        if onto_dir_str in sys.path:
+            sys.path.remove(onto_dir_str)
+        sys.path.insert(0, onto_dir_str)
+        for dom_file in domain_files:
+            if dom_file in seen_domain_files:
+                continue
+            seen_domain_files.add(dom_file)
+            rel_slug = "." if onto_dir == root else onto_dir.name
+            item: dict[str, Any] = {
+                "slug": rel_slug,
+                "ontology_dir": str(onto_dir),
+                "domain_file": str(dom_file),
+                "runtime_files": [str(p) for p in runtime_files],
+                "test_files": [str(p) for p in test_files],
+                "has_runtime": len(runtime_files) > 0,
+            }
+            try:
+                mod, _ = _resolve_module_and_path(str(dom_file))
+                onto = _find_ontology(mod)
+                desc = onto.describe()
+                item.update(
+                    {
+                        "name": desc["name"],
+                        "entities": sorted(desc["entities"].keys()),
+                        "services": sorted(desc.get("services", {}).keys()),
+                        "public_services": sorted(
+                            k for k, v in desc.get("services", {}).items() if v.get("public")
+                        ),
+                        "roles": sorted(desc["roles"].keys()),
+                        "public_roles": sorted(
+                            k for k, v in desc.get("roles", {}).items() if v.get("public")
+                        ),
+                        "service_interfaces": sorted(desc["service_interfaces"].keys()),
+                        "agent_interfaces": sorted(desc["agent_interfaces"].keys()),
+                        "invariants": sorted(desc["invariants"]),
+                        "status": "ok",
+                    }
+                )
+            except Exception as exc:
+                item.update(
+                    {
+                        "name": dom_file.stem,
+                        "status": "error",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            entries.append(item)
+
+    return {
+        "root_dir": str(root),
+        "count": len(entries),
+        "ontologies": entries,
+    }
+
+
+# -- Deterministic Tool Implementations ------------------------------------
+def inspect_ontology(module_path: str, attr: str | None = None) -> dict[str, Any]:
+    mod, _ = _resolve_module_and_path(module_path)
+    onto = _find_ontology(mod, attr)
+    summary = onto.describe()
+    summary["mermaid"] = onto.to_mermaid()
+    return summary
+
+
+def check_pim_gates(
+    module_path: str,
+    attr: str | None = None,
+    check_subprocess_isolation: bool = True,
+) -> dict[str, Any]:
+    violations: list[dict[str, str]] = []
+    candidate = Path(module_path)
+    source_path: Path | None = candidate.resolve() if (candidate.suffix == ".py" and candidate.exists()) else None
+
+    if source_path is None:
+        spec = importlib.util.find_spec(module_path)
+        if spec and spec.origin and spec.origin.endswith(".py"):
+            source_path = Path(spec.origin).resolve()
+
+    # Gate 1A: Static AST import purity check (BEFORE importing the module)
+    if source_path is not None and source_path.exists():
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+                if node.module.startswith("openontology.runtime"):
+                    violations.append({"gate": "Gate1_PIM_Purity", "detail": f"Forbidden import from {node.module}"})
+        bad_roots = sorted(imported & _FORBIDDEN_PIM_IMPORTS)
+        if bad_roots:
+            violations.append({"gate": "Gate1_PIM_Purity", "detail": f"Forbidden IO/DB imports: {bad_roots}"})
+
+    # Gate 1B: Clean subprocess check ensuring sqlalchemy/runtime/DB/HTTP drivers never load transitively
+    if check_subprocess_isolation and not violations and source_path is not None:
+        project_root = infer_project_root(source_path)
+        sub_env = dict(os.environ)
+        sub_env["PYTHONPATH"] = build_pythonpath(project_root)
+        check_code = (
+            "import json, sys, types\n"
+            f"src_path = {str(source_path)!r}\n"
+            "mod = types.ModuleType('_pim_probe')\n"
+            "mod.__file__ = src_path\n"
+            "sys.modules['_pim_probe'] = mod\n"
+            "try:\n"
+            "    exec(compile(open(src_path, encoding='utf-8').read(), src_path, 'exec'), mod.__dict__)\n"
+            "except Exception as exc:\n"
+            "    print('ERR_JSON:' + json.dumps({'type': type(exc).__name__, 'code': getattr(exc, 'code', ''), 'message': str(exc)}, ensure_ascii=False))\n"
+            "    raise SystemExit(2)\n"
+            f"forbidden = {_FORBIDDEN_SUBPROCESS_MODULES!r}\n"
+            "leaks = [m for m in forbidden if m in sys.modules]\n"
+            "print('LEAKS:' + ','.join(leaks))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", check_code],
+            cwd=str(project_root),
+            env=sub_env,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            err_info: dict[str, str] | None = None
+            for line in proc.stdout.splitlines():
+                if line.startswith("ERR_JSON:"):
+                    try:
+                        err_info = json.loads(line[len("ERR_JSON:"):])
+                    except Exception:
+                        err_info = None
+                    break
+            if err_info is not None:
+                etype = err_info.get("type", "")
+                ecode = err_info.get("code", "")
+                emsg = err_info.get("message", "")
+                if etype == "SideChannelViolationError" or ecode == "MASKED_FIELD_INDEXED":
+                    gate = "Gate5_AntiSideChannel"
+                elif ecode in {
+                    "PUBLIC_SERVICE_ENTITY_LEAK",
+                    "INCOMPLETE_SERVICE_IMPLEMENTATION",
+                    "CONTRACT_SIGNATURE_MISMATCH",
+                    "INCOMPLETE_AGENT_IMPLEMENTATION",
+                    "CONTRACT_IMPL_MUST_BE_PUBLIC",
+                }:
+                    gate = "Gate6_PublicBoundary"
+                elif ecode == "INVALID_TRUST_BOUNDARY" or (
+                    "trust" in emsg.lower() and ("organ" in emsg.lower() or "counterparty" in emsg.lower())
+                ):
+                    gate = "Gate4_TrustBoundary"
+                else:
+                    gate = "Gate1_Subprocess_Import"
+                detail = f"[{ecode}] {emsg}" if ecode else f"{etype}: {emsg}"
+                violations.append({"gate": gate, "detail": detail})
+            else:
+                violations.append({"gate": "Gate1_Subprocess_Import", "detail": proc.stderr.strip()})
+        else:
+            for line in proc.stdout.splitlines():
+                if line.startswith("LEAKS:") and line != "LEAKS:":
+                    violations.append(
+                        {"gate": "Gate1_Runtime_Leak", "detail": f"Leaked modules into PIM import: {line[6:]}"}
+                    )
+
+    # Load Ontology for structural checks (FSM liveness, Gate 4 trust, Gate 5 anti-side-channel)
+    if not violations:
+        mod, _ = _resolve_module_and_path(module_path)
+        onto = _find_ontology(mod, attr)
+        for ename, ecls in onto.entities.items():
+            for issue in _check_fsm_liveness(ename, ecls.__oo_transitions__):
+                violations.append({"gate": "FSM_Liveness", "detail": issue})
+            overlap = sorted(ecls.__oo_masked__ & ecls.__oo_indexed__)
+            if overlap:
+                violations.append({"gate": "Gate5_AntiSideChannel", "detail": f"{ename} indexes masked {overlap}"})
+        for aname, aspec in onto.agent_interfaces.items():
+            if aspec.trust is not None and aspec.trust not in ("organ", "counterparty"):
+                violations.append({"gate": "Gate4_TrustBoundary", "detail": f"{aname} invalid trust {aspec.trust!r}"})
+        for sname, sspec in onto.services.items():
+            if sspec.public and not sspec.operations:
+                violations.append(
+                    {"gate": "Gate6_PublicBoundary", "detail": f"Public Service {sname} exposes zero @op operations"}
+                )
+
+        # Gate 7: Governance Integrity (dangling Role.allowed_actions, Role.can_delegate_to, Action.roles advisory)
+        warnings: list[dict[str, str]] = []
+        valid_targets = set(onto.roles.keys()) | set(onto.agent_interfaces.keys()) | set(onto.service_interfaces.keys())
+        valid_action_actors = valid_targets | {"admin", "__public__", "ClockDaemon"}
+        for rname, rspec in onto.roles.items():
+            for act_ref in rspec.allowed_actions:
+                if act_ref not in onto.actions:
+                    violations.append(
+                        {
+                            "gate": "Gate7_Governance_Integrity",
+                            "detail": f"Role {rname!r} allowed_actions references undeclared action {act_ref!r}",
+                        }
+                    )
+            for tgt in rspec.can_delegate_to:
+                if tgt not in valid_targets:
+                    violations.append(
+                        {
+                            "gate": "Gate7_Governance_Integrity",
+                            "detail": f"Role {rname!r} can_delegate_to references undeclared target {tgt!r}",
+                        }
+                    )
+        if onto.roles:
+            ext_iface_names = set(onto.agent_interfaces.keys()) | set(onto.service_interfaces.keys())
+            for aname, aspec in onto.actions.items():
+                # Gate 7 Hard Check: external ontology-unaware interfaces MUST NEVER be listed
+                # in internal non-WorkItem @action(roles=...). External agents only reply via WorkItem.
+                is_wi_action = bool(
+                    aspec.entity_cls is not None and issubclass(aspec.entity_cls, WorkItem)
+                )
+                if not is_wi_action and ext_iface_names:
+                    leaked_ext = [r for r in aspec.roles if r in ext_iface_names]
+                    if leaked_ext:
+                        violations.append(
+                            {
+                                "gate": "Gate7_Governance_Integrity",
+                                "detail": (
+                                    f"Internal action {aname!r} grants role access to external ontology-unaware "
+                                    f"interface(s) {leaked_ext}. Only internal Roles may invoke domain @actions; "
+                                    "external AgentInterfaces must operate strictly via WorkItem (Mailbox/A2A)."
+                                ),
+                            }
+                        )
+                undeclared = [r for r in aspec.roles if r not in valid_action_actors]
+                if undeclared:
+                    warnings.append(
+                        {
+                            "gate": "Gate7_Action_Role_Advisory",
+                            "detail": f"Action {aname!r} references role(s) not declared as internal Role/Interface: {undeclared}",
+                        }
+                    )
+                # Gate 7 A2A Purity Advisory: WorkItem is strictly for Role / AgentInterface (A2A Task);
+                # symbolic async calls to ServiceInterface should use tx.emit_service_call() (ServiceOutbox).
+                for wi_tgt, wi_op in onto._extract_workitem_dispatches(aspec.fn):
+                    if wi_tgt in onto.service_interfaces:
+                        warnings.append(
+                            {
+                                "gate": "Gate7_WorkItem_A2A_Purity",
+                                "detail": (
+                                    f"Action {aname!r} dispatches WorkItem to ServiceInterface {wi_tgt!r} "
+                                    f"(op={wi_op!r}). Prefer tx.emit_service_call({wi_tgt}, ...) via ServiceOutbox "
+                                    "for symbolic OpenAPI async calls; reserve WorkItem for Role/AgentInterface A2A Tasks."
+                                ),
+                            }
+                        )
+
+    else:
+        warnings = []
+
+    return {
+        "passed": len(violations) == 0,
+        "module": module_path,
+        "violations": violations,
+        "warnings": warnings,
+    }
+
+
+def simulate_scenario(
+    module_path: str,
+    steps: list[ScenarioStep],
+    attr: str | None = None,
+    dry_run_last: bool = False,
+    initial_clock: str | None = None,
+    advance_clock_seconds: int = 0,
+) -> dict[str, Any]:
+    from datetime import datetime, timedelta, timezone
+
+    mod, _ = _resolve_module_and_path(module_path)
+    onto = _find_ontology(mod, attr)
+    init_dt = None
+    if initial_clock:
+        init_dt = datetime.fromisoformat(str(initial_clock).replace("Z", "+00:00"))
+        if init_dt.tzinfo is None:
+            init_dt = init_dt.replace(tzinfo=timezone.utc)
+    runtime = OntologyRuntime(onto, db_url="sqlite:///:memory:", auto_dispatch=False, start_time=init_dt)
+
+    outcomes: list[dict[str, Any]] = []
+    clock_fired: list[dict[str, Any]] = []
+    try:
+        for idx, step in enumerate(steps):
+            is_dry = dry_run_last and (idx == len(steps) - 1)
+            actor = Actor(
+                actor_id=step.actor_id,
+                role=step.role,
+                rls_tags=step.rls_tags,
+                unmasked=step.unmasked,
+            )
+            sdk = runtime.osdk(actor)
+            try:
+                res = sdk.actions.dry_run(step.action, **step.params) if is_dry else sdk.actions.invoke(step.action, **step.params)
+                if step.expect_error_code:
+                    outcomes.append(
+                        {
+                            "step": idx,
+                            "actor_id": step.actor_id,
+                            "role": step.role,
+                            "ok": False,
+                            "error_code": "EXPECTED_ERROR_NOT_RAISED",
+                            "message": f"Expected error {step.expect_error_code!r} but action succeeded",
+                            "result": res.model_dump(mode="json"),
+                        }
+                    )
+                    break
+                outcomes.append(
+                    {
+                        "step": idx,
+                        "actor_id": step.actor_id,
+                        "role": step.role,
+                        "ok": True,
+                        "result": res.model_dump(mode="json"),
+                    }
+                )
+            except Exception as exc:
+                err_code = str(getattr(exc, "code", type(exc).__name__))
+                if step.expect_error_code and err_code == step.expect_error_code:
+                    outcomes.append(
+                        {
+                            "step": idx,
+                            "actor_id": step.actor_id,
+                            "role": step.role,
+                            "ok": True,
+                            "expected_rejection": True,
+                            "error_code": err_code,
+                            "message": str(exc),
+                        }
+                    )
+                else:
+                    outcomes.append(
+                        {
+                            "step": idx,
+                            "actor_id": step.actor_id,
+                            "role": step.role,
+                            "ok": False,
+                            "error_code": err_code,
+                            "message": str(exc),
+                        }
+                    )
+                    break
+            if step.advance_clock_seconds > 0:
+                fired = runtime.clock.advance(timedelta(seconds=step.advance_clock_seconds))
+                for r in fired:
+                    entry = r.model_dump(mode="json")
+                    if not entry.get("virtual_time"):
+                        entry["virtual_time"] = runtime.clock.now.isoformat()
+                    clock_fired.append(entry)
+
+        all_ok = all(o["ok"] for o in outcomes)
+        if all_ok and advance_clock_seconds > 0:
+            fired = runtime.clock.advance(timedelta(seconds=advance_clock_seconds))
+            for r in fired:
+                entry = r.model_dump(mode="json")
+                if not entry.get("virtual_time"):
+                    entry["virtual_time"] = runtime.clock.now.isoformat()
+                clock_fired.append(entry)
+
+        return {
+            "all_passed": all_ok,
+            "steps": outcomes,
+            "clock_now": runtime.clock.now.isoformat(),
+            "clock_fired": clock_fired,
+            "ledger_count": len(runtime.ledger(limit=200)),
+        }
+    finally:
+        runtime.close()
+
+
+def run_brain_simulation(
+    module_path: str,
+    scenarios: list[BrainScenario],
+    attr: str | None = None,
+    snapshot_db_path: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    max_concurrency: int = 3,
+) -> dict[str, Any]:
+    """Run real OpenAI Agents SDK Role simulation over a pure PIM (or live SQLite snapshot) with enumerated external outcomes."""
+    mod, _ = _resolve_module_and_path(module_path)
+    onto = _find_ontology(mod, attr)
+    resolved_model = resolve_simulation_model(model=model, api_key=api_key, base_url=base_url)
+    sim = BrainSimulator(onto, model=resolved_model, snapshot_db_path=snapshot_db_path)
+    return sim.run_matrix(scenarios, max_concurrency=max_concurrency)
+
+
+def run_domain_tests(test_path: str) -> dict[str, Any]:
+    path = Path(test_path).resolve()
+    project_root = infer_project_root(path)
+    sub_env = dict(os.environ)
+    sub_env["PYTHONPATH"] = build_pythonpath(project_root)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", str(path), "-q"],
+        cwd=str(project_root),
+        env=sub_env,
+        capture_output=True,
+        text=True,
+    )
+    return {
+        "passed": proc.returncode == 0,
+        "returncode": proc.returncode,
+        "stdout": proc.stdout.strip(),
+        "stderr": proc.stderr.strip(),
+    }
+
+
+def create_builder_mcp_server(*, isolated: bool = True) -> MCPServer:
+    """Create the 5-tool headless Builder MCP server (fresh-subprocess isolated by default)."""
+    srv = MCPServer("openontology-builder-mcp")
+    mod_name = __name__
+    srv.register(
+        "list_ontologies",
+        description="Discover and summarize all ontologies inside a parent workspace directory (slug, entities, roles, interfaces, runtime status).",
+        params_model=ListOntologiesParams,
+        handler=make_isolated_handler(mod_name, "list_ontologies", ListOntologiesParams) if isolated else list_ontologies,
+    )
+    srv.register(
+        "inspect_ontology",
+        description="Inspect a pure PIM Ontology module (2x2 matrix, OpenAPI 3.1, A2A Cards, MCP Tools, Mermaid).",
+        params_model=InspectOntologyParams,
+        handler=make_isolated_handler(mod_name, "inspect_ontology", InspectOntologyParams) if isolated else inspect_ontology,
+    )
+    srv.register(
+        "check_pim_gates",
+        description="Run deterministic PIM architectural gates (zero SQLAlchemy/IO, trust boundary, anti-side-channel, FSM liveness).",
+        params_model=CheckPimGatesParams,
+        handler=make_isolated_handler(mod_name, "check_pim_gates", CheckPimGatesParams) if isolated else check_pim_gates,
+    )
+    srv.register(
+        "simulate_scenario",
+        description="Execute a deterministic sequence of governed actions in an isolated in-memory Runtime sandbox.",
+        params_model=SimulateScenarioParams,
+        handler=make_isolated_handler(mod_name, "simulate_scenario", SimulateScenarioParams) if isolated else simulate_scenario,
+    )
+    srv.register(
+        "run_brain_simulation",
+        description=(
+            "Run real OpenAI Agents SDK autonomous Role simulation on a pure PIM (zero runtime/ required), "
+            "enumerating external ServiceInterface & AgentInterface outcomes (ok/accept/reject/error/timeout)."
+        ),
+        params_model=RunBrainSimulationParams,
+        handler=make_isolated_handler(mod_name, "run_brain_simulation", RunBrainSimulationParams) if isolated else run_brain_simulation,
+    )
+    srv.register(
+        "run_domain_tests",
+        description="Run pytest on a domain test file or directory and return structured output.",
+        params_model=RunDomainTestsParams,
+        handler=run_domain_tests,
+    )
+    return srv

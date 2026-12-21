@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.openontology/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.sqlite
+*.sqlite3
+*.db
+node_modules/
+.DS_Store

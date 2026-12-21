@@ -1,0 +1,1785 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { buildSyncMessage, createM0CardController, extractToolPayload, formatActionLabel } from "../src/renderer.js";
+
+class FakeNode {
+  constructor(tag, doc) {
+    this.tagName = String(tag).toUpperCase();
+    this.ownerDocument = doc;
+    this.children = [];
+    this.parentNode = null;
+    this.attributes = {};
+    this.style = {};
+    this.listeners = {};
+    this.className = "";
+    this._text = "";
+    this.value = "";
+    this.checked = false;
+    this.disabled = false;
+    this.readOnly = false;
+    this.name = "";
+    this.type = "";
+    this.title = "";
+    this.placeholder = "";
+    this.classList = {
+      add: (c) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        set.add(c);
+        this.className = [...set].join(" ");
+      },
+      remove: (c) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        set.delete(c);
+        this.className = [...set].join(" ");
+      },
+    };
+  }
+
+  get firstChild() {
+    return this.children[0] || null;
+  }
+
+  get textContent() {
+    if (this.children.length === 0) return this._text;
+    return this._text + this.children.map((c) => c.textContent).join("");
+  }
+
+  set textContent(val) {
+    this._text = String(val ?? "");
+    this.children = [];
+  }
+
+  appendChild(child) {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  append(...nodes) {
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+
+  remove() {
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }
+
+  setAttribute(k, v) {
+    this.attributes[k] = String(v);
+  }
+
+  getAttribute(k) {
+    return this.attributes[k] ?? null;
+  }
+
+  addEventListener(type, fn) {
+    if (!this.listeners[type]) this.listeners[type] = [];
+    this.listeners[type].push(fn);
+  }
+
+  async dispatch(type, ev = {}) {
+    ev.preventDefault = ev.preventDefault || (() => {});
+    for (const fn of this.listeners[type] || []) {
+      await fn(ev);
+    }
+  }
+
+  querySelectorAll(selector) {
+    const out = [];
+    const match = (n) => {
+      if (selector.startsWith(".")) {
+        return n.className.split(/\s+/).includes(selector.slice(1));
+      }
+      if (selector.startsWith("[") && selector.endsWith("]")) {
+        const inner = selector.slice(1, -1);
+        const [k, v] = inner.split("=");
+        if (v !== undefined) {
+          return n.attributes[k] === v.replace(/^["']|["']$/g, "");
+        }
+        return k in n.attributes;
+      }
+      return n.tagName === selector.toUpperCase();
+    };
+    const walk = (node) => {
+      for (const c of node.children) {
+        if (match(c)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+}
+
+function createFakeDoc() {
+  const doc = {
+    createElement(tag) {
+      return new FakeNode(tag, doc);
+    },
+  };
+  return { doc, root: doc.createElement("div") };
+}
+
+function wrapToolResult(data) {
+  return {
+    structuredContent: { ok: true, data },
+    content: [{ type: "text", text: JSON.stringify({ ok: true, data }) }],
+    isError: false,
+  };
+}
+
+test("Service form card submits directly to call_readonly_service via callServerTool", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => true,
+    sendMessage: async () => {},
+    callServerTool: async (req) => {
+      calls.push(req);
+      return wrapToolResult({
+        card: {
+          schema: "oo.card/v1",
+          card_type: "service",
+          card_id: "card_svc_res",
+          ontology: "hello",
+          session_id: "m0_1",
+          mode: "live",
+          clock_now: "2026-12-19T00:00:00Z",
+          actor: { actor_id: "m0:public", role: "__public__", rls_tags: {} },
+          title: "GreetingService.greet",
+          payload: {
+            phase: "readonly_result",
+            target: { name: "GreetingService.greet", readonly: true },
+            params: { name: "Alice" },
+            return_value: "Hello, Alice!",
+          },
+          interactions: [],
+        },
+      });
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_svc_form",
+        ontology: "hello",
+        session_id: "m0_1",
+        mode: "live",
+        clock_now: "2026-12-19T00:00:00Z",
+        actor: { actor_id: "m0:public", role: "__public__", rls_tags: {} },
+        title: "GreetingService.greet",
+        payload: {
+          phase: "form",
+          target: { name: "GreetingService.greet", readonly: true },
+          input_schema: {
+            type: "object",
+            properties: { name: { type: "string" } },
+            required: ["name"],
+          },
+          params: {},
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  assert.match(root.textContent, /公开服务台/);
+  const nameInput = root.querySelector('[data-oo-field="name"]');
+  assert.ok(nameInput, "expected name field input");
+  nameInput.value = "Alice";
+
+  const form = root.querySelector("form");
+  await form.dispatch("submit");
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "call_readonly_service");
+  assert.deepEqual(calls[0].arguments, {
+    session_id: "m0_1",
+    service: "GreetingService",
+    operation: "greet",
+    params: { name: "Alice" },
+    form_only: false,
+  });
+  assert.match(root.textContent, /Hello, Alice!/);
+  assert.equal(ctrl.state.history.length, 1);
+});
+
+test("Role card WorkItem reject validates inline reason and invokes work_items directly", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      return wrapToolResult({ status: "REJECTED" });
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_role_1",
+        ontology: "retail",
+        session_id: "m0_2",
+        mode: "sandbox",
+        clock_now: "2026-12-19T00:00:00Z",
+        actor: { actor_id: "m0:mgr", role: "Manager", rls_tags: { region: "CN" } },
+        title: "Manager 工作台",
+        payload: {
+          role: { description: "审批岗位", sops: [] },
+          inbox: {
+            open_count: 0,
+            in_progress_count: 1,
+            items: [
+              {
+                item_id: "wi_99",
+                status: "IN_PROGRESS",
+                summary: "大额折扣审批",
+                actions: [
+                  {
+                    id: "reject_wi_99",
+                    label: "驳回",
+                    style: "danger",
+                    requires_confirm: true,
+                    execution: {
+                      tool: "work_items",
+                      params: { session_id: "m0_2", op: "reject", item_id: "wi_99" },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+          shortcuts: { entities: ["Order"], write_ops: [], readonly_ops: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  const rejectBtn = root.querySelectorAll("button").find((b) => b.textContent === "驳回");
+  assert.ok(rejectBtn);
+  await rejectBtn.dispatch("click");
+
+  const confirmForm = root.querySelector(".oo-inline-confirm");
+  assert.ok(confirmForm, "expected inline reject reason form");
+  // Empty reason is rejected client-side
+  await confirmForm.dispatch("submit");
+  assert.equal(calls.length, 0);
+  assert.match(confirmForm.textContent, /请填写驳回原因/);
+
+  const reasonInput = confirmForm.querySelector('[data-oo-reason="true"]');
+  reasonInput.value = "超出季度预算上限";
+  await confirmForm.dispatch("submit");
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "work_items");
+  assert.deepEqual(calls[0].arguments, {
+    session_id: "m0_2",
+    op: "reject",
+    item_id: "wi_99",
+    reason: "超出季度预算上限",
+  });
+});
+
+test("Entity table row click drills down via query_objects and Service dry_run commits with hashes", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => true,
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "query_objects") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "service",
+            card_id: "card_dry_1",
+            ontology: "retail",
+            session_id: "m0_3",
+            mode: "live",
+            clock_now: "2026-12-19T00:00:00Z",
+            actor: { actor_id: "m0:ops", role: "Ops", rls_tags: {} },
+            title: "Order.approve",
+            payload: {
+              phase: "dry_run_preview",
+              invariants_passed: true,
+              params_hash: "sha256:aaa",
+              diff_hash: "sha256:bbb",
+              diffs: [
+                {
+                  op: "UPDATE",
+                  entity_type: "Order",
+                  entity_id: "ORD-1",
+                  changes: [{ field: "status", before: "PENDING", after: "APPROVED", masked: false }],
+                },
+              ],
+            },
+            interactions: [
+              {
+                id: "commit_dry_1",
+                label: "确认提交执行",
+                style: "primary",
+                execution: {
+                  tool: "invoke_action",
+                  params: {
+                    session_id: "m0_3",
+                    action: "Order.approve",
+                    params: { order_id: "ORD-1" },
+                    expected_params_hash: "sha256:aaa",
+                    expected_diff_hash: "sha256:bbb",
+                  },
+                },
+              },
+            ],
+          },
+        });
+      }
+      return wrapToolResult({
+        card: {
+          schema: "oo.card/v1",
+          card_type: "service",
+          card_id: "card_committed_1",
+          ontology: "retail",
+          session_id: "m0_3",
+          mode: "live",
+          clock_now: "2026-12-19T00:00:00Z",
+          actor: { actor_id: "m0:ops", role: "Ops", rls_tags: {} },
+          title: "Order.approve",
+          payload: { phase: "committed", run_id: "run_1", invariants_passed: true },
+          interactions: [],
+        },
+      });
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_tbl_1",
+        ontology: "retail",
+        session_id: "m0_3",
+        mode: "live",
+        clock_now: "2026-12-19T00:00:00Z",
+        actor: { actor_id: "m0:ops", role: "Ops", rls_tags: {} },
+        title: "Order 列表",
+        payload: {
+          view: "table",
+          entity_type: "Order",
+          primary_key_field: "order_id",
+          columns: [{ name: "order_id" }, { name: "status" }],
+          rows: [{ order_id: "ORD-1", status: "PENDING" }],
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  const row = root.querySelector(".oo-row-clickable");
+  assert.ok(row);
+  await row.dispatch("click");
+  assert.equal(calls[0].name, "query_objects");
+  assert.deepEqual(calls[0].arguments.where, { order_id: "ORD-1" });
+
+  // Now commit from the dry_run_preview card
+  const commitBtn = root.querySelectorAll("button").find((b) => b.textContent === "确认提交执行");
+  assert.ok(commitBtn);
+  await commitBtn.dispatch("click");
+
+  assert.equal(calls[1].name, "invoke_action");
+  assert.equal(calls[1].arguments.expected_params_hash, "sha256:aaa");
+  assert.equal(calls[1].arguments.expected_diff_hash, "sha256:bbb");
+  assert.match(root.textContent, /已提交生效/);
+});
+
+test("buildSyncMessage includes exact error code/message on rejected cards and UI uses Chinese labels", async () => {
+  const rejectedCard = {
+    schema: "oo.card/v1",
+    card_type: "service",
+    card_id: "card_rej_1",
+    ontology: "facility_repair",
+    session_id: "m0_9",
+    mode: "sandbox",
+    clock_now: "2026-12-19T00:00:00Z",
+    actor: { actor_id: "m0:DispatcherRole", role: "DispatcherRole", rls_tags: {} },
+    title: "规则拦截 · DispatchWorkOrder.start",
+    payload: {
+      phase: "rejected",
+      target: { name: "DispatchWorkOrder.start", readonly: false },
+      error: {
+        code: "PERMISSION_DENIED",
+        message: "WorkItem:WI-T-101 targets 'FieldTechnicianOrgan', not 'DispatcherRole'",
+      },
+    },
+    interactions: [],
+  };
+
+  const msg = buildSyncMessage(rejectedCard);
+  assert.match(msg, /被业务规则拦截/);
+  assert.match(msg, /PERMISSION_DENIED/);
+  assert.match(msg, /FieldTechnicianOrgan/);
+  assert.doesNotMatch(msg, /操作完成/);
+
+  assert.equal(
+    formatActionLabel("RepairTicket.return_to_open", "退回待派：dispatched -> open，取消未完结派单"),
+    "退回待派"
+  );
+
+  // Verify entity detail notice + sandbox_simulate_complete uses `resolution`
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => true,
+    sendMessage: async () => {},
+    callServerTool: async (req) => {
+      calls.push(req);
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_wi_1",
+        ontology: "facility_repair",
+        session_id: "m0_9",
+        mode: "sandbox",
+        clock_now: "2026-12-19T00:00:00Z",
+        actor: { actor_id: "m0:DispatcherRole", role: "DispatcherRole", rls_tags: {} },
+        title: "DispatchWorkOrder · WI-T-101",
+        payload: {
+          view: "detail",
+          entity_type: "DispatchWorkOrder",
+          primary_key_field: "item_id",
+          primary_key: "WI-T-101",
+          notice: "当前协作待办已指派给「FieldTechnicianOrgan」处理",
+          fields: [{ name: "status", value: "OPEN" }],
+          available_actions: [],
+        },
+        interactions: [
+          {
+            id: "sim_complete_WI-T-101",
+            label: "🧪 沙盘模拟「FieldTechnicianOrgan」回传完工",
+            style: "primary",
+            requires_confirm: true,
+            execution: {
+              tool: "work_items",
+              params: { session_id: "m0_9", op: "sandbox_simulate_complete", item_id: "WI-T-101" },
+            },
+          },
+        ],
+      },
+    })
+  );
+
+  assert.match(root.textContent, /业务单据/);
+  assert.match(root.textContent, /沙盘模式/);
+  assert.match(root.textContent, /当前协作待办已指派给「FieldTechnicianOrgan」处理/);
+
+  const simBtn = root.querySelectorAll("button").find((b) => b.textContent.includes("沙盘模拟"));
+  assert.ok(simBtn);
+  await simBtn.dispatch("click");
+  const form = root.querySelector(".oo-inline-confirm");
+  assert.ok(form);
+  form.querySelector('[data-oo-reason="true"]').value = "已更换压缩机密封圈";
+  await form.dispatch("submit");
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "work_items");
+  assert.equal(calls[0].arguments.op, "sandbox_simulate_complete");
+  assert.equal(calls[0].arguments.resolution, "已更换压缩机密封圈");
+});
+
+test("extractToolPayload parses error responses cleanly", () => {
+  const parsed = extractToolPayload({
+    structuredContent: { ok: false, error: "PERMISSION_DENIED", message: "无权操作" },
+    isError: true,
+  });
+  assert.equal(parsed.ok, false);
+  assert.deepEqual(parsed.error, { code: "PERMISSION_DENIED", message: "无权操作" });
+});
+
+test("M2 Ref dropdown (x-oo-options), auto-ID optional field, and Chinese enum choices render & submit cleanly", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => true,
+    callServerTool: async (req) => {
+      calls.push(req);
+      return wrapToolResult({ ok: true });
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_form_m2",
+        ontology: "facility_repair",
+        session_id: "m0_10",
+        mode: "sandbox",
+        clock_now: "2026-12-19T00:00:00Z",
+        actor: { actor_id: "m0:DispatcherRole", role: "DispatcherRole", rls_tags: {} },
+        title: "参数表单 · create_repair_ticket",
+        payload: {
+          phase: "form",
+          target: { name: "create_repair_ticket", readonly: false, description: "受理新报修并创建待处理工单。" },
+          input_schema: {
+            type: "object",
+            properties: {
+              ticket_id: {
+                type: "string",
+                description: "工单编号",
+                "x-oo-auto-generated": true,
+                "x-oo-auto-prefix": "T",
+              },
+              unit_id: {
+                type: "string",
+                description: "所属单元",
+                "x-oo-ref-entity": "AssetUnit",
+                "x-oo-options": [
+                  { value: "A-101", label: "A-101 · A栋 · 星辰咖啡" },
+                  { value: "B-202", label: "B-202 · B栋 · 蓝海书店" },
+                ],
+              },
+              description: { type: "string", description: "故障描述" },
+              priority: { type: "string", description: "优先级", default: "normal", enum: ["low", "normal", "urgent"] },
+            },
+            required: ["unit_id", "description"],
+          },
+          params: {},
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  const unitSelect = root.querySelector('[data-oo-field="unit_id"]');
+  assert.equal(unitSelect.tagName, "SELECT");
+  assert.match(unitSelect.textContent, /A-101 · A栋 · 星辰咖啡/);
+
+  const prioSelect = root.querySelector('[data-oo-field="priority"]');
+  assert.equal(prioSelect.tagName, "SELECT");
+  assert.match(prioSelect.textContent, /紧急/);
+
+  const ticketInput = root.querySelector('[data-oo-field="ticket_id"]');
+  assert.match(ticketInput.placeholder, /留空则系统自动生成/);
+
+  // Leave ticket_id blank, pick unit_id from dropdown, submit
+  unitSelect.value = "A-101";
+  prioSelect.value = "urgent";
+  root.querySelector('[data-oo-field="description"]').value = "空调漏水";
+
+  await root.querySelector("form").dispatch("submit");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "dry_run_action");
+  assert.deepEqual(calls[0].arguments.params, {
+    unit_id: "A-101",
+    description: "空调漏水",
+    priority: "urgent",
+  });
+});
+
+test("R2-R9 UI upgrades: master-detail tabs, table search/sort/facets, Money/TS formatting, top confirm bar, collapsible advanced params", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => true,
+    callServerTool: async (req) => {
+      calls.push(req);
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. Entity detail card with master-detail related_tables, Money & ISO timestamp, and rls_scope hidden
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_md_1",
+        ontology: "retail_o2c",
+        session_id: "m0_20",
+        mode: "sandbox",
+        clock_now: "2026-12-19T10:00:00Z",
+        actor: { actor_id: "m0:RetailStoreManager", role: "RetailStoreManager", rls_tags: {} },
+        title: "SalesOrder · SO-1",
+        payload: {
+          view: "detail",
+          entity_type: "SalesOrder",
+          primary_key_field: "order_id",
+          primary_key: "SO-1",
+          fields: [
+            { name: "order_id", label: "订单号", value: "SO-1" },
+            { name: "customer_id", label: "客户", value: "CUST-1", display_value: "华润万家 (CUST-1)" },
+            { name: "price", label: "金额", value: { amount: 128000, currency: "CNY" } },
+            { name: "created_at", label: "创建时间", value: "2026-12-19T08:30:12.456789+00:00" },
+            { name: "rls_scope", label: "rls_scope", value: "org=HQ" },
+          ],
+          available_actions: [],
+          related_tables: [
+            {
+              entity_type: "Delivery",
+              label: "发货单",
+              primary_key_field: "delivery_id",
+              columns: [{ name: "delivery_id", label: "发货单号" }, { name: "status", label: "状态" }],
+              rows: [{ delivery_id: "DLV-1", status: "done" }],
+              count: 1,
+            },
+            {
+              entity_type: "Invoice",
+              label: "发票",
+              primary_key_field: "invoice_id",
+              columns: [{ name: "invoice_id", label: "发票号" }],
+              rows: [],
+              count: 0,
+            },
+          ],
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  assert.match(root.textContent, /¥128,000\.00/);
+  assert.match(root.textContent, /2026-12-19 08:30/);
+  assert.match(root.textContent, /华润万家 \(CUST-1\)/);
+  assert.doesNotMatch(root.querySelector(".oo-grid").textContent, /rls_scope/);
+  assert.match(root.textContent, /发货单 \(1\)/);
+  assert.match(root.textContent, /发票 \(0\)/);
+  // Click child row drills down to Delivery detail
+  const childRow = root.querySelector(".oo-tab-panel").querySelector(".oo-row-clickable");
+  assert.ok(childRow);
+  await childRow.dispatch("click");
+  assert.equal(calls[0].name, "query_objects");
+  assert.deepEqual(calls[0].arguments.where, { delivery_id: "DLV-1" });
+
+  // 2. Table card with search, facet filter & sortable header
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_tbl_2",
+        ontology: "retail_o2c",
+        session_id: "m0_20",
+        mode: "sandbox",
+        clock_now: "2026-12-19T10:00:00Z",
+        actor: { actor_id: "m0:RetailStoreManager", role: "RetailStoreManager", rls_tags: {} },
+        title: "SalesOrder 列表（1 条）",
+        payload: {
+          view: "table",
+          entity_type: "SalesOrder",
+          primary_key_field: "order_id",
+          applied_filters: {},
+          search: "",
+          order_by: [],
+          filter_facets: [{ field: "status", label: "状态", values: ["draft", "confirmed"] }],
+          ref_labels: { customer_id: { "CUST-1": "华润万家 (CUST-1)" } },
+          columns: [
+            { name: "order_id", label: "订单号", type: "str" },
+            { name: "customer_id", label: "客户", type: "str" },
+            { name: "amount_total", label: "总金额", type: "float" },
+          ],
+          rows: [{ order_id: "SO-1", customer_id: "CUST-1", amount_total: 128000 }],
+          limit: 20,
+          offset: 0,
+          has_more: false,
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.textContent, /华润万家 \(CUST-1\)/);
+  assert.match(root.textContent, /128,000\.00/);
+  const searchInp = root.querySelector('[data-oo-table-search="true"]');
+  assert.ok(searchInp);
+  searchInp.value = "华润";
+  await root.querySelector(".oo-toolbar").dispatch("submit");
+  assert.equal(calls[1].arguments.search, "华润");
+  assert.equal(calls[1].arguments.view_mode, "table");
+
+  // 3. Dry-run preview renders top confirm bar BEFORE Diff table
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_dry_top",
+        ontology: "retail_o2c",
+        session_id: "m0_20",
+        mode: "sandbox",
+        clock_now: "2026-12-19T10:00:00Z",
+        actor: { actor_id: "m0:RetailStoreManager", role: "RetailStoreManager", rls_tags: {} },
+        title: "沙盘预览 · create_order",
+        payload: {
+          phase: "dry_run_preview",
+          target: { name: "create_order", readonly: false, description: "审批通过退货（超阈值退货必须已有审批卡）" },
+          invariants_passed: true,
+          diffs: [{ op: "CREATE", entity_type: "SalesOrder", entity_id: "O-001", changes: [{ field: "amount_total", after: 5000 }] }],
+        },
+        interactions: [{ id: "commit_1", label: "确认提交执行", style: "primary" }],
+      },
+    })
+  );
+  assert.ok(root.querySelector(".oo-confirm-bar"), "expected top confirm bar on dry_run_preview");
+  assert.equal(root.querySelector(".oo-body").children[0].className, "oo-confirm-bar");
+
+  // 4. Form collapses x-oo-advanced optional parameters
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_adv_form",
+        ontology: "facility_repair",
+        session_id: "m0_20",
+        mode: "sandbox",
+        clock_now: "2026-12-19T10:00:00Z",
+        actor: { actor_id: "m0:DispatcherRole", role: "DispatcherRole", rls_tags: {} },
+        title: "参数表单 · RepairTicket.dispatch",
+        payload: {
+          phase: "form",
+          target: { name: "RepairTicket.dispatch", readonly: false, description: "指派维修工" },
+          input_schema: {
+            type: "object",
+            properties: {
+              technician_name: { type: "string", description: "指派维修工" },
+              work_item_id: { type: "string", description: "关联协作待办编号", "x-oo-advanced": true },
+            },
+            required: ["technician_name"],
+          },
+          params: {},
+        },
+        interactions: [],
+      },
+    })
+  );
+  const advToggle = root.querySelector(".oo-adv-toggle");
+  assert.ok(advToggle, "expected collapsible advanced options toggle");
+  assert.equal(root.querySelector(".oo-adv-grid").style.display, "none");
+  await advToggle.dispatch("click");
+  assert.equal(root.querySelector(".oo-adv-grid").style.display, "");
+});
+
+test("UI-01 polish: non-WorkItem cancel/confirm labels, committed top bar, Chinese subtitle & hidden payload", async () => {
+  const { formatActionLabel, formatSubtitle } = await import("../src/renderer.js");
+  assert.equal(formatActionLabel("SalesOrder.cancel", ""), "取消");
+  assert.equal(formatActionLabel("SalesOrder.confirm", ""), "确认");
+  assert.equal(formatActionLabel("WorkItem.cancel", ""), "取消待办");
+  assert.equal(formatActionLabel("DispatchWorkOrder.cancel", ""), "取消待办");
+  assert.equal(formatSubtitle("当前状态：draft"), "当前状态：草稿");
+  assert.equal(formatSubtitle("当前状态：OPEN"), "当前状态：待处理");
+
+  const { doc, root } = createFakeDoc();
+  const ctrl = createM0CardController({ root, doc, bridge: { canSendMessage: () => false } });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_commit_top",
+        ontology: "facility_repair",
+        session_id: "m0_21",
+        mode: "sandbox",
+        clock_now: "2026-12-19T10:00:00Z",
+        actor: { actor_id: "m0:DispatcherRole", role: "DispatcherRole", rls_tags: {} },
+        title: "执行成功 · RepairTicket.dispatch",
+        payload: {
+          phase: "committed",
+          run_id: "run_99",
+          invariants_passed: true,
+          diffs: [{ op: "UPDATE", entity_type: "RepairTicket", entity_id: "T-001", changes: [{ field: "status", before: "open", after: "dispatched" }] }],
+        },
+        interactions: [{ id: "view_after_T-001", label: "查看 RepairTicket (T-001) 详情", style: "primary" }],
+      },
+    })
+  );
+  assert.equal(root.querySelector(".oo-body").children[0].className, "oo-confirm-bar oo-confirm-ok");
+  assert.match(root.querySelector(".oo-confirm-bar").textContent, /查看 RepairTicket \(T-001\) 详情/);
+
+  // Entity detail hides raw payload JSON dict and localizes priority/status values
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_wi_clean",
+        ontology: "facility_repair",
+        session_id: "m0_21",
+        mode: "sandbox",
+        clock_now: "2026-12-19T10:00:00Z",
+        actor: { actor_id: "m0:DispatcherRole", role: "DispatcherRole", rls_tags: {} },
+        title: "DispatchWorkOrder · WI-1",
+        subtitle: "当前状态：OPEN",
+        payload: {
+          view: "detail",
+          entity_type: "DispatchWorkOrder",
+          primary_key_field: "item_id",
+          primary_key: "WI-1",
+          fields: [
+            { name: "item_id", label: "待办编号", value: "WI-1" },
+            { name: "priority", label: "优先级", value: "urgent" },
+            { name: "payload", label: "业务载荷", value: { ticket_id: "T-1", raw: "json" } },
+          ],
+          available_actions: [],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.textContent, /当前状态：待处理/);
+  assert.match(root.querySelector(".oo-grid").textContent, /紧急/);
+  assert.doesNotMatch(root.querySelector(".oo-grid").textContent, /"ticket_id"/);
+});
+
+test("Multi-row list[Value] line-item editor with live subtotal & zero-extra-param direct dry_run", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_po_lines",
+        ontology: "mfg_procurement",
+        session_id: "m0_po",
+        mode: "sandbox",
+        clock_now: "2026-12-19T10:00:00Z",
+        actor: { actor_id: "m0:Buyer", role: "Buyer", rls_tags: {} },
+        title: "参数表单 · create_purchase_order",
+        payload: {
+          phase: "form",
+          target: { name: "create_purchase_order", readonly: false, description: "创建多行明细采购单" },
+          input_schema: {
+            type: "object",
+            $defs: {
+              LineIn: {
+                type: "object",
+                properties: {
+                  sku: { type: "string", description: "物料编码" },
+                  quantity: { type: "integer", description: "采购数量" },
+                  unit_price: { type: "number", description: "不含税单价（元）" },
+                },
+                required: ["sku", "quantity", "unit_price"],
+              },
+            },
+            properties: {
+              supplier_id: { type: "string", description: "供应商" },
+              lines: { type: "array", description: "采购明细", items: { $ref: "#/$defs/LineIn" } },
+            },
+            required: ["supplier_id", "lines"],
+          },
+          params: {},
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  assert.ok(root.querySelector('[data-oo-line-editor="lines"]'), "expected multi-row line editor");
+  assert.doesNotMatch(root.textContent, /不含税单价（元 \*/);
+  root.querySelector('[data-oo-field="supplier_id"]').value = "SUP-1";
+  // Fill row 1
+  const row1Sku = root.querySelector('[data-oo-sub-field="sku"]');
+  const row1Qty = root.querySelector('[data-oo-sub-field="quantity"]');
+  const row1Price = root.querySelector('[data-oo-sub-field="unit_price"]');
+  row1Sku.value = "BOLT-01";
+  row1Qty.value = "10";
+  row1Price.value = "12.5";
+  await row1Price.dispatch("input");
+  assert.match(root.querySelector(".oo-line-summary").textContent, /¥125\.00/);
+
+  // Add row 2
+  await root.querySelector('[data-oo-add-line="lines"]').dispatch("click");
+  const allSku = root.querySelectorAll('[data-oo-sub-field="sku"]');
+  const allQty = root.querySelectorAll('[data-oo-sub-field="quantity"]');
+  const allPrice = root.querySelectorAll('[data-oo-sub-field="unit_price"]');
+  allSku[1].value = "BRG-02";
+  allQty[1].value = "2";
+  allPrice[1].value = "100";
+  await allPrice[1].dispatch("input");
+  assert.match(root.querySelector(".oo-line-summary").textContent, /¥325\.00/);
+
+  await root.querySelector("form").dispatch("submit");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].arguments.params.lines, [
+    { sku: "BOLT-01", quantity: 10, unit_price: 12.5 },
+    { sku: "BRG-02", quantity: 2, unit_price: 100 },
+  ]);
+
+  // Zero-extra-param Entity action goes straight to dry_run_action without opening redundant form
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_po_approve",
+        ontology: "mfg_procurement",
+        session_id: "m0_po",
+        mode: "sandbox",
+        clock_now: "2026-12-19T10:00:00Z",
+        actor: { actor_id: "m0:Director", role: "Director", rls_tags: {} },
+        title: "PurchaseOrder · PO-1",
+        payload: {
+          view: "detail",
+          entity_type: "PurchaseOrder",
+          primary_key_field: "po_id",
+          primary_key: "PO-1",
+          fields: [{ name: "po_id", label: "单号", value: "PO-1" }],
+          available_actions: [
+            {
+              action: "PurchaseOrder.approve",
+              description: "审批通过",
+              style: "primary",
+              prefill: { po_id: "PO-1" },
+              input_schema: { type: "object", properties: { po_id: { type: "string" } }, required: ["po_id"] },
+            },
+          ],
+        },
+        interactions: [],
+      },
+    })
+  );
+  const approveBtn = root.querySelectorAll("button").find((b) => b.textContent.includes("审批通过"));
+  await approveBtn.dispatch("click");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].name, "dry_run_action");
+  assert.equal(calls[1].arguments.action, "PurchaseOrder.approve");
+});
+
+test("Real-user M2 UI fixes: generic WorkItem complete placeholder, Chinese entity/field labels & post-commit status", async () => {
+  const { doc, root } = createFakeDoc();
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async () => wrapToolResult({ ok: true }),
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. Role card uses Chinese entity_labels and generic complete placeholder (ZERO hardcoded '维修说明')
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_role_zh",
+        ontology: "mfg_procurement",
+        session_id: "m0_zh",
+        mode: "live",
+        clock_now: "2026-12-19T12:00:00Z",
+        actor: { actor_id: "human:wang", role: "ProcurementDirector", rls_tags: {} },
+        title: "ProcurementDirector · 上岗工作台",
+        payload: {
+          role: { name: "ProcurementDirector", sops: [] },
+          inbox: {
+            open_count: 0,
+            in_progress_count: 1,
+            items: [
+              {
+                item_id: "WI-1",
+                status: "IN_PROGRESS",
+                summary: "审批 PO-2026-004",
+                actions: [
+                  {
+                    id: "complete_WI-1",
+                    label: "标记完成",
+                    style: "primary",
+                    execution: { tool: "work_items", params: { session_id: "m0_zh", op: "complete", item_id: "WI-1" } },
+                  },
+                ],
+              },
+            ],
+          },
+          shortcuts: {
+            write_ops: [],
+            readonly_ops: [],
+            entities: ["PurchaseOrder", "WorkItem"],
+            entity_labels: { PurchaseOrder: "采购订单", WorkItem: "协作待办" },
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const allBtns = root.querySelectorAll("button").map((b) => b.textContent);
+  assert.ok(allBtns.some((t) => t.includes("采购订单")));
+  assert.ok(allBtns.some((t) => t.includes("协作待办")));
+  const compBtn = root.querySelectorAll("button").find((b) => b.textContent === "标记完成");
+  await compBtn.dispatch("click");
+  const inp = root.querySelector('[data-oo-reason="true"]');
+  assert.ok(inp);
+  assert.doesNotMatch(inp.placeholder, /维修说明/);
+  assert.match(inp.placeholder, /完成说明/);
+
+  // 2. Committed Service card shows Chinese entity/field diff labels & Post-Commit COMPLETED dispatch status
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_svc_zh",
+        ontology: "mfg_procurement",
+        session_id: "m0_zh",
+        mode: "live",
+        clock_now: "2026-12-19T12:00:00Z",
+        actor: { actor_id: "human:wang", role: "ProcurementDirector", rls_tags: {} },
+        title: "执行成功 · Order.approve",
+        payload: {
+          phase: "committed",
+          target: { name: "Order.approve", kind: "entity_action", readonly: false, description: "审批通过" },
+          params: {},
+          diffs: [
+            {
+              entity_type: "Order",
+              entity_label: "采购订单",
+              entity_id: "PO-2026-004",
+              op: "UPDATE",
+              changes: [{ field: "status", label: "订单状态", before: "draft", after: "approved", masked: false }],
+            },
+          ],
+          dispatched: [
+            {
+              item_id: "WI-ERP-PO-2026-004",
+              to_target: "ErpOut",
+              work_item_status: "COMPLETED",
+              resolution: "已回写 ERP-004",
+            },
+          ],
+        },
+        interactions: [],
+      },
+    })
+  );
+  const html = root.textContent;
+  assert.match(html, /采购订单 · PO-2026-004/);
+  assert.match(html, /订单状态/);
+  assert.match(html, /已完成/);
+  assert.match(html, /已回写 ERP-004/);
+});
+
+test("Three-industry UI fixes: integer total_qty, public portal isolation, list[Value] table, no retry on committed, no double-dash prefix", async () => {
+  const { doc, root } = createFakeDoc();
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async () => wrapToolResult({ ok: true }),
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. total_qty formats as integer '50' (NOT '50.00'), custom state_labels applied
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_med_1",
+        ontology: "medical_consumables",
+        session_id: "m0_med",
+        mode: "live",
+        clock_now: "2026-12-19T12:00:00Z",
+        actor: { actor_id: "human:spd", role: "SpdCoordinator", rls_tags: {} },
+        title: "临床科室请领单 · REQ-1",
+        payload: {
+          view: "detail",
+          entity_type: "ClinicRequisition",
+          primary_key_field: "req_id",
+          primary_key: "REQ-1",
+          state_labels: { dispatched: "已配发出库" },
+          fields: [
+            { name: "total_qty", label: "请领总数量", value: 50 },
+            { name: "status", label: "状态", value: "dispatched" },
+          ],
+          available_actions: [],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.doesNotMatch(root.textContent, /50\.00/);
+  assert.match(root.textContent, /已配发出库/);
+
+  // 2. Committed card hides '修改参数重试' & places post-commit dispatch ABOVE diffs
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_com_1",
+        ontology: "saas_billing",
+        session_id: "m0_saas",
+        mode: "live",
+        clock_now: "2026-12-19T12:00:00Z",
+        actor: { actor_id: "human:bm", role: "BillingSpecialist", rls_tags: {} },
+        title: "执行成功 · BillingService.upgrade",
+        payload: {
+          phase: "committed",
+          target: { name: "BillingService.upgrade", kind: "service_op", readonly: false, description: "升配" },
+          params: { sub_id: "SUB-1" },
+          diffs: [{ entity_type: "Invoice", entity_label: "计费账单", entity_id: "INV-1", op: "CREATE", changes: [{ field: "amount", label: "金额", before: null, after: 100 }] }],
+          dispatched: [{ item_id: "WI-PAY-1", to_target: "PayApi", work_item_status: "COMPLETED" }],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.doesNotMatch(root.textContent, /修改参数重试/);
+  assert.ok(root.textContent.indexOf("自动派发与下游执行状态") < root.textContent.indexOf("数据变更对比"));
+
+  // 3. Public portal hides internal session switcher, inbox, raw JSON toggle & renders list[Value] as table!
+  ctrl.applyToolResult(
+    wrapToolResult({
+      sessions: [
+        { session_id: "s1", ontology: "saas_billing", role: "FinanceManager", mode: "live" },
+        { session_id: "s2", ontology: "saas_billing", role: "__public__", mode: "live" },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_pub_list",
+        ontology: "saas_billing",
+        session_id: "s2",
+        mode: "live",
+        clock_now: "2026-12-19T12:00:00Z",
+        actor: { actor_id: "external:visitor", role: "__public__", rls_tags: {} },
+        title: "只读查询 · PublicBillingPortal.list_invoice_briefs",
+        payload: {
+          phase: "readonly_result",
+          target: { name: "PublicBillingPortal.list_invoice_briefs", kind: "service_op", readonly: true, description: "查账单" },
+          params: { tenant_id: "TNT-ACME" },
+          return_field_labels: { inv_id: "账单编号", status: "账单状态", amount: "应付金额（元）" },
+          return_value: [
+            { inv_id: "INV-1", status: "paid", amount: 3597 },
+            { inv_id: "INV-2", status: "payment_failed", amount: 5702 },
+          ],
+          diffs: [],
+          dispatched: [],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.doesNotMatch(root.textContent, /活跃业务会话/);
+  assert.doesNotMatch(root.textContent, /原始数据/);
+  assert.match(root.textContent, /账单编号/);
+  assert.match(root.textContent, /3,597\.00/);
+  assert.match(root.textContent, /扣款失败/);
+  assert.ok(root.querySelector(".oo-table"));
+
+  // 4. Form auto-prefix ending with '-' does NOT produce double-dash '--001'
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_pfx",
+        ontology: "saas_billing",
+        session_id: "m0_saas",
+        mode: "live",
+        clock_now: "2026-12-19T12:00:00Z",
+        actor: { actor_id: "human:bm", role: "BillingSpecialist", rls_tags: {} },
+        title: "参数表单 · create_invoice",
+        payload: {
+          phase: "form",
+          target: { name: "create_invoice", kind: "service_op", readonly: false, description: "新建账单" },
+          params: {},
+          input_schema: {
+            type: "object",
+            properties: {
+              inv_id: { type: "string", description: "账单号", "x-oo-auto-generated": true, "x-oo-auto-prefix": "INV-{YYYY}{MM}-" },
+            },
+            required: [],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const invInp = root.querySelector('[data-oo-field="inv_id"]');
+  assert.ok(invInp);
+  assert.doesNotMatch(invInp.placeholder, /--001/);
+  assert.match(invInp.placeholder, /INV-202601-001/);
+});
+
+test("4th Card (mailbox) renders ontology-unaware inbox/history tabs and submits structured A2A receipt schema", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "mailbox",
+        card_id: "card_mb_1",
+        ontology: "facility_repair",
+        session_id: "m0_mb",
+        mode: "live",
+        clock_now: "2026-12-21T06:00:00Z",
+        actor: { actor_id: "tech:wang", role: "FieldTechnicianOrgan", rls_tags: {} },
+        title: "外勤维修工终端 · 任务收件箱",
+        subtitle: "经办人：tech:wang",
+        payload: {
+          ontology_aware: false,
+          target: { name: "FieldTechnicianOrgan", display_name: "外勤维修工终端", trust: "organ", description: "自有外勤移动终端" },
+          field_labels: { ticket_id: "工单编号", unit_code: "单元编号" },
+          inbox: {
+            open_count: 0,
+            in_progress_count: 1,
+            items: [
+              {
+                item_id: "WI-FAC-01",
+                from_role: "DispatcherRole",
+                claimed_by: "tech:wang",
+                status: "IN_PROGRESS",
+                summary: "A栋 A-101 空调漏水抢修",
+                payload: { ticket_id: "RT-001", unit_code: "A-101" },
+                result_schema: {
+                  type: "object",
+                  properties: {
+                    technician_note: { type: "string", description: "维修说明" },
+                    parts_replaced: { type: "string", description: "更换配件", default: "" },
+                  },
+                  required: ["technician_note"],
+                },
+                actions: [
+                  {
+                    id: "mb_complete_WI-FAC-01",
+                    label: "提交完工回执",
+                    style: "primary",
+                    execution: { tool: "work_items", params: { session_id: "m0_mb", op: "complete", item_id: "WI-FAC-01" } },
+                  },
+                ],
+              },
+            ],
+          },
+          history: {
+            count: 1,
+            items: [
+              {
+                item_id: "WI-FAC-00",
+                from_role: "DispatcherRole",
+                status: "COMPLETED",
+                summary: "B栋照明检修",
+                resolution: "已更换镇流器",
+                result_payload: { technician_note: "已更换镇流器" },
+              },
+            ],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  assert.match(root.textContent, /任务收件箱/);
+  assert.match(root.textContent, /外勤维修工终端 · 任务收件箱/);
+  assert.match(root.textContent, /外勤协同终端/);
+  assert.doesNotMatch(root.textContent, /无本体耦合/);
+  assert.match(root.textContent, /我的已办（1）/);
+  assert.doesNotMatch(root.textContent, /业务对象快查/);
+
+  // Open structured receipt form and verify required field validation + structured submission
+  const completeBtn = root.querySelectorAll("button").find((b) => b.textContent.includes("提交完工回执"));
+  assert.ok(completeBtn);
+  await completeBtn.dispatch("click");
+  const noteInput = root.querySelector('[data-oo-result-field="technician_note"]');
+  const partsInput = root.querySelector('[data-oo-result-field="parts_replaced"]');
+  assert.ok(noteInput && partsInput);
+  noteInput.value = "更换冷凝管接头并试机正常";
+  partsInput.value = "PVC接头x1";
+  await root.querySelector(".oo-inline-confirm").dispatch("submit");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "work_items");
+  assert.equal(calls[0].arguments.op, "complete");
+  assert.deepEqual(calls[0].arguments.result_payload, {
+    technician_note: "更换冷凝管接头并试机正常",
+    parts_replaced: "PVC接头x1",
+  });
+});
+
+
+test("Usability GAN R1 ratchets: direct safe submit, receipt prefill, breadcrumbs, tab memory, collapsed SOPs & mailbox grouping", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "dry_run_action" && req.arguments.action === "RepairTicket.resolve") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "service",
+            card_id: "card_dry_res",
+            ontology: "facility_repair",
+            session_id: "m0_u",
+            mode: "live",
+            clock_now: "2026-12-21T08:00:00Z",
+            actor: { actor_id: "human:liuyifei", display_name: "刘亦菲", role: "DispatcherRole", rls_tags: {} },
+            title: "变更预演 · 完工",
+            payload: { phase: "dry_run_preview", target: { name: "RepairTicket.resolve" }, params: req.arguments.params },
+            interactions: [
+              {
+                id: "commit_RepairTicket.resolve",
+                label: "确认提交执行",
+                style: "primary",
+                execution: {
+                  tool: "invoke_action",
+                  params: {
+                    session_id: "m0_u",
+                    action: "RepairTicket.resolve",
+                    params: req.arguments.params,
+                    expected_params_hash: "sha256:aaa",
+                    expected_diff_hash: "sha256:bbb",
+                  },
+                },
+              },
+            ],
+          },
+        });
+      }
+      if (req.name === "invoke_action" && req.arguments.action === "RepairTicket.resolve") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "service",
+            card_id: "card_commit_res",
+            ontology: "facility_repair",
+            session_id: "m0_u",
+            mode: "live",
+            clock_now: "2026-12-21T08:00:01Z",
+            actor: { actor_id: "human:liuyifei", display_name: "刘亦菲", role: "DispatcherRole", rls_tags: {} },
+            title: "执行成功 · 完工",
+            payload: { phase: "committed", target: { name: "RepairTicket.resolve" }, params: req.arguments.params },
+            interactions: [
+              {
+                id: "view_after_RepairTicket_T-103",
+                label: "查看 报修工单 (T-103) 详情",
+                style: "primary",
+                execution: {
+                  tool: "query_objects",
+                  params: { session_id: "m0_u", entity: "RepairTicket", where: { ticket_id: "T-103" } },
+                },
+              },
+            ],
+          },
+        });
+      }
+      if (req.name === "query_objects" && req.arguments.entity === "RepairTicket") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "entity",
+            card_id: "card_ent_t103_resolved",
+            ontology: "facility_repair",
+            session_id: "m0_u",
+            mode: "live",
+            clock_now: "2026-12-21T08:00:02Z",
+            actor: { actor_id: "human:liuyifei", display_name: "刘亦菲", role: "DispatcherRole", rls_tags: {} },
+            title: "报修工单 · T-103",
+            payload: {
+              view: "detail",
+              ontology_label: "园区设施报修",
+              entity_type: "RepairTicket",
+              primary_key_field: "ticket_id",
+              primary_key: "T-103",
+              fields: [{ name: "status", label: "工单状态", value: "resolved" }],
+              available_actions: [],
+            },
+            interactions: [],
+          },
+        });
+      }
+      if (req.name === "query_objects" && req.arguments.entity === "Invoice") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "entity",
+            card_id: "card_inv_1",
+            ontology: "retail_o2c",
+            session_id: "m0_r",
+            mode: "sandbox",
+            clock_now: "2026-12-21T08:00:03Z",
+            actor: { actor_id: "m0:mgr", role: "RetailStoreManager", rls_tags: {} },
+            title: "发票 · INV-001",
+            payload: { view: "detail", entity_type: "Invoice", primary_key_field: "invoice_id", primary_key: "INV-001", fields: [] },
+            interactions: [],
+          },
+        });
+      }
+      return wrapToolResult({});
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. Entity detail with work_item_receipts auto-prefills RepairTicket.resolve & 1-click direct submit commits + refreshes!
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_ent_t103",
+        ontology: "facility_repair",
+        session_id: "m0_u",
+        mode: "live",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "human:liuyifei", display_name: "刘亦菲", role: "DispatcherRole", rls_tags: {} },
+        title: "报修工单 · T-103",
+        payload: {
+          view: "detail",
+          ontology_label: "园区设施报修",
+          role_labels: { DispatcherRole: "物业调度员" },
+          entity_type: "RepairTicket",
+          primary_key_field: "ticket_id",
+          primary_key: "T-103",
+          fsm: { current: "dispatched", legal_next: ["resolved"], transitions: { dispatched: ["resolved"], resolved: ["closed"] } },
+          work_item_receipts: [
+            {
+              item_id: "WI-T-103",
+              status: "COMPLETED",
+              claimed_by_label: "张三",
+              fields: [
+                { key: "technician_note", label: "维修说明", value: "已疏通管道" },
+                { key: "parts_replaced", label: "更换配件", value: "密封垫圈2个" },
+              ],
+            },
+          ],
+          fields: [
+            { name: "priority", label: "优先级", value: "urgent" },
+            { name: "status", label: "工单状态", value: "dispatched" },
+          ],
+          available_actions: [
+            {
+              action: "RepairTicket.resolve",
+              description: "完工：提交维修说明",
+              style: "primary",
+              prefill: { ticket_id: "T-103" },
+              suggested_params: { technician_note: "已疏通管道（更换配件：密封垫圈2个）" },
+              input_schema: {
+                type: "object",
+                properties: {
+                  ticket_id: { type: "string", description: "工单编号" },
+                  technician_note: { type: "string", description: "维修说明" },
+                },
+                required: ["ticket_id", "technician_note"],
+              },
+            },
+          ],
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  // Operator chip + receipt callout + semantic pills rendered
+  assert.match(root.textContent, /👤 刘亦菲/);
+  assert.match(root.textContent, /最新协作回执（张三/);
+  assert.match(root.textContent, /密封垫圈2个/);
+  assert.ok(root.querySelector(".oo-pill-danger"), "expected semantic danger pill for urgent priority");
+
+  // Click 完工 opens form pre-filled with technician receipt
+  const resolveBtn = root.querySelectorAll("button").find((b) => b.textContent.includes("完工"));
+  assert.ok(resolveBtn);
+  await resolveBtn.dispatch("click");
+  const noteInput = root.querySelector('[data-oo-field="technician_note"]');
+  assert.equal(noteInput.value, "已疏通管道（更换配件：密封垫圈2个）");
+  assert.equal(noteInput.readOnly, false, "suggested_params must remain editable");
+
+  // Direct submit runs safe 2-step dry_run -> invoke_action -> auto-refresh entity detail + green toast
+  await root.querySelector("form").dispatch("submit");
+  assert.deepEqual(
+    calls.map((c) => c.name),
+    ["dry_run_action", "invoke_action", "query_objects"]
+  );
+  assert.equal(calls[1].arguments.expected_params_hash, "sha256:aaa");
+  assert.equal(calls[1].arguments.expected_diff_hash, "sha256:bbb");
+  assert.match(root.textContent, /已提交生效/);
+  assert.match(root.textContent, /查看变更明细/);
+  assert.match(root.textContent, /已完工/);
+
+  // 2. Role card collapses SOPs by default, hides redundant 返回工作台 on home, and allows dismissing replies
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_role_u",
+        ontology: "facility_repair",
+        session_id: "m0_u",
+        mode: "live",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "human:liuyifei", display_name: "刘亦菲", role: "DispatcherRole", rls_tags: {} },
+        title: "物业调度员 · 上岗工作台",
+        payload: {
+          ontology_label: "园区设施报修",
+          role_labels: { DispatcherRole: "物业调度员", FieldTechnicianOrgan: "外勤维修班组" },
+          role: { sops: [{ name: "sop_1", trigger: "报修规范", instructions: "长篇大论操作指引文本" }] },
+          pending_summary: [{ entity: "RepairTicket", entity_label: "报修工单", status: "open", count: 2 }],
+          inbox: { open_count: 0, in_progress_count: 0, items: [] },
+          replies: [
+            {
+              item_id: "WI-99",
+              to_target: "FieldTechnicianOrgan",
+              to_target_label: "外勤维修班组",
+              status: "COMPLETED",
+              result_payload: { technician_note: "已修好", parts_replaced: "滤网1个" },
+              result_field_labels: { technician_note: "维修说明", parts_replaced: "更换配件" },
+              actions: [],
+            },
+          ],
+          shortcuts: { entities: ["RepairTicket"], entity_labels: { RepairTicket: "报修工单" }, entity_counts: { RepairTicket: 3 }, write_ops: [], readonly_ops: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.equal(root.querySelector(".oo-collapse-body").style.display, "none", "SOPs must be collapsed by default");
+  assert.ok(!root.querySelectorAll("button").some((b) => b.textContent.includes("返回工作台")), "Role home must not show redundant 返回工作台");
+  assert.match(root.textContent, /待处理报修工单：2 条/);
+  assert.match(root.textContent, /维修说明：已修好/);
+  assert.match(root.textContent, /更换配件：滤网1个/);
+  const ackBtn = root.querySelectorAll("button").find((b) => b.textContent.includes("已知悉"));
+  assert.ok(ackBtn);
+  await ackBtn.dispatch("click");
+  assert.doesNotMatch(root.querySelector(".oo-body").textContent, /WI-99/);
+
+  // 3. Master-detail tab selection is remembered across drill-down & ← 返回, and breadcrumbs render
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_so_1",
+        ontology: "retail_o2c",
+        session_id: "m0_r",
+        mode: "sandbox",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "m0:mgr", role: "RetailStoreManager", rls_tags: {} },
+        title: "销售订单 · SO-2026-001",
+        payload: {
+          view: "detail",
+          entity_type: "SalesOrder",
+          primary_key_field: "order_id",
+          primary_key: "SO-2026-001",
+          fields: [],
+          related_tables: [
+            { entity_type: "Delivery", primary_key_field: "delivery_id", count: 1, columns: [{ name: "delivery_id" }], rows: [{ delivery_id: "DLV-1" }] },
+            { entity_type: "Invoice", primary_key_field: "invoice_id", count: 1, columns: [{ name: "invoice_id" }], rows: [{ invoice_id: "INV-001" }] },
+          ],
+        },
+        interactions: [],
+      },
+    })
+  );
+  const invTab = root.querySelectorAll(".oo-tab").find((b) => b.textContent.includes("发票"));
+  assert.ok(invTab, "Chinese fallback entity label 发票 should be used");
+  await invTab.dispatch("click");
+  const invRow = root.querySelector(".oo-tab-panel").querySelector(".oo-row-clickable");
+  await invRow.dispatch("click");
+  assert.ok(root.querySelector(".oo-breadcrumbs"), "Breadcrumbs must appear on nested drill-down");
+  const backBtn = root.querySelectorAll("button").find((b) => b.textContent === "← 返回");
+  await backBtn.dispatch("click");
+  const activeTabAfterBack = root.querySelector(".oo-tab-active");
+  assert.match(activeTabAfterBack.textContent, /发票/, "Selected child tab must be restored after ← 返回");
+
+  // 4. Mailbox collapses colleagues' dedicated tasks & surfaces urgent tasks cleanly
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "mailbox",
+        card_id: "card_mb_grp",
+        ontology: "facility_repair",
+        session_id: "m0_mb2",
+        mode: "live",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "organ:zhangsan", display_name: "张三", role: "FieldTechnicianOrgan", rls_tags: {} },
+        title: "外勤维修工 · 任务收件箱",
+        payload: {
+          target: { name: "FieldTechnicianOrgan", trust: "organ" },
+          inbox: {
+            open_count: 2,
+            in_progress_count: 0,
+            items: [
+              { item_id: "WI-MINE", bucket: "mine", urgent: true, status: "OPEN", from_role: "DispatcherRole", from_role_label: "物业调度员", summary: "紧急修管道", actions: [] },
+              { item_id: "WI-LISI", bucket: "others", urgent: false, status: "OPEN", from_role: "DispatcherRole", from_role_label: "物业调度员", assignee_actor_id: "organ:lisi", assignee_label: "李四", summary: "李四的灯", actions: [] },
+            ],
+          },
+          history: { count: 0, items: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.textContent, /🔥 紧急/);
+  assert.match(root.textContent, /同事已指派\/处理中的任务（1）/);
+  assert.equal(root.querySelector(".oo-collapse-body").style.display, "none", "Colleagues' tasks must be collapsed by default");
+});
+
+
+test("Usability GAN R2 ratchets: navigation stack hygiene, textarea for long notes, Money alias dedupe & status pill distinction", async () => {
+  const { doc, root } = createFakeDoc();
+  const bridge = { canSendMessage: () => false, callServerTool: async () => wrapToolResult({}) };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  const makeTableCard = (cid, searchVal, rows) =>
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: cid,
+        ontology: "retail_o2c",
+        session_id: "m0_r",
+        mode: "sandbox",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "m0:RetailStoreManager", role: "RetailStoreManager", rls_tags: {} },
+        title: "销售订单列表",
+        payload: {
+          view: "table",
+          entity_type: "SalesOrder",
+          primary_key_field: "order_id",
+          search: searchVal,
+          columns: [
+            { name: "order_id", label: "订单编号" },
+            { name: "status", label: "状态" },
+            { name: "amount_total", label: "订单总额" },
+            { name: "price", label: "金额" },
+          ],
+          rows,
+        },
+        interactions: [],
+      },
+    });
+
+  // 1. Role home -> SalesOrder table -> search -> filter -> sort must NOT bloat history stack
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_home_r",
+        ontology: "retail_o2c",
+        session_id: "m0_r",
+        mode: "sandbox",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "m0:RetailStoreManager", role: "RetailStoreManager", rls_tags: {} },
+        title: "门店店长 · 上岗工作台",
+        payload: { role: { sops: [] }, inbox: { items: [] }, shortcuts: { entities: [], write_ops: [], readonly_ops: [] } },
+        interactions: [],
+      },
+    })
+  );
+  ctrl.applyToolResult(
+    makeTableCard("tbl_1", "", [
+      { order_id: "SO-1", status: "confirmed", amount_total: 128000, price: { amount: 128000, currency: "CNY" } },
+      { order_id: "SO-2", status: "delivered", amount_total: 45600, price: { amount: 45600, currency: "CNY" } },
+    ])
+  );
+  ctrl.applyToolResult(
+    makeTableCard("tbl_2", "华润", [
+      { order_id: "SO-1", status: "confirmed", amount_total: 128000, price: { amount: 128000, currency: "CNY" } },
+    ])
+  );
+  assert.equal(ctrl.state.history.length, 1, "Table search/filter/sort must update in-place without inflating history");
+
+  // Money alias `price` deduplicated against `amount_total`; `confirmed` uses info (blue), `delivered` uses ok (green)
+  const headers = root.querySelectorAll("th").map((th) => th.textContent);
+  assert.ok(headers.some((h) => h.includes("订单总额") && h.includes("⇅")));
+  assert.ok(!headers.some((h) => h.startsWith("金额")), "Duplicate price column must be hidden");
+  assert.ok(root.querySelector(".oo-pill-info"), "confirmed status must render as blue info pill");
+
+  // 2. Switching to another session or returning to Role/Mailbox home MUST clear history/breadcrumbs
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "ent_other_sess",
+        ontology: "facility_repair",
+        session_id: "m0_fac",
+        mode: "live",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "human:liuyifei", display_name: "刘亦菲", role: "DispatcherRole", rls_tags: {} },
+        title: "报修工单 · T-101",
+        payload: { view: "detail", entity_type: "RepairTicket", primary_key_field: "ticket_id", primary_key: "T-101", fields: [] },
+        interactions: [],
+      },
+    })
+  );
+  assert.equal(ctrl.state.history.length, 0, "Cross-session switch must reset navigation history");
+
+  // 3. Long-text description/technician_note renders as full-width <textarea>
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "svc_ta_form",
+        ontology: "facility_repair",
+        session_id: "m0_fac",
+        mode: "live",
+        clock_now: "2026-12-21T08:00:00Z",
+        actor: { actor_id: "human:liuyifei", display_name: "刘亦菲", role: "DispatcherRole", rls_tags: {} },
+        title: "填写表单 · 受理新报修",
+        payload: {
+          phase: "form",
+          target: { name: "create_repair_ticket", readonly: false, description: "受理新报修" },
+          input_schema: {
+            type: "object",
+            properties: {
+              description: { type: "string", description: "故障描述" },
+              work_item_id: { type: "string", description: "关联协作待办编号（可选，留空自动生成）" },
+            },
+            required: ["description"],
+          },
+          params: {},
+        },
+        interactions: [],
+      },
+    })
+  );
+  const descCtrl = root.querySelector('[data-oo-field="description"]');
+  assert.equal(descCtrl.tagName, "TEXTAREA", "description field must render as multi-line textarea");
+  assert.doesNotMatch(root.querySelector(".oo-body").textContent, /关联协作待办编号（可选$/);
+});

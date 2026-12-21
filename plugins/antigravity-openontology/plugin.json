@@ -1,0 +1,10 @@
+{
+  "name": "openontology",
+  "description": "OpenOntology v4 两层本体论工程与运行时工作台：设计时（Builder 纯 PIM 建模 + DeepSeek 脑内仿真 / AI-FDE 企业接线）与运行时（M0 OSDK + 原生 MCP Apps 交互式 Entity/Service/Role 卡片）。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "盘点当前目录下的本体论，并用四段式确定性 Mermaid 图阐述其中一个",
+    "在当前目录新建一个本体论（先由 Builder 出纯 PIM 蓝图并跑脑内仿真让我确认，再由 AI-FDE 接线）",
+    "打开已有本体的 M0 运行态工作台，以业务岗位办理真实业务"
+  ]
+}

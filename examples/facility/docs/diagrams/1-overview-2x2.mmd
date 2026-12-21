@@ -1,0 +1,16 @@
+flowchart LR
+    subgraph ENT["强耦合 · Entity"]
+        E_AssetUnit["AssetUnit (pk: unit_code)"]
+        E_RepairTicket["RepairTicket (pk: ticket_id)"]
+        E_DispatchWorkOrder["DispatchWorkOrder (pk: item_id)"]
+    end
+    subgraph ROLES["联结主体 · Role (@sop)"]
+        R_DispatcherRole["DispatcherRole (private, 1 SOP)"]
+    end
+    subgraph AGENTS["外部依赖 · AgentInterface (A2A Card)"]
+        A_FieldTechnicianOrgan["FieldTechnicianOrgan (organ / a2a/mobile-terminal)"]
+    end
+    E_RepairTicket -->|unit_id| E_AssetUnit
+    E_DispatchWorkOrder -->|ticket_id| E_RepairTicket
+    R_DispatcherRole -->|governs| E_RepairTicket
+    R_DispatcherRole -->|WorkItem| A_FieldTechnicianOrgan

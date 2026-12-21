@@ -1,0 +1,55 @@
+flowchart TB
+    S(("●")) --> A1["受理报修请求"]
+
+    subgraph DISP["泳道：DispatcherRole"]
+        SP1[" "]
+        A1
+        D1{"资产单元已登记？"}
+        A2["register_asset_unit<br/>登记园区资产单元"]
+        A3["create_repair_ticket<br/>建单：status = open"]
+        D2{"需要调整<br/>描述 / 优先级？"}
+        A4["RepairTicket.update_ticket"]
+        D3{"下一步"}
+        A5["RepairTicket.dispatch<br/>指定 technician_name<br/>open → dispatched"]
+        A6["RepairTicket.cancel<br/>必须填写 reason<br/>取消未完结派单"]
+        A7["RepairTicket.close<br/>resolved → closed"]
+        E1(("结束<br/>cancelled"))
+        E2(("结束<br/>closed"))
+    end
+
+    subgraph TECH["泳道：FieldTechnicianOrgan"]
+        SP2[" "]
+        B1["接收 DispatchWorkOrder<br/>普通工单 JSON（不含本体实体）"]
+        D4{"是否到场开工？"}
+        B2["RepairTicket.start_repair<br/>dispatched → in_progress<br/>派单 WorkItem：OPEN → IN_PROGRESS"]
+        D5{"能否完工？"}
+        B3["RepairTicket.resolve<br/>必填 technician_note<br/>in_progress → resolved<br/>派单 WorkItem → COMPLETED"]
+    end
+
+    A1 --> D1
+    D1 -->|"否"| A2 --> A3
+    D1 -->|"是"| A3
+    A3 --> D2
+    D2 -->|"是"| A4 --> D3
+    D2 -->|"否"| D3
+    D3 -->|"派单"| A5
+    D3 -->|"撤回报修"| A6
+    A5 ==> B1
+    B1 --> D4
+    D4 -->|"是"| B2 --> D5
+    D4 -->|"否：撤回报修"| A6
+    D5 -->|"是"| B3 --> A7
+    D5 -->|"否：撤回报修"| A6
+    A7 --> E2
+    A6 --> E1
+
+    N1["约束：priority 仅 low / normal / urgent"] -.-> A3
+    N2["约束：dispatched 及之后必须留有 technician_name<br/>resolved / closed 必须保留维修说明"] -.-> A5
+    N3["派单在事务提交后以 WorkItem 异步推送到外勤终端<br/>urgent 摘要带【紧急】；零轮询"] -.-> A5
+
+    classDef finalNode stroke-width:4px,stroke:#111;
+    classDef spacer fill:none,stroke:none,color:transparent;
+    class SP1,SP2 spacer;
+    class E1,E2 finalNode;
+    SP1 ~~~ A1
+    SP2 ~~~ B1

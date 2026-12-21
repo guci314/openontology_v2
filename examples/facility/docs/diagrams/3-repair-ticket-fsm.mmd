@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> open
+    open --> dispatched
+    open --> cancelled
+    dispatched --> in_progress
+    dispatched --> cancelled
+    in_progress --> resolved
+    in_progress --> cancelled
+    resolved --> closed
+    closed --> [*]
+    cancelled --> [*]

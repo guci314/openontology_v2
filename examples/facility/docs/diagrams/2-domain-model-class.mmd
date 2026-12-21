@@ -1,0 +1,42 @@
+classDiagram
+    class AssetUnit {
+        +str unit_code [PK]
+        +str building
+        +str tenant_name
+        +str floor
+        +str unit_type
+    }
+    class RepairTicket {
+        +str ticket_id [PK]
+        +Ref_AssetUnit unit_id
+        +str description
+        +str priority
+        +str technician_note
+        +str technician_name
+        +str cancel_reason
+        +str status
+        +update_ticket()
+        +dispatch()
+        +start_repair()
+        +resolve()
+        +close()
+        +cancel()
+    }
+    class DispatchWorkOrder {
+        +Ref_RepairTicket ticket_id
+        +str unit_code
+        +str priority
+        +str technician_name
+        +start()
+        +complete()
+        +reject()
+        +cancel()
+    }
+    class DomainActions {
+        <<actions>>
+        +create_repair_ticket()
+        +register_asset_unit()
+    }
+    RepairTicket --> AssetUnit : unit_id
+    WorkItem <|-- DispatchWorkOrder
+    DispatchWorkOrder --> RepairTicket : ticket_id

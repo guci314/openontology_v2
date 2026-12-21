@@ -1,0 +1,12 @@
+stateDiagram-v2
+    [*] --> OPEN
+    OPEN --> IN_PROGRESS
+    OPEN --> COMPLETED
+    OPEN --> REJECTED
+    OPEN --> CANCELLED
+    IN_PROGRESS --> COMPLETED
+    IN_PROGRESS --> REJECTED
+    IN_PROGRESS --> CANCELLED
+    COMPLETED --> [*]
+    REJECTED --> [*]
+    CANCELLED --> [*]
