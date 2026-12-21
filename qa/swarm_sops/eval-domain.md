@@ -14,14 +14,16 @@
 ## 3. 硬性必检清单（全部完成并附实证，缺一项不得报 `[done]`）
 - [ ] **纯 PIM 真实建模**：在指定一次性 `scratch/` 试验场写出完整纯 PIM 领域模型，完整落地 `SPEC.md` 要求的实体、值对象、多行 `Decimal`、FSM、跨实体 `@invariant`、时钟规则、`rls_tag`/`masked=True`、外部接口与岗位 `@sop`。
 - [ ] **静态门禁与投影验收**：实跑 `openontology_builder` 的 `check_pim_gates` 与 `inspect_ontology`，确认 0 violation（或记录真实报错缺陷）。
-- [ ] **确定性仿真（`simulate_scenario`）**：实跑覆盖主路径 + 全部业务红线拦截 + 虚拟时钟超时升级的完整剧本，并检验错误码清晰度与状态守恒。
+- [ ] **确定性仿真（`simulate_scenario`）与复杂类型/发号探针**：实跑覆盖主路径 + 全部业务红线拦截 + 虚拟时钟超时升级的完整剧本，并检验错误码清晰度与状态守恒；同时必须抽测：**同一事务内连续调用 ≥2 次 `tx.generate_id()`**（防主键碰撞）、**`Decimal` 范围比较/排序/聚合数值语义**，以及 **`Entity` 嵌套 `list[Value]` 字段持久化与读回**。
 - [ ] **大模型脑内真 Agent 自主仿真（`run_brain_simulation`）**：只要环境自检确认密钥就绪，**必须实跑** `run_brain_simulation`，检验岗位 `@sop` 清晰度、内部 Role 自主调动作以及对外部拒单/报错/超时的自主异常恢复能力；如实记录失败原因与模型卡点。
 - [ ] **Mermaid 真实渲染 + DOM 几何溢出/碰撞硬检 + 视觉看图审查（禁止只看源码文本！）**：
-  1. 将 `inspect_ontology` 产出的 `domain_model`、`service_boundary`、`business_process` 及核心 `state_diagrams` 用本地 `mmdc` / `playwright` 在真实 Chromium 中渲染成 SVG + PNG；
-  2. **几何硬检测**：在真实渲染 DOM 中用 JS 遍历每个实体/节点框及其内部文字，读取 `getBoundingClientRect()`，硬性检查：
-     - 任意文字节点右边界/下边界是否超出所属框体（**text overflow**）；
-     - 任意两个兄弟框体是否发生包围盒相交（**node overlap**）；
-     输出量化检测结果（溢出数、重叠对数、具体超宽标签文本）。
+  1. 将 `inspect_ontology` 产出的 `domain_model`、`service_boundary`、`business_process` 及核心 `state_diagrams` 用本地 `mmdc` / `playwright` 在真实 Chromium 中渲染成 SVG + PNG（**严禁注入 `max-width:none` 等 CSS 强拉画布，必须按原始 `viewBox` 比例测量**）；
+  2. **几何硬检测**：在真实渲染 DOM 中用 JS 读取 `getBoundingClientRect()`，硬性检查：
+     - 任意文字节点是否超出所属框体（**text overflow**）；
+     - 任意两个兄弟框体是否相交（**node overlap**）；
+     - 任意子图标题（`g.cluster-label`）是否与节点框体碰撞（**cluster-label collision**）；
+     - 任意边标签（`.edgeLabel`）是否互相压盖或压盖节点，及画布宽高比是否畸形（`> 3.5:1` 告警）；
+     输出量化检测结果（溢出数、重叠对数、子图标题碰撞数、具体超宽标签文本与宽高比）。
   3. **多模态视觉看图**：用 `read_file` 亲自查看渲染出的 PNG，排查文字遮挡、裁切、连线穿字、英文类名裸奔与排版拥挤；
   4. **时间线挂载**：将关键 Mermaid PNG 保存至你自己的 `<appData>/brain/<你的 conversation id>/` 目录，并在留言板**单独成行**标注：
      `Screenshot: <绝对路径> | 图名与结论（10字内）`

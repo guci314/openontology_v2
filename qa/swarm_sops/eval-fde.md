@@ -10,13 +10,13 @@
 - [ ] **FDE 工具链全套体检**：实跑 `openontology_fde` 的 `list_unbound_targets`、`verify_wiring`、`verify_sync_adapter`、`verify_push_flow`（含故障场景下校验是否能如实报警）、`inspect_ledger`。
 - [ ] **真协议端点测试（禁止只测内存 Python 方法绕开传输层！）**：
   - `@webhook` 幂等与乱序必须**同时**测试 `RuntimeGateway.deliver_webhook` 与真实 HTTP 入口（`openontology.serve` 路由），连发 3 次重复请求与乱序回执验证账本仅落盘 1 次；
-  - 对外公开面验证零信任防线（伪造 `admin`、`unmasked=True`、`rls_tags="*"`、`X-RLS-*` 头均硬拒绝）。
+  - 对外公开面验证零信任防线（伪造 `admin`、`unmasked=True`、`rls_tags="*"`、`X-RLS-*` 头均硬拒绝），并核验 **`HTTP OPTIONS` CORS 预检头**（含 `Authorization`）。
 - [ ] **故障注入与跨重启持久化**：
-  - `ServiceOutbox` 瞬时 503 跨重启恢复 + 重试耗尽进 `DEAD_LETTER` 告警（检查是否零明文、是否有官方重放/复活 API）；
-  - `BidirectionalSyncAdapter` 脏行（含顶层与嵌套敏感字段）进 DLQ 脱敏、`adapters.sqlite3` 影子库零明文、`crosswalk` 零幽灵污染、跨进程重启回声抑制不失效。
+  - `ServiceOutbox` 瞬时 503 跨重启恢复 + 重试耗尽进 `DEAD_LETTER` 告警（检查是否零明文、`outbox_records()` 租户 RLS、是否有官方重放/复活 API，以及 **>200 条历史记录积压时是否饿死旧任务**）；
+  - `BidirectionalSyncAdapter` 脏行（含顶层与嵌套敏感字段）进 DLQ 脱敏、`adapters.sqlite3` 影子库零明文、`crosswalk` 零幽灵污染、**含 `Decimal`/`date` 字段跨进程重启回声抑制不失效**。
 - [ ] **并发与多租户安全攻防**：
   - 双 `dry_run` 并发 TOCTOU 竞态验证（检查 `diff_hash` 闭环）；
-  - 多租户 RLS 在 `objects`、`WorkItem.aggregate`、`sdk.ledger()`、`sdk.sql()`（含逗号连接、隐式别名、拼接表达式、系统表/`work_items`）、`ActorDirectory` 启停与列表过滤的全链路实测；
+  - 多租户 RLS 在 `objects`、`WorkItem.aggregate`、`sdk.ledger()`、`sdk.sql()`（必含逗号连接、隐式别名、拼接表达式、`JOIN ... ON` 脱敏列、`main.<tbl>` 前缀、反引号/`[t]`、`UNION`、系统表/`work_items`/`sqlite_master`）、**保留角色（`ClockDaemon`/`system`）伪造、只读服务 RBAC、`UPDATE` 篡改 `rls_tag` 与 `tx.delete()` 跨租户删改**、`ActorDirectory` 启停与列表过滤的全链路实测；
   - `sandbox` 模式快照 SHA-256 零变化 + 100% 熔断外周写操作验证。
 
 ## 3. 报告格式
