@@ -173,6 +173,9 @@ class MCPServer:
             card = getattr(exc, "_oo_card", None)
             if card is not None:
                 err_out["card"] = card
+            focus_seq = getattr(exc, "_oo_focus_seq", None)
+            if isinstance(focus_seq, int) and focus_seq > 0:
+                err_out["focus_seq"] = focus_seq
             return err_out
 
     def handle_rpc(self, request: Any) -> dict[str, Any] | list[dict[str, Any]] | None:

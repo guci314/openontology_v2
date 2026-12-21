@@ -1457,6 +1457,17 @@ class M0SessionWorker:
         m_blank = re.search(r"([a-zA-Z0-9_]+)\s+must not be blank", raw_msg)
         if m_blank:
             return raw_code, f"「{flat_fld_labels.get(m_blank.group(1), m_blank.group(1))}」不能为空，请补充填写后再提交。"
+        if "validation error" in low:
+            cleaned = re.sub(r"\s*For further information visit https?://\S+", "", raw_msg)
+            m_fld = re.search(r"(?:Params\s+|\n)([a-zA-Z0-9_.\-]+)[\s\n]+([^\[\n]+?)(?:\s*\[|$)", cleaned)
+            if m_fld:
+                parts = m_fld.group(1).strip().split(".")
+                row_pfx = f"第 {int(parts[1]) + 1} 行" if len(parts) >= 3 and parts[1].isdigit() else ""
+                flbl = flat_fld_labels.get(parts[-1], parts[-1])
+                r_zh = m_fld.group(2).strip()
+                for en, zh in (("Input should be greater than or equal to ", "不能小于 "), ("Input should be greater than ", "必须大于 "), ("Input should be a valid decimal", "请输入有效数字"), ("Input should be a valid number", "请输入有效数字"), ("Input should be a valid integer", "请输入整数"), ("Field required", "不能为空")):
+                    r_zh = r_zh.replace(en, zh)
+                return raw_code, f"参数校验未通过：{row_pfx}「{flbl}」{r_zh}。"
         if any("\u4e00" <= ch <= "\u9fff" for ch in raw_msg):
             st_map = {str(k): str(v) for k, v in (state_labels or {}).items() if v and str(k) != str(v)}
             if st_map:
@@ -3074,9 +3085,11 @@ def _main() -> int:
             card = getattr(exc, "_oo_card", None)
             if card is not None:
                 err_payload["card"] = card
+                c_msg = ((card.get("payload") or {}).get("error") or {}).get("message")
+                if c_msg:
+                    err_payload["message"] = str(c_msg)
             _emit(err_payload)
             if worker is None:
-                # Init failed: exit cleanly after reporting the error
                 return 0
     if worker is not None:
         worker.close()

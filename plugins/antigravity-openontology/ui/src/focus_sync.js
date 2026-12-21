@@ -81,7 +81,7 @@ export function buildModelFocusContext(card) {
   return { signature: focusKey, text: lines.join("\n") };
 }
 
-export function createFocusSyncManager({ state, bridge, extractToolPayload, onApplyRemoteCard, onRender }) {
+export function createFocusSyncManager({ state, bridge, extractToolPayload, onApplyRemoteCard, onPendingChange }) {
   let lastRightSig = "";
   let polling = false;
   let timerId = null;
@@ -109,7 +109,7 @@ export function createFocusSyncManager({ state, bridge, extractToolPayload, onAp
     }
     if (fromAgent && state.isFormDirty && state.currentCard) {
       state.pendingRemoteCard = card;
-      onRender();
+      if (typeof onPendingChange === "function") onPendingChange();
       return;
     }
     onApplyRemoteCard(card);
@@ -195,4 +195,66 @@ export function renderPendingRemoteBar(el, state, onSwitch, onDismiss) {
   acts.append(swBtn, keepBtn);
   bar.appendChild(acts);
   return bar;
+}
+
+export function renderSessionBar(el, state, { formatActorRole, onSelect }) {
+  const sBar = el("div", "oo-session-bar");
+  sBar.appendChild(el("span", "oo-session-label", "切换岗位"));
+  const active = state.sessions.find((s) => s.session_id === state.activeSessionId) || null;
+  const activeOnto = active ? active.ontology || "" : "";
+  const sameOnto = activeOnto ? state.sessions.filter((s) => (s.ontology || "") === activeOnto) : state.sessions;
+  const otherOnto = activeOnto ? state.sessions.filter((s) => (s.ontology || "") !== activeOnto) : [];
+
+  const baseLabel = (s, showOnto) => {
+    const roleDisp = s.role_label || formatActorRole(s.role);
+    const whoText = s.display_name ? `${s.display_name}（${roleDisp}）` : roleDisp;
+    const pfx = s.surface === "mailbox" ? "📬 " : "👤 ";
+    const modeSfx = s.mode === "sandbox" ? " · 沙盘" : "";
+    const ontoName = s.ontology_label || s.ontology || "";
+    const ontoPfx = showOnto && ontoName && !s.display_name ? `${ontoName} · ` : "";
+    return { whoText, ontoName, text: `${pfx}${ontoPfx}${whoText}${modeSfx}` };
+  };
+
+  const countSame = new Map();
+  for (const s of sameOnto) {
+    const k = baseLabel(s, false).text;
+    countSame.set(k, (countSame.get(k) || 0) + 1);
+  }
+  const countOther = new Map();
+  for (const s of otherOnto) {
+    const k = baseLabel(s, true).text;
+    countOther.set(k, (countOther.get(k) || 0) + 1);
+  }
+
+  const makeBtn = (s, showOnto) => {
+    const isActive = s.session_id === state.activeSessionId;
+    const info = baseLabel(s, showOnto);
+    const cmap = showOnto ? countOther : countSame;
+    const dup = (cmap.get(info.text) || 0) > 1;
+    const shortId = dup && s.session_id ? ` #${String(s.session_id).slice(-4)}` : "";
+    const sBtn = el("button", isActive ? "oo-btn oo-btn-on" : "oo-btn", `${info.text}${shortId}`);
+    sBtn.type = "button";
+    sBtn.title = `${info.ontoName || s.ontology || ""} · ${info.whoText}`;
+    sBtn.addEventListener("click", () => onSelect(s, info.whoText));
+    return sBtn;
+  };
+
+  for (const s of sameOnto) sBar.appendChild(makeBtn(s, false));
+
+  if (otherOnto.length > 0) {
+    let open = false;
+    const toggle = el("button", "oo-btn oo-btn-subtle", `📂 其他业务（${otherOnto.length}） ▸`);
+    toggle.type = "button";
+    const extraWrap = el("div", "oo-actions");
+    extraWrap.style.display = "none";
+    extraWrap.style.width = "100%";
+    for (const s of otherOnto) extraWrap.appendChild(makeBtn(s, true));
+    toggle.addEventListener("click", () => {
+      open = !open;
+      extraWrap.style.display = open ? "" : "none";
+      toggle.textContent = `📂 其他业务（${otherOnto.length}） ${open ? "▾" : "▸"}`;
+    });
+    sBar.append(toggle, extraWrap);
+  }
+  return sBar;
 }

@@ -2217,15 +2217,29 @@ test("Bidirectional focus sync: Right->Left updateModelContext, Left->Right poll
   assert.match(contextUpdates[0], /session_id: m0_sync_1/);
   assert.match(contextUpdates[0], /沙盘模式 \(sandbox\)/);
 
-  // 2. User starts typing in form (dirty!) -> Left->Right pollFocus MUST NOT clobber the form!
-  ctrl.markFormDirty(true);
+  // 2. User starts typing in form (dirty!) -> Left->Right pollFocus MUST NOT clobber the live form input DOM!
+  const remarkInput = root.querySelector('[data-oo-field="remark"]');
+  assert.ok(remarkInput);
+  remarkInput.value = "实测防覆盖-键盘输入999";
+  await root.querySelector("form").dispatch("input");
+  assert.equal(ctrl.state.isFormDirty, true);
   await ctrl.pollFocus();
   assert.equal(pollCount, 1);
   assert.equal(ctrl.state.currentCard.card_id, "card_form_1");
   assert.ok(root.querySelector('[data-oo-dirty-guard="1"]'), "expected Dirty-Form Guard banner");
   assert.match(root.textContent, /左侧助手更新了「采购订单 · PO-999」/);
+  // CRITICAL: live DOM input value MUST still be intact (not wiped by re-render!)
+  assert.equal(root.querySelector('[data-oo-field="remark"]').value, "实测防覆盖-键盘输入999");
 
-  // 3. User clicks 「切换查看」 -> switches to remoteCard & syncs Right->Left focus to PO-999!
+  // 2b. Clicking 「继续编辑」 dismisses banner while STILL preserving typed input value!
+  const keepBtn = Array.from(root.querySelectorAll("button")).find((b) => b.textContent === "继续编辑");
+  assert.ok(keepBtn);
+  await keepBtn.dispatch("click");
+  assert.equal(root.querySelector('[data-oo-dirty-guard="1"]'), null);
+  assert.equal(root.querySelector('[data-oo-field="remark"]').value, "实测防覆盖-键盘输入999");
+
+  // Trigger poll again & click 「切换查看」 -> switches to remoteCard & syncs Right->Left focus to PO-999!
+  await ctrl.pollFocus();
   const swBtn = Array.from(root.querySelectorAll("button")).find((b) => b.textContent === "切换查看");
   assert.ok(swBtn);
   await swBtn.dispatch("click");
@@ -2234,4 +2248,79 @@ test("Bidirectional focus sync: Right->Left updateModelContext, Left->Right poll
   assert.equal(contextUpdates.length, 2);
   assert.match(contextUpdates[1], /PurchaseOrder \(po_id=PO-999\)/);
   assert.match(contextUpdates[1], /当前状态: rejected/);
+});
+
+test("Dirty form preserves typed inputs on server validation error & session pills disambiguate duplicates with #last4", async () => {
+  const { doc, root } = createFakeDoc();
+  const bridge = {
+    canSendMessage: () => true,
+    callServerTool: async (req) => {
+      if (req.name === "dry_run_action") {
+        return {
+          structuredContent: {
+            ok: false,
+            error: "INVALID_PARAMS",
+            message: "参数校验未通过：第 1 行「含税单价（元）」必须大于 0。",
+          },
+          isError: true,
+        };
+      }
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      sessions: [
+        { session_id: "m0_aaaa1111", ontology: "erp_procurement", ontology_label: "采购", role: "BuyerRole", role_label: "采购专员", mode: "sandbox" },
+        { session_id: "m0_bbbb2222", ontology: "erp_procurement", ontology_label: "采购", role: "BuyerRole", role_label: "采购专员", mode: "sandbox" },
+        { session_id: "m0_cccc3333", ontology: "facility_repair", ontology_label: "园区报修", role: "DispatcherRole", role_label: "调度员", mode: "sandbox" },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_form_val_1",
+        ontology: "erp_procurement",
+        session_id: "m0_aaaa1111",
+        mode: "sandbox",
+        clock_now: "2026-12-22T06:00:00Z",
+        actor: { actor_id: "human:lin", display_name: "林采购", role: "BuyerRole", rls_tags: {} },
+        title: "填写表单 · 创建采购单",
+        payload: {
+          phase: "form",
+          target: { name: "ProcurementService.create_purchase_order", readonly: false },
+          input_schema: {
+            type: "object",
+            properties: {
+              remark: { type: "string", description: "备注" },
+              unit_price: { type: "number", description: "含税单价（元）" },
+            },
+            required: ["unit_price"],
+          },
+          params: {},
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  // Duplicate same-ontology sessions must display #last4 suffix
+  const sessText = root.querySelector(".oo-session-bar").textContent;
+  assert.match(sessText, /#1111/);
+  assert.match(sessText, /#2222/);
+  assert.match(sessText, /其他业务（1）/);
+
+  // User types values and triggers server-side validation error -> form MUST NOT be wiped!
+  const remarkInp = root.querySelector('[data-oo-field="remark"]');
+  const priceInp = root.querySelector('[data-oo-field="unit_price"]');
+  remarkInp.value = "急单勿丢";
+  priceInp.value = "-5";
+  await root.querySelector("form").dispatch("input");
+  await root.querySelector("form").dispatch("submit");
+
+  assert.equal(root.querySelector('[data-oo-field="remark"]').value, "急单勿丢");
+  assert.equal(root.querySelector('[data-oo-field="unit_price"]').value, "-5");
+  const bannerHost = root.querySelector(".oo-banner-host");
+  assert.ok(bannerHost, "expected dedicated in-place banner host");
+  assert.match(bannerHost.textContent, /参数校验未通过：第 1 行「含税单价（元）」必须大于 0。/);
 });

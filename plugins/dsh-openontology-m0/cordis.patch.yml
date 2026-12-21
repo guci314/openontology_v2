@@ -10,7 +10,7 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: oo-m0
-        description: "OpenOntology v4 M0 业务运行态（免 /oo-run 开箱即用；物理禁文件与 Shell，仅经 oo-m0 OSDK 操作本体）"
+        description: "企业业务工作台模式（支持自然语言办理，并与右侧可视化业务工作台实时联动）"
         order: 4
         plugins:
           - id: persona

@@ -32,7 +32,6 @@ export const ALLOWED_M0_TOOLS = new Set([
 ]);
 
 export const name = "openontology-m0-bridge";
-export const inject = { optional: ["webServer", "tools", "systemPrompt"] };
 
 function sendJson(res, status, payload) {
   const body = Buffer.from(JSON.stringify(payload), "utf8");
@@ -89,13 +88,47 @@ export function resolveM0ToolName(toolsService, rawToolName) {
   return null;
 }
 
+function parseJsonFromContentBlocks(blocks) {
+  if (!Array.isArray(blocks)) return null;
+  for (const block of blocks) {
+    if (block && block.type === "text" && typeof block.text === "string") {
+      try {
+        const parsed = JSON.parse(block.text);
+        if (parsed && typeof parsed === "object") return parsed;
+      } catch {
+        // ignore non-JSON text blocks
+      }
+    }
+  }
+  return null;
+}
+
 export function normalizeToolExecutionResult(execResult) {
   if (!execResult || typeof execResult !== "object") {
     return { isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: "EMPTY_RESULT", message: "Empty tool result" }) }] };
   }
   if (execResult.isError) {
+    const rawMsg = (execResult.error && execResult.error.message) || "";
+    const parsedFromContent = parseJsonFromContentBlocks(execResult.content);
+    let parsedFromMsg = null;
+    if (!parsedFromContent && rawMsg.trim().startsWith("{")) {
+      try {
+        const obj = JSON.parse(rawMsg);
+        if (obj && typeof obj === "object") parsedFromMsg = obj;
+      } catch {
+        // ignore non-JSON error text
+      }
+    }
+    const structuredErr = parsedFromContent || parsedFromMsg;
+    if (structuredErr) {
+      return {
+        isError: true,
+        structuredContent: structuredErr,
+        content: [{ type: "text", text: JSON.stringify(structuredErr) }],
+      };
+    }
     const msg =
-      (execResult.error && execResult.error.message) ||
+      rawMsg ||
       (Array.isArray(execResult.content) && execResult.content.map((c) => c && c.text).filter(Boolean).join(" ")) ||
       "Tool execution failed";
     return {
@@ -104,23 +137,28 @@ export function normalizeToolExecutionResult(execResult) {
     };
   }
   let structured = null;
-  if (execResult.value && typeof execResult.value === "object") {
-    structured = execResult.value;
-  } else if (Array.isArray(execResult.content)) {
-    const txt = execResult.content.find((c) => c && c.type === "text" && typeof c.text === "string");
-    if (txt) {
-      try {
-        structured = JSON.parse(txt.text);
-      } catch {
-        structured = null;
-      }
+  const val = execResult.value;
+  if (val && typeof val === "object") {
+    // DSH mcp-client wraps upstream MCP CallToolResult inside execResult.value:
+    // { content: [{ type: "text", text: "{\"ok\":true,\"data\":{\"card\":...}}" }], structuredContent?: ... }
+    if (val.structuredContent && typeof val.structuredContent === "object") {
+      structured = val.structuredContent;
+    } else if (Array.isArray(val.content)) {
+      structured = parseJsonFromContentBlocks(val.content);
+    } else {
+      structured = val;
     }
   }
+  if (!structured) {
+    structured = parseJsonFromContentBlocks(execResult.content);
+  }
   const content =
-    Array.isArray(execResult.content) && execResult.content.length > 0
-      ? execResult.content
-      : [{ type: "text", text: JSON.stringify(structured ?? {}) }];
-  const out = { isError: false, content };
+    Array.isArray(val && val.content) && val.content.length > 0
+      ? val.content
+      : Array.isArray(execResult.content) && execResult.content.length > 0
+        ? execResult.content
+        : [{ type: "text", text: JSON.stringify(structured ?? {}) }];
+  const out = { isError: Boolean(val && val.isError), content };
   if (structured && typeof structured === "object") {
     out.structuredContent = structured;
   }

@@ -7,7 +7,7 @@
  */
 
 export const CARD_SCHEMA = "oo.card/v1";
-import { buildModelFocusContext, createFocusSyncManager, renderPendingRemoteBar } from "./focus_sync.js";
+import { buildModelFocusContext, createFocusSyncManager, renderPendingRemoteBar, renderSessionBar } from "./focus_sync.js";
 export { buildModelFocusContext };
 
 export const CARD_TYPE_LABELS = {
@@ -602,8 +602,55 @@ export function createM0CardController({ root, doc, bridge }) {
     activeRelTabByKey: new Map(), dismissedReplies: new Set(), lastCommittedCard: null,
     focusSeq: 0, isFormDirty: false, pendingRemoteCard: null,
   };
+  let dirtyGuardHost = null;
+  let bannerHost = null;
+  function refreshBannerBar() {
+    if (!bannerHost) return;
+    clearNode(bannerHost);
+    if (state.loadingText) bannerHost.appendChild(el("div", "oo-status-banner", state.loadingText));
+    if (!state.banner) return;
+    const bCls = state.banner.isError ? "oo-status-banner oo-status-err" : state.banner.okToast ? "oo-status-banner oo-status-ok" : "oo-status-banner";
+    const bDiv = el("div", bCls);
+    bDiv.appendChild(el("span", "", state.banner.text));
+    if (state.banner.auditCard) {
+      const auditBtn = el("button", "oo-btn", "查看变更明细");
+      auditBtn.type = "button";
+      const auditRef = state.banner.auditCard;
+      auditBtn.addEventListener("click", () => pushCard(auditRef));
+      bDiv.appendChild(auditBtn);
+    }
+    if (state.banner.sessionExpired && bridge && bridge.canSendMessage && bridge.canSendMessage()) {
+      const reopenBar = el("div", "oo-actions");
+      const reopenBtn = el("button", "oo-btn oo-btn-primary", "🔄 请助手重新打开此岗位会话");
+      reopenBtn.type = "button";
+      reopenBtn.addEventListener("click", () => {
+        const c = state.currentCard || {};
+        notifyChat(`当前卡片会话已过期，请以「${formatActorRole(c.actor && c.actor.role) || "原岗位"}」身份在${c.mode === "sandbox" ? "沙盘模式" : "正式库"}下重新打开「${c.ontology || "当前业务系统"}」的工作台。`);
+      });
+      reopenBar.appendChild(reopenBtn);
+      bDiv.appendChild(reopenBar);
+    }
+    bannerHost.appendChild(bDiv);
+  }
+  function setBanner(text, isError = false, extra = {}) {
+    state.banner = text ? { text, isError, ...extra } : null;
+    if (bannerHost && state.isFormDirty) refreshBannerBar();
+    else render();
+  }
+  function refreshDirtyGuardBar() {
+    if (!dirtyGuardHost) return;
+    clearNode(dirtyGuardHost);
+    if (!state.pendingRemoteCard) return;
+    const bar = renderPendingRemoteBar(
+      el,
+      state,
+      (c) => { state.isFormDirty = false; state.pendingRemoteCard = null; pushCard(c); },
+      () => { state.pendingRemoteCard = null; refreshDirtyGuardBar(); }
+    );
+    if (bar) dirtyGuardHost.appendChild(bar);
+  }
   const focusSync = createFocusSyncManager({
-    state, bridge, extractToolPayload, onApplyRemoteCard: (c) => pushCard(c), onRender: () => render(),
+    state, bridge, extractToolPayload, onApplyRemoteCard: (c) => pushCard(c), onPendingChange: refreshDirtyGuardBar,
   });
 
   function el(tag, className, text) {
@@ -618,11 +665,6 @@ export function createM0CardController({ root, doc, bridge }) {
     if (node.children && typeof node.children.length === "number") {
       while (node.firstChild) node.removeChild(node.firstChild);
     }
-  }
-
-  function setBanner(text, isError = false, extra = {}) {
-    state.banner = text ? { text, isError, ...extra } : null;
-    render();
   }
 
   function isSessionExpiredError(err) {
@@ -686,13 +728,15 @@ export function createM0CardController({ root, doc, bridge }) {
     }
     state.loadingText = label || "正在处理，请稍候...";
     if (!opts.keepBanner) state.banner = null;
-    render();
+    if (bannerHost && state.isFormDirty) refreshBannerBar();
+    else render();
     try {
       const res = await bridge.callServerTool({ name, arguments: args || {} });
       const parsed = extractToolPayload(res);
       state.loadingText = "";
       if (parsed.sessions) state.sessions = parsed.sessions;
-      if (parsed.data && typeof parsed.data.focus_seq === "number") state.focusSeq = Math.max(state.focusSeq || 0, parsed.data.focus_seq);
+      const seq = (parsed.data && parsed.data.focus_seq) || (res && res.structuredContent && res.structuredContent.focus_seq);
+      if (typeof seq === "number") state.focusSeq = Math.max(state.focusSeq || 0, seq);
       if (opts.silent) return parsed;
       if (parsed.card) {
         pushCard(parsed.card, {
@@ -3155,70 +3199,24 @@ export function createM0CardController({ root, doc, bridge }) {
       state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__"
     );
     if (state.sessions.length > 0 && !isPublicActive) {
-      const sBar = el("div", "oo-session-bar");
-      sBar.appendChild(el("span", "oo-session-label", "切换岗位"));
-      const distinctOntos = new Set(state.sessions.map((s) => s.ontology || ""));
-      const showOntoPrefix = distinctOntos.size > 1;
-      for (const s of state.sessions) {
-        const isActive = s.session_id === state.activeSessionId;
-        const roleDisp = s.role_label || formatActorRole(s.role);
-        const whoText = s.display_name ? `${s.display_name}（${roleDisp}）` : roleDisp;
-        const surfacePrefix = s.surface === "mailbox" ? "📬 " : "👤 ";
-        const modeSuffix = s.mode === "sandbox" ? " · 沙盘" : "";
-        const ontoName = s.ontology_label || s.ontology || "";
-        const ontoPrefix = showOntoPrefix && ontoName && !s.display_name ? `${ontoName} · ` : "";
-        const label = `${surfacePrefix}${ontoPrefix}${whoText}${modeSuffix}`;
-        const sBtn = el("button", isActive ? "oo-btn oo-btn-on" : "oo-btn", label);
-        sBtn.type = "button";
-        sBtn.title = `${ontoName || s.ontology || ""} · ${whoText}`;
-        sBtn.addEventListener("click", () => {
-          if (s.session_id !== state.activeSessionId) state.history = [];
-          state.activeSessionId = s.session_id;
-          invokeServerTool("get_role_handbook", { session_id: s.session_id }, `正在切换到「${whoText}」...`);
-        });
-        sBar.appendChild(sBtn);
-      }
-      shell.appendChild(sBar);
+      shell.appendChild(
+        renderSessionBar(el, state, {
+          formatActorRole,
+          onSelect: (s, whoText) => {
+            if (s.session_id !== state.activeSessionId) state.history = [];
+            state.activeSessionId = s.session_id;
+            invokeServerTool("get_role_handbook", { session_id: s.session_id }, `正在切换到「${whoText}」...`);
+          },
+        })
+      );
     }
 
-    if (state.pendingRemoteCard) {
-      const pBar = renderPendingRemoteBar(el, state, (c) => { state.isFormDirty = false; state.pendingRemoteCard = null; pushCard(c); }, () => { state.pendingRemoteCard = null; render(); });
-      if (pBar) shell.appendChild(pBar);
-    }
-    if (state.loadingText) {
-      shell.appendChild(el("div", "oo-status-banner", state.loadingText));
-    }
-    if (state.banner) {
-      const bCls = state.banner.isError
-        ? "oo-status-banner oo-status-err"
-        : state.banner.okToast
-          ? "oo-status-banner oo-status-ok"
-          : "oo-status-banner";
-      const bDiv = el("div", bCls);
-      bDiv.appendChild(el("span", "", state.banner.text));
-      if (state.banner.auditCard) {
-        const auditBtn = el("button", "oo-btn", "查看变更明细");
-        auditBtn.type = "button";
-        const auditRef = state.banner.auditCard;
-        auditBtn.addEventListener("click", () => pushCard(auditRef));
-        bDiv.appendChild(auditBtn);
-      }
-      if (state.banner.sessionExpired && bridge && bridge.canSendMessage && bridge.canSendMessage()) {
-        const reopenBar = el("div", "oo-actions");
-        const reopenBtn = el("button", "oo-btn oo-btn-primary", "🔄 请助手重新打开此岗位会话");
-        reopenBtn.type = "button";
-        reopenBtn.addEventListener("click", () => {
-          const card = state.currentCard || {};
-          const role = formatActorRole(card.actor && card.actor.role) || "原岗位";
-          const onto = card.ontology || "当前业务系统";
-          const modeTxt = card.mode === "sandbox" ? "沙盘模式" : "正式库";
-          notifyChat(`当前卡片会话已过期，请以「${role}」身份在${modeTxt}下重新打开「${onto}」的工作台。`);
-        });
-        reopenBar.appendChild(reopenBtn);
-        bDiv.appendChild(reopenBar);
-      }
-      shell.appendChild(bDiv);
-    }
+    dirtyGuardHost = el("div", "oo-dirty-guard-host");
+    shell.appendChild(dirtyGuardHost);
+    refreshDirtyGuardBar();
+    bannerHost = el("div", "oo-banner-host");
+    shell.appendChild(bannerHost);
+    refreshBannerBar();
 
     if (state.currentCard) {
       shell.appendChild(renderCard(state.currentCard));

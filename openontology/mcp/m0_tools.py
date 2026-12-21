@@ -932,7 +932,8 @@ class M0SessionManager:
         except OpenOntologyError as exc:
             err_card = getattr(exc, "_oo_card", None)
             if isinstance(err_card, dict):
-                self._record_focus(rec, err_card)
+                seq = self._record_focus(rec, err_card)
+                setattr(exc, "_oo_focus_seq", seq)
             raise
         if isinstance(result, dict) and isinstance(result.get("card"), dict):
             result["focus_seq"] = self._record_focus(rec, result["card"])
@@ -1119,7 +1120,9 @@ def create_m0_mcp_server(
                 "active_session_id": None,
                 "message": "No active M0 sessions yet. Open a session via open_session first.",
             }
-        target_sid = session_id or sessions[-1]["session_id"]
+        target_sid = session_id or mgr._last_focused_session_id or sessions[-1]["session_id"]
+        if not any(s["session_id"] == target_sid for s in sessions):
+            target_sid = sessions[-1]["session_id"]
         rec = mgr._get_session(target_sid)
         card = rec.last_card
         if card is None or card.get("card_type") == "role":
@@ -1147,10 +1150,18 @@ def create_m0_mcp_server(
         sessions = mgr.list_sessions()
         if not sessions:
             return {"unchanged": True, "focus_seq": 0, "active_session_id": None, "sessions": []}
-        target_sid = session_id or mgr._last_focused_session_id or sessions[-1]["session_id"]
-        if not any(s["session_id"] == target_sid for s in sessions):
-            target_sid = sessions[-1]["session_id"]
-        rec = mgr._get_session(target_sid)
+        # Always check if the globally most recently focused session advanced past since_seq
+        # (e.g., left-side Agent opened or acted on a brand-new session while right pane showed an older one).
+        latest_sid = mgr._last_focused_session_id
+        latest_rec = mgr._sessions.get(latest_sid) if latest_sid else None
+        if latest_rec is not None and latest_rec.focus_seq > since_seq and latest_rec.last_card is not None:
+            target_sid = latest_rec.session_id
+            rec = latest_rec
+        else:
+            target_sid = session_id or latest_sid or sessions[-1]["session_id"]
+            if not any(s["session_id"] == target_sid for s in sessions):
+                target_sid = sessions[-1]["session_id"]
+            rec = mgr._get_session(target_sid)
         card = rec.last_card
         card_id = str(card.get("card_id") or "") if isinstance(card, dict) else ""
         if rec.focus_seq <= since_seq or (current_card_id and card_id == current_card_id) or card is None:

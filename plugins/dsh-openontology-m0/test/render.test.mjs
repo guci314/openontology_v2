@@ -350,25 +350,33 @@ test("DSH browser client (lib/client.js): registers right-sidebar tab, shares 4-
   const openedTabs = [];
   const disposers = [];
   const fakeCtx = {
-    sidebarRightTabs: {
-      register(def) {
-        registeredTabs.push(def);
-        return () => {};
-      },
-    },
-    sidebarRight: {
-      openTab(kind) {
-        openedTabs.push(kind);
-      },
-    },
-    slots: {
-      inject(_name, fn) {
-        return fn();
-      },
-      register(spec, comp) {
-        registeredSlots.push({ spec, comp });
-        return () => {};
-      },
+    inject(_deps, cb) {
+      cb({
+        sidebarRightTabs: {
+          register(def) {
+            registeredTabs.push(def);
+            return () => {};
+          },
+        },
+        sidebarRight: {
+          openTab(kind) {
+            openedTabs.push(kind);
+          },
+        },
+        slots: {
+          inject(_name, fn) {
+            return fn();
+          },
+          register(spec, comp) {
+            registeredSlots.push({ spec, comp });
+            return () => {};
+          },
+        },
+        effect(fn) {
+          const d = fn();
+          if (typeof d === "function") disposers.push(d);
+        },
+      });
     },
     effect(fn) {
       const d = fn();
@@ -448,4 +456,15 @@ test("normalizeToolExecutionResult and resolveM0ToolName handle dynamic server p
   const norm = normalizeToolExecutionResult({ isError: true, error: { message: "boom" } });
   assert.equal(norm.isError, true);
   assert.match(norm.content[0].text, /boom/);
+
+  // Real DSH mcp-client wraps upstream MCP CallToolResult inside execResult.value.content[0].text
+  const wrapped = normalizeToolExecutionResult({
+    isError: false,
+    value: {
+      content: [{ type: "text", text: JSON.stringify({ ok: true, data: { active_session_id: "m0_live", card: { schema: "oo.card/v1", card_type: "role", card_id: "c_unwrap" } } }) }],
+    },
+  });
+  assert.equal(wrapped.isError, false);
+  assert.equal(wrapped.structuredContent.ok, true);
+  assert.equal(wrapped.structuredContent.data.card.card_id, "c_unwrap");
 });

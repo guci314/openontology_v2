@@ -25,11 +25,18 @@ const SHARED_CSS = "__OO_SHARED_CSS__";
 const DSH_EXTRA_CSS = `
 .${WRAP_CLASS} { margin: 10px 0; scroll-margin-bottom: 120px; }
 .oo-dsh-sidebar-root {
-  height: 100%; min-height: 0; display: flex; flex-direction: column;
-  overflow: auto; padding: 10px 12px 24px;
+  width: 100%; max-width: 100%; min-width: 0; height: 100%; min-height: 0;
+  contain: inline-size; box-sizing: border-box; display: flex; flex-direction: column;
+  overflow-y: auto; overflow-x: hidden; padding: 8px 10px 24px;
   color: var(--dsw-alias-label-primary, var(--color-text-primary, inherit));
   background: var(--dsw-alias-bg-base, var(--color-background-primary, transparent));
 }
+.oo-dsh-sidebar-root * { box-sizing: border-box; }
+.oo-dsh-sidebar-root .oo-shell,
+.oo-dsh-sidebar-root .oo-card-wrap,
+.oo-dsh-sidebar-root .oo-body { width: 100%; max-width: 100%; min-width: 0; }
+.oo-dsh-sidebar-root .oo-head { flex-wrap: wrap; }
+.oo-dsh-sidebar-root .oo-title { min-width: 0; word-break: break-word; }
 .oo-dsh-inline-bar {
   display: flex; align-items: center; justify-content: flex-end; gap: 6px;
   padding: 5px 10px; border-top: 1px solid var(--color-border-secondary, rgba(128,128,128,.2));
@@ -178,20 +185,21 @@ export function processBlock(pre, parsed, opts = {}) {
 }
 
 function registerRightSidebar(ctx, hostRequire) {
-  if (!ctx || !ctx.sidebarRightTabs || typeof ctx.sidebarRightTabs.register !== "function") return null;
+  if (!ctx || typeof ctx.inject !== "function") return () => {};
   let React = null;
   try {
     React = typeof hostRequire === "function" ? hostRequire("react") : null;
   } catch {
     React = null;
   }
-  if (!React || typeof React.createElement !== "function") return null;
+  if (!React || typeof React.createElement !== "function") return () => {};
 
   const h = React.createElement;
   const bridge = createDshBridge();
+  let activeSidebarRight = null;
 
   function WorkbenchTabTitle() {
-    return h("span", { style: { display: "inline-flex", alignItems: "center", gap: "5px" } }, "🧩 OpenOntology 工作台");
+    return h("span", { style: { display: "inline-flex", alignItems: "center", gap: "5px" } }, "🧩 业务工作台");
   }
 
   function WorkbenchTabBody() {
@@ -214,51 +222,60 @@ function registerRightSidebar(ctx, hostRequire) {
     return h("div", { ref: mountRef, className: "oo-dsh-sidebar-root" });
   }
 
-  ctx.effect(
-    () =>
-      ctx.sidebarRightTabs.register({
-        id: WORKBENCH_TAB_ID,
-        kind: WORKBENCH_TAB_KIND,
-        multiple: false,
-        keepMounted: true,
-        priority: "extension",
-        title: () => "OpenOntology 工作台",
-        guide: [
-          {
-            id: "open",
-            commandId: "openontology.workbench.open",
-            order: 35,
-            title: () => "OpenOntology 业务工作台",
-            description: () => "直连 M0 引擎的四卡片工作台（双向焦点同步、零 LLM 延迟）",
-          },
-        ],
-      }),
-    "dsh-openontology-m0.sidebar-type"
-  );
-
-  if (ctx.slots && typeof ctx.slots.inject === "function") {
-    ctx.effect(
-      () =>
-        ctx.slots.inject("sidebar.right.pane.tab", () =>
-          ctx.slots.register({ name: "sidebar.right.pane.tab", key: WORKBENCH_TAB_ID }, WorkbenchTabBody)
-        ),
-      "dsh-openontology-m0.sidebar-body"
-    );
-    ctx.effect(
-      () =>
-        ctx.slots.inject("sidebar.right.pane.tab.title", () =>
-          ctx.slots.register({ name: "sidebar.right.pane.tab.title", key: WORKBENCH_TAB_ID }, WorkbenchTabTitle)
-        ),
-      "dsh-openontology-m0.sidebar-title"
-    );
-  }
+  ctx.inject(["sidebarRight", "sidebarRightTabs", "slots"], (scope) => {
+    try {
+      activeSidebarRight = scope.sidebarRight || null;
+      if (scope.sidebarRightTabs && typeof scope.sidebarRightTabs.register === "function") {
+        scope.effect(
+          () =>
+            scope.sidebarRightTabs.register({
+              id: WORKBENCH_TAB_ID,
+              kind: WORKBENCH_TAB_KIND,
+              multiple: false,
+              keepMounted: true,
+              priority: "extension",
+              title: () => "业务工作台",
+              guide: [
+                {
+                  id: "open",
+                  order: 35,
+                  title: () => "企业业务工作台",
+                  description: () => "可视化业务单据、台账与审批工作台（与左侧对话实时联动）",
+                },
+              ],
+            }),
+          "dsh-openontology-m0.sidebar-type"
+        );
+      }
+      if (scope.slots && typeof scope.slots.inject === "function") {
+        scope.effect(
+          () =>
+            scope.slots.inject("sidebar.right.pane.tab", () =>
+              scope.slots.register({ name: "sidebar.right.pane.tab", key: WORKBENCH_TAB_ID }, WorkbenchTabBody)
+            ),
+          "dsh-openontology-m0.sidebar-body"
+        );
+        scope.effect(
+          () =>
+            scope.slots.inject("sidebar.right.pane.tab.title", () =>
+              scope.slots.register({ name: "sidebar.right.pane.tab.title", key: WORKBENCH_TAB_ID }, WorkbenchTabTitle)
+            ),
+          "dsh-openontology-m0.sidebar-title"
+        );
+      }
+    } catch (err) {
+      if (typeof console !== "undefined" && console.error) {
+        console.error("[dsh-openontology-m0] sidebar registration error:", err);
+      }
+    }
+  });
 
   return () => {
     try {
-      if (ctx.sidebarRight && typeof ctx.sidebarRight.openTab === "function") {
-        ctx.sidebarRight.openTab(WORKBENCH_TAB_KIND);
-      } else if (ctx.sidebarRight && typeof ctx.sidebarRight.openTabFromTarget === "function") {
-        ctx.sidebarRight.openTabFromTarget(WORKBENCH_TAB_KIND);
+      if (activeSidebarRight && typeof activeSidebarRight.openTab === "function") {
+        activeSidebarRight.openTab(WORKBENCH_TAB_KIND);
+      } else if (activeSidebarRight && typeof activeSidebarRight.openTabFromTarget === "function") {
+        activeSidebarRight.openTabFromTarget(WORKBENCH_TAB_KIND);
       }
     } catch {
       // ignore if sidebar unavailable
@@ -267,7 +284,14 @@ function registerRightSidebar(ctx, hostRequire) {
 }
 
 export function apply(ctx, hostRequire) {
-  const openSidebar = registerRightSidebar(ctx, hostRequire);
+  let openSidebar = null;
+  try {
+    openSidebar = registerRightSidebar(ctx, hostRequire);
+  } catch (err) {
+    if (typeof console !== "undefined" && console.error) {
+      console.error("[dsh-openontology-m0] init sidebar failed:", err);
+    }
+  }
   const bridge = createDshBridge();
 
   const scan = () => {
@@ -276,7 +300,8 @@ export function apply(ctx, hostRequire) {
     }
     if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
     for (const pre of document.querySelectorAll("pre")) {
-      if (typeof pre.closest === "function" && pre.closest("." + WRAP_CLASS)) continue;
+      if (pre.classList && pre.classList.contains("oo-json")) continue;
+      if (typeof pre.closest === "function" && (pre.closest("." + WRAP_CLASS) || pre.closest(".oo-dsh-sidebar-root"))) continue;
       const parsed = parseCardFromPre(pre);
       if (!parsed) continue;
       const existing = processed.get(pre);

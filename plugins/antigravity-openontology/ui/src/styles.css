@@ -24,6 +24,9 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .oo-session-bar {
@@ -35,6 +38,9 @@ html, body {
   border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.28));
   border-radius: 10px;
   background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .oo-session-label {
@@ -49,6 +55,9 @@ html, body {
   border-radius: 10px;
   overflow: hidden;
   background: var(--color-background-primary, rgba(128, 128, 128, 0.03));
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .oo-card-wrap.oo-sandbox {
@@ -164,8 +173,9 @@ html, body {
 
 .oo-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(155px, 100%), 1fr));
   gap: 8px;
+  min-width: 0;
 }
 
 .oo-kv {
@@ -382,7 +392,7 @@ html, body {
 
 .oo-form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   gap: 8px;
 }
 
