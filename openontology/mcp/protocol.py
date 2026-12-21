@@ -171,14 +171,39 @@ class MCPServer:
                 err_out["card"] = card
             return err_out
 
-    def handle_rpc(self, request: Mapping[str, Any]) -> dict[str, Any] | None:
+    def handle_rpc(self, request: Any) -> dict[str, Any] | list[dict[str, Any]] | None:
+        if isinstance(request, list):
+            if not request:
+                return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid empty batch"}}
+            batch_out = []
+            for item in request:
+                r = self.handle_rpc(item)
+                if r is not None:
+                    batch_out.append(r)
+            return batch_out or None
+        if not isinstance(request, Mapping):
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request object"}}
+
         req_id = request.get("id")
         method = str(request.get("method") or "")
         params = request.get("params") or {}
+        if not isinstance(params, Mapping):
+            return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "params must be an object"}}
 
         # Never emit a JSON-RPC response for notifications
         if method.startswith("notifications/") or ("id" not in request and method):
             return None
+
+        try:
+            return self._dispatch_rpc(req_id, method, params)
+        except Exception as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32603, "message": f"Internal error: {exc}"},
+            }
+
+    def _dispatch_rpc(self, req_id: Any, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
 
         if method == "ping":
             return {"jsonrpc": "2.0", "id": req_id, "result": {}}
@@ -216,7 +241,7 @@ class MCPServer:
             uri = str(params.get("uri") or "")
             try:
                 res_payload = self.read_resource(uri)
-            except KeyError as exc:
+            except (KeyError, FileNotFoundError, OSError) as exc:
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,

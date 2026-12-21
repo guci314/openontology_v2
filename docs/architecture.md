@@ -137,7 +137,7 @@ flowchart TB
             PERIPH -->|"回报经 OSDK 写回"| OSDK_GW
         end
 
-        HUMAN_UI <-->|"oo-m0 MCP（8 工具 · 独立 Worker）"| OSDK_GW
+        HUMAN_UI <-->|"oo-m0 MCP（10 工具 · 独立 Worker）"| OSDK_GW
         AI_ROLE <-->|"Actor 作用域 OSDK"| OSDK_GW
         EXT_HTTP <-->|"公开契约"| OSDK_GW
     end
@@ -171,10 +171,10 @@ OpenOntology 不依赖“模型自觉遵守提示词”，所有安全与一致�
 | **1. PIM 纯净度门禁** | AST 扫描 + 干净子进程导入检查（`Gate1_PIM_Purity` / `Gate1_Runtime_Leak`） | 防止业务规则被 SQLAlchemy、HTTP 客户端或具体云厂商 SDK 污染 |
 | **2. 防脱敏侧信道** | 禁止对 `masked=True` 字段建索引（`MASKED_FIELD_INDEXED`），查询期禁止按脱敏字段 `where` / `order_by` / `aggregate` | 防止通过过滤、排序或聚合反推手机号/身份证/成本等敏感明文 |
 | **3. 公开契约防泄漏** | Gate 6 编译期校验 `public=True` `Service` 完整实现接口签名且入参/出参零 `Entity`/`Ref[T]`；`surface="public"` 物理禁 `query_objects`（`PUBLIC_SURFACE_ENTITY_FORBIDDEN`） | 防止内部数据模型击穿对外边界 |
-| **4. 全链路租户 RLS 隔离** | 查询自动下推 `rls_tags`；跨仓写入拦截（`RLS_WRITE_FORBIDDEN`）；`WorkItem.rls_scope` 隔离异步待办；`ontology_ledger` 记录 `actor_rls_tags_json` 实现账本行级隔离 | 杜绝同角色跨组织/跨仓库横向越权与审计信息泄漏 |
+| **4. 全链路租户 RLS 隔离与 IAM 提权封锁** | 查询自动下推 `rls_tags`（含 `read_sql` 自动注入 RLS 子查询与系统表拦截）；非管理员严禁 `rls_tags="*"`；HTTP 网关零信任客户端 `X-RLS-*` 头；`ActorDirectory` 写操作（`register_actor`/`update_actor`/`disable_actor`/`enable_actor`）严限 `admin`/`system`；Fail-Closed RBAC 默认拒绝未授权 `@action` 与无目标 `WorkItem` | 杜绝横向越权、自提权与审计信息泄漏 |
 | **5. 双哈希防篡改与 TOCTOU** | `dry_run_action` 签发 `params_hash` + `diff_hash`；`invoke_action` 校验入参未篡改（`PARAMS_HASH_MISMATCH`）且提交前底层状态未并发漂移（`STATE_DRIFT_SINCE_DRY_RUN`） | 保护人类“所见 Diff 即所提交”，消除高风险并发竞态 |
 | **6. 实盘/沙盘隔离与外周写熔断** | `sandbox` 模式经 SQLite 在线备份 API 复制真库（真库 SHA-256 零变化）并**自动开启 `SandboxAdapterGuard` 内核级外周写熔断**（拦下所有外发写 `WorkItem` 与同步外部写并记入 `sandbox_intercepts`）；`live` 模式物理禁止 `advance_clock`（`LIVE_CLOCK_ADVANCE_FORBIDDEN`）与 `simulate_what_if`（`LIVE_WHAT_IF_FORBIDDEN`） | 保证沙盘演练与 What-If 推演既零污染真库，也绝不误触发真实飞书/ERP 写操作 |
-| **7. 宿主机工具物理隔离** | DSH `oo-m0` Preset 物理移除文件与 Shell 插件；生产 `oo-m0` MCP 支持 `OO_M0_LOCKED_ACTOR` 进程级单岗位硬锁 | 防止 Prompt Injection 或模型“热心修代码”绕过本体论操作宿主机 |
+| **7. 宿主机工具物理隔离与账本不可篡改** | 生产 `oo-m0` MCP 支持 `OO_M0_LOCKED_ACTOR` 全属性硬锁（含持久化重放校验）；`ontology_ledger` 同时受 DB 防 `DELETE` 与防 `UPDATE` 双触发器保护；入站 `WorkItem` 文本经 `<untrusted_inbound_data>` 边界包裹 | 防止 Prompt Injection、会话越狱、绕过本体操作宿主机与审计篡改 |
 
 ---
 
@@ -207,21 +207,24 @@ openontology_v2/
 │   │   ├── orm_compiler.py              # PIM -> SQLAlchemy 2.0 Imperative Mapping 动态编译器
 │   │   ├── osdk.py                      # OSDK 受控编程客户端（ObjectSet / ObjectProxy / actions / services / work_items）
 │   │   ├── query.py                     # 受控查询编译器（RLS 下推、脱敏防侧信道、聚合）
-│   │   ├── gateway.py                   # RuntimeGateway（对外公开面门禁与同步超时降级 202）
+│   │   ├── gateway.py                   # RuntimeGateway（对外公开面门禁、拒 "*" RLS 与同步超时降级 202）
+│   │   ├── directory.py                 # ActorDirectory 运行态人员名录（admin/system 独占写 IAM）
+│   │   ├── loader.py                    # Runtime 模块隔离装载器（供 serve.py 与 mcp Worker 共享）
 │   │   ├── clock.py                     # 虚拟/实盘统一时钟与定时任务调度
 │   │   ├── runner.py                    # 通用 RoleRunner 与 @sop System Prompt 构造器
 │   │   ├── openai_agents.py             # OpenAI Agents SDK 岗位执行器（含受控 oo_query_objects 与异步执行）
 │   │   ├── brain_sim.py                 # Pure-PIM BrainSimulator（真 Agent 内部 Role + 外部枚举矩阵）
 │   │   └── adapters.py                  # ServiceAdapter / BidirectionalSyncAdapter / 统一 AgentAdapter（含旧别名）
 │   └── mcp/                             # 设计时（builder/fde）与运行时（m0）三套无头 MCP 服务
-│       ├── protocol.py                  # JSON-RPC 2.0 stdio MCP 框架
+│       ├── protocol.py                  # JSON-RPC 2.0 stdio MCP 框架（含异常/批处理边界保护）
 │       ├── _isolated.py                 # 干净子进程工具执行隔离器
 │       ├── builder_tools.py             # oo-builder MCP（6 工具，含 run_brain_simulation）
 │       ├── fde_tools.py                 # oo-fde MCP（5 工具）
-│       ├── m0_tools.py                  # oo-m0 MCP（8 工具）
-│       ├── _m0_worker.py                # 独立持久化 M0 会话 Worker（live/sandbox + public/role 双面）
-│       └── cards.py                     # RFC-0003 oo.card/v1 三卡片确定性构建器
-├── plugins/dsh-openontology-m0/         # DSH Web 插件（三卡片原生 JS 渲染器 + oo-m0 Preset）
+│       ├── m0_tools.py                  # oo-m0 MCP（10 工具，含 open_m0_workbench / list_active_sessions）
+│       ├── _m0_worker.py                # 独立持久化 M0 会话 Worker（live/sandbox + public/role/mailbox 三面）
+│       ├── cards.py                     # RFC-0003 oo.card/v1 四卡片确定性构建器（Role / Entity / Service / Mailbox）
+│       └── assets/m0_cards_app.html     # Antigravity 原生 MCP Apps 四卡片交互式前端单文件产物
+├── plugins/antigravity-openontology/    # Antigravity 插件（四卡片源码 + UI 单测 + oo-* 技能）
 ├── skills/                              # Builder / AI-FDE / M0 Run / Team 技能镜像
 ├── docs/                                # 架构文档、RFC 与使用手册
 │   ├── architecture.md                  # 本文档（v4 总体架构权威总览）

@@ -59,7 +59,7 @@ from openontology import (
     sop,
 )
 
-facility = Ontology("facility_repair")
+facility = Ontology("facility_repair", description="园区设施报修")
 
 PRIORITIES = ("low", "normal", "urgent")
 UNIT_TYPES = ("shop", "equipment")

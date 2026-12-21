@@ -1027,8 +1027,8 @@ def test_three_industry_cross_layer_m2_regressions(tmp_path: Path) -> None:
 
     rt1 = _make_rt()
     try:
-        fm_star = rt1.osdk(Actor(actor_id="human:fm", role="FinanceManager", rls_tags={"tenant_id": "*"}))
-        res = fm_star.actions.invoke(
+        fm_tnt = rt1.osdk(Actor(actor_id="human:fm", role="FinanceManager", rls_tags={"tenant_id": "TNT-A"}))
+        res = fm_tnt.actions.invoke(
             "MixedBillingSvc.create_invoice_internal",
             tenant_id="TNT-A",
             amount=Decimal("1234.56"),
@@ -1038,13 +1038,15 @@ def test_three_industry_cross_layer_m2_regressions(tmp_path: Path) -> None:
         iid = res.return_value["inv_id"]
         assert iid.startswith("INV-")
 
-        # F3: Wildcard rls_tags={"tenant_id": "*"} MUST work in .all() AND .filter()!
-        all_invs = fm_star.objects(Invoice).all()
+        # Tenant-scoped FinanceManager sees TNT-A with secret_card masked, while arbitrary '*' wildcard is denied!
+        all_invs = fm_tnt.objects(Invoice).all()
         assert len(all_invs) == 1
         assert all_invs[0].inv_id == iid
         assert all_invs[0].amount == Decimal("1234.56")
         assert all_invs[0].secret_card == "***"
-        assert len(fm_star.objects(Invoice).filter(status="paid")) == 1
+        assert len(fm_tnt.objects(Invoice).filter(status="paid")) == 1
+        fm_wild = rt1.osdk(Actor(actor_id="human:fm_wild", role="FinanceManager", rls_tags={"tenant_id": "*"}))
+        assert fm_wild.objects(Invoice).all() == []
 
         # F1: RuntimeGateway blocks private op on mixed Service with PUBLIC_BOUNDARY_REQUIRED!
         ok_brief = rt1.gateway.invoke_service(MixedBillingSvc, "get_brief", request_context={"t": "TNT-A"}, inv_id=iid)
@@ -1698,13 +1700,13 @@ def test_runtime_actor_directory_registration_session_resolution_and_dropdowns(t
         Path(__file__).resolve().parents[1] / "examples" / "facility" / "runtime" / "facility_runtime.py"
     )
     db_file = str(tmp_path / "fac_iam.sqlite3")
-    srv = create_m0_mcp_server(session_store_path=tmp_path / "sessions_iam.json")
+    srv = create_m0_mcp_server(allow_admin=True, session_store_path=tmp_path / "sessions_iam.json")
     sids: list[str] = []
     try:
-        # 1. Open bootstrap DispatcherRole session and register 2 dispatchers + 2 field technicians (zero domain edits!)
+        # 1. Open admin session for IAM actor registration (non-admin cannot mutate ActorDirectory!)
         boot = srv.call_tool(
             "open_session",
-            {"runtime_module": fac_rt, "role": "DispatcherRole", "mode": "live", "db_path": db_file},
+            {"runtime_module": fac_rt, "role": "admin", "mode": "live", "db_path": db_file},
         )
         assert boot["ok"] is True
         boot_sid = boot["data"]["session_id"]

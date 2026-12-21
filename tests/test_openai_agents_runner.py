@@ -19,6 +19,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
+pytest.importorskip("agents")
+pytest.importorskip("openai")
+
 from agents import Model, ModelResponse
 from agents.usage import Usage
 from openai.types.responses import (

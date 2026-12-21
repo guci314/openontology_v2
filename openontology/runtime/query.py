@@ -121,8 +121,6 @@ def _apply_rls(stmt: Select[Any], entity_ref: Any, entity_cls: type[Entity], act
         if rls_col not in actor.rls_tags:
             return stmt.where(False)
         val = str(actor.rls_tags[rls_col])
-        if val == "*":
-            continue
         stmt = stmt.where(getattr(entity_ref, rls_col) == val)
     return stmt
 

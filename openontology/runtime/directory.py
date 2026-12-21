@@ -240,12 +240,22 @@ class SQLActorDirectory:
         external_identity: str = "",
         by_actor: Actor | None = None,
     ) -> ActorRecord:
+        if by_actor is not None and by_actor.role not in ("admin", "system"):
+            raise PermissionDeniedError(
+                f"Role {by_actor.role!r} cannot mutate Runtime ActorDirectory; admin privilege required",
+                code="IAM_ADMIN_REQUIRED",
+            )
         clean_name = str(display_name or "").strip()
         if not clean_name:
             raise GovernanceViolationError("Actor display_name must not be blank", code="INVALID_ACTOR_NAME")
         eff_kind = self._infer_and_validate_target(target_name, target_kind)
         eff_id = str(actor_id or "").strip() or _auto_actor_id(actor_type, target_name, clean_name)
         clean_rls = {str(k): str(v) for k, v in dict(rls_tags or {}).items() if str(k).strip()}
+        if any(v.strip() == "*" for v in clean_rls.values()):
+            raise GovernanceViolationError(
+                "Wildcard '*' RLS tags are forbidden in Runtime ActorDirectory",
+                code="INVALID_ACTOR_RLS",
+            )
         now = datetime.now(timezone.utc)
         audit_actor = by_actor or Actor(actor_id="system:iam", role="system")
         with self._runtime.engine.begin() as conn:
@@ -301,6 +311,11 @@ class SQLActorDirectory:
         status: Literal["active", "disabled"] | None = None,
         by_actor: Actor | None = None,
     ) -> ActorRecord:
+        if by_actor is not None and by_actor.role not in ("admin", "system"):
+            raise PermissionDeniedError(
+                f"Role {by_actor.role!r} cannot mutate Runtime ActorDirectory; admin privilege required",
+                code="IAM_ADMIN_REQUIRED",
+            )
         existing = self.get(actor_id)
         if existing is None:
             raise NotFoundError(f"Actor {actor_id!r} not found", code="ACTOR_NOT_FOUND")
@@ -312,6 +327,11 @@ class SQLActorDirectory:
             updates["display_name"] = clean_name
         if rls_tags is not None:
             clean_rls = {str(k): str(v) for k, v in dict(rls_tags).items() if str(k).strip()}
+            if any(v.strip() == "*" for v in clean_rls.values()):
+                raise GovernanceViolationError(
+                    "Wildcard '*' RLS tags are forbidden in Runtime ActorDirectory",
+                    code="INVALID_ACTOR_RLS",
+                )
             updates["rls_tags_json"] = json.dumps(clean_rls, ensure_ascii=False, sort_keys=True)
         if external_identity is not None:
             updates["external_identity"] = str(external_identity).strip()

@@ -16,6 +16,7 @@ Implements the clean Neuro-Symbolic World Model metamodel (RFC-0002):
 from __future__ import annotations
 
 import ast
+import copy
 import hashlib
 import inspect
 import json
@@ -572,7 +573,8 @@ class Entity(metaclass=_EntityMeta):
                 if fmeta.default_factory is not None:
                     kwargs[fname] = fmeta.default_factory()
                 elif fmeta.default is not _UNSET:
-                    kwargs[fname] = fmeta.default
+                    val_def = fmeta.default
+                    kwargs[fname] = copy.deepcopy(val_def) if isinstance(val_def, (list, dict, set)) else val_def
                 elif fmeta.nullable:
                     kwargs[fname] = None
         for k, v in kwargs.items():
@@ -963,8 +965,13 @@ def readonly(fn: Callable[..., Any]) -> Callable[..., Any]:
     return fn
 
 
-def _contains_entity_or_ref(tp: Any, known_entities: Mapping[str, type[Entity]] | None = None) -> bool:
-    """Check whether a type annotation exposes an internal ``Entity`` subclass or ``Ref[T]``."""
+def _contains_entity_or_ref(
+    tp: Any,
+    known_entities: Mapping[str, type[Entity]] | None = None,
+    *,
+    _seen: set[int] | None = None,
+) -> bool:
+    """Recursively check whether a type annotation (including nested Value/BaseModel fields) exposes an internal Entity or Ref[T]."""
     if tp is None or tp is Any:
         return False
     if isinstance(tp, str):
@@ -980,16 +987,31 @@ def _contains_entity_or_ref(tp: Any, known_entities: Mapping[str, type[Entity]] 
         for meta in args[1:]:
             if isinstance(meta, _RefMeta):
                 return True
-        return _contains_entity_or_ref(args[0], known_entities)
+        return _contains_entity_or_ref(args[0], known_entities, _seen=_seen)
     if isinstance(tp, type):
         try:
             if issubclass(tp, Entity):
                 return True
         except TypeError:
             pass
+        # Recursively inspect nested BaseModel / Value fields so Ref[T] or Entity cannot hide inside a Value!
+        try:
+            if issubclass(tp, BaseModel) and tp is not BaseModel:
+                seen = _seen if _seen is not None else set()
+                if id(tp) in seen:
+                    return False
+                seen.add(id(tp))
+                for _fn, finfo in tp.model_fields.items():
+                    for meta in getattr(finfo, "metadata", ()) or ():
+                        if isinstance(meta, _RefMeta):
+                            return True
+                    if _contains_entity_or_ref(finfo.annotation, known_entities, _seen=seen):
+                        return True
+        except TypeError:
+            pass
     args = get_args(tp)
     if args:
-        return any(_contains_entity_or_ref(a, known_entities) for a in args)
+        return any(_contains_entity_or_ref(a, known_entities, _seen=_seen) for a in args)
     return False
 
 
@@ -1520,18 +1542,21 @@ class Role:
         delegates: list[str] = []
 
         if inherit_perms:
-            chain: list[type] = []
-            for base in cls.__mro__:
-                if base in (object, Role) or not issubclass(base, Role):
-                    continue
-                chain.append(base)
-                if base.__dict__.get("__inherit_permissions__", True) is False:
-                    break
-            for base in reversed(chain):
-                if "allowed_actions" in base.__dict__:
-                    resolved_actions.extend(cls._resolve_action_names(base.__dict__["allowed_actions"]))
-                if "can_delegate_to" in base.__dict__:
-                    delegates.extend(cls._resolve_delegate_names(base.__dict__["can_delegate_to"]))
+            visited: set[type] = set()
+
+            def _collect_branch(curr: type) -> None:
+                if curr in visited or curr in (object, Role) or not issubclass(curr, Role):
+                    return
+                visited.add(curr)
+                if curr.__dict__.get("__inherit_permissions__", True) is not False:
+                    for parent in curr.__bases__:
+                        _collect_branch(parent)
+                if "allowed_actions" in curr.__dict__:
+                    resolved_actions.extend(cls._resolve_action_names(curr.__dict__["allowed_actions"]))
+                if "can_delegate_to" in curr.__dict__:
+                    delegates.extend(cls._resolve_delegate_names(curr.__dict__["can_delegate_to"]))
+
+            _collect_branch(cls)
         else:
             resolved_actions.extend(cls._resolve_action_names(cls.__dict__.get("allowed_actions", ())))
             delegates.extend(cls._resolve_delegate_names(cls.__dict__.get("can_delegate_to", ())))
@@ -1961,8 +1986,9 @@ class ScheduleSpec:
 class Ontology:
     """Pure PIM domain ontology container (RFC-0002 clean metamodel)."""
 
-    def __init__(self, name: str = "default", *, extends: Sequence["Ontology"] = ()) -> None:
+    def __init__(self, name: str = "default", *, description: str = "", extends: Sequence["Ontology"] = ()) -> None:
         self.name = name
+        self.description = description
         self.parents: list[Ontology] = []
         self.entities: dict[str, type[Entity]] = {}
         self.services: dict[str, ServiceSpec] = {}
@@ -2242,6 +2268,7 @@ class Ontology:
         """Export external dependency AgentInterface contracts as A2A Agent Cards (with edge trust)."""
         return {name: spec.to_agent_card(agent_name=name) for name, spec in self.agent_interfaces.items()}
 
+    # Universal domain-agnostic lifecycle states only (vertical industry states belong in M1 __state_labels__)
     _STATE_ZH_LABELS: ClassVar[dict[str, str]] = {
         "draft": "草稿",
         "open": "待处理",
@@ -2263,47 +2290,16 @@ class Ontology:
         "rejected": "已驳回",
         "overdue": "已逾期",
         "failed": "已失败",
-        "filed": "已报案",
-        "assessing": "定损中",
         "reviewed": "已复核",
-        "paid": "已赔付",
         "active": "生效中",
         "inactive": "已停用",
-        "issued": "已开票",
-        "settled": "已结清",
-        "voided": "已作废",
-        "received": "已到账",
-        "allocated": "已分摊",
-        "cleared": "已核销",
-        "requested": "待审批",
-        "credited": "已退款",
         "acknowledged": "已确认回执",
         "escalated": "超时已升级",
         "pending_approval": "待审批",
         "suspended": "已暂停",
-        "blacklisted": "已拉黑",
-        "in_stock": "在库",
-        "quarantined": "隔离冻结",
-        "recalled": "已召回",
-        "depleted": "已耗尽",
-        "pending_qa": "待质控审批",
-        "recorded": "已登记",
-        "recalled_alerted": "已发召回预警",
-        "follow_up_closed": "随访已闭环",
-        "trial": "试用中",
-        "past_due": "逾期宽限",
-        "payment_failed": "扣款失败",
-        "partially_refunded": "部分退款",
-        "refunded": "已退款",
-        "void": "已作废",
-        "deprecated": "已停售",
         "archived": "已归档",
-        "discontinued": "已停用",
-        "factory_preparing": "工厂备货中",
-        "customs_declaring": "出口报关中",
-        "risk_held": "风控拦截中",
-        "customs_cleared": "海关已放行",
-        "bonded_warehouse_in": "已入海外保税仓",
+        "void": "已作废",
+        "voided": "已作废",
     }
 
     @staticmethod
@@ -3927,11 +3923,23 @@ class Ontology:
     ) -> bool:
         if role == "admin":
             return True
-        if not spec.roles:
-            return True
         if role in spec.roles:
             return True
         if role_spec is not None and spec.name in role_spec.allowed_actions:
+            return True
+        # Public Service @op(roles=()) is explicitly exposed to external/public callers
+        if not spec.roles and spec.service_cls is not None and spec.method_name is not None:
+            svc_spec = self.services.get(spec.service_cls.__name__)
+            op_spec = svc_spec.operations.get(spec.method_name) if svc_spec else None
+            if svc_spec is not None and svc_spec.public and op_spec is not None and op_spec.public:
+                return True
+        # Built-in WorkItem lifecycle actions are strictly scoped by to_target/from_role in engine.execute()
+        if (
+            not spec.roles
+            and spec.entity_cls is not None
+            and issubclass(spec.entity_cls, WorkItem)
+            and spec.method_name in ("start", "release", "complete", "reject", "cancel")
+        ):
             return True
         return False
 

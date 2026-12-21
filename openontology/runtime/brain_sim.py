@@ -158,6 +158,25 @@ def resolve_simulation_model(
         env.update(_read_dotenv_values(dotenv_path))
     env.update({k: v for k, v in os.environ.items() if v})
 
+    # Security: never forward ambient env API keys to an arbitrary caller-supplied base_url
+    if base_url and not api_key:
+        trusted_bases = {
+            b.rstrip("/")
+            for b in (
+                env.get("OO_SIM_BASE_URL"),
+                env.get("DEEPSEEK_BASE_URL"),
+                env.get("OPENAI_BASE_URL"),
+                "https://api.deepseek.com/v1",
+                "https://api.openai.com/v1",
+            )
+            if b
+        }
+        if base_url.rstrip("/") not in trusted_bases:
+            raise ValueError(
+                "Refusing to attach ambient environment API key to untrusted custom base_url; "
+                "pass api_key explicitly or configure OO_SIM_BASE_URL in the environment."
+            )
+
     eff_key = (
         api_key
         or env.get("OO_SIM_API_KEY")

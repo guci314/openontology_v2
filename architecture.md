@@ -190,16 +190,16 @@ class SupplierCorp(AgentInterface):
 
 ## 4. 运行时层（`OntologyRuntime` · PSM）
 
-1. **纯本地大脑引擎**：SQLAlchemy 2.0 Imperative Mapping 编译纯 PIM `Entity` 为真实关系表与 Joined-Table 多态；仅附加 `ontology_registry` 与不可变追加式 `ontology_ledger`（附 DB 防 `DELETE` 触发器）。
+1. **纯本地大脑引擎**：SQLAlchemy 2.0 Imperative Mapping 编译纯 PIM `Entity` 为真实关系表与 Joined-Table 多态；仅附加 `ontology_registry`、`ontology_actors`、`ontology_outbox`、`ontology_webhook_receipts` 与不可变追加式 `ontology_ledger`（附 DB 防 `DELETE` 与防 `UPDATE` 双触发器）。
 2. **Post-Commit 自动推送总线（Inbox Auto-Dispatch）**：本地 DB 事务 `COMMIT` 落盘新 `WorkItem` 后，在事务外自动路由推送给 `runtime.bind(Target, Impl)` 绑定的处理器（`RoleRunner` / `ServiceAdapter` / `OrganAdapter` / `CounterpartyAdapter`），彻底消除轮询。
 3. **一等时间源 `Clock`**：支撑行政法定时效、账期逾期、周期任务；到期自动经 `OSDK` 调用受控 `@action` 或投递 `WorkItem`。
 4. **屏蔽而不排斥重型中间件**：Apache Camel、Kafka、Debezium、Flink、Spark 均可无缝藏在 `Adapter` 背后，进大脑走 `OSDK`，出大脑走 `WorkItem`。
 5. **无头优先（Headless-First）两层架构（彻底解耦 GUI）**：
    * **Layer 1 · 无头确定性 MCP 层（`openontology.mcp`）**：零草稿态 AST 同步包袱，以纯 Python 源码为唯一事实源，暴露三组极薄的无头确定性 MCP 服务（`python -m openontology.mcp [builder|fde|m0]`）：
-     * **Builder MCP（5 工具）**：`list_ontologies` / `inspect_ontology` / `check_pim_gates` / `simulate_scenario` / `run_domain_tests`；
+     * **Builder MCP（6 工具）**：`list_ontologies` / `inspect_ontology` / `check_pim_gates` / `simulate_scenario` / `run_brain_simulation` / `run_domain_tests`；
      * **AI-FDE MCP（5 工具）**：`list_unbound_targets` / `verify_wiring` / `verify_sync_adapter` / `verify_push_flow` / `inspect_ledger`；
-     * **M0 / OSDK MCP（8 工具）**：`open_session` / `get_role_handbook` / `query_objects` / `invoke_action` / `dry_run_action` / `work_items` / `call_readonly_service` / `world_ops`——采用会话级隔离常驻 Worker 子进程，默认硬禁 `admin` 与 `unmasked=True`（并支持 `OO_M0_LOCKED_ACTOR` 单角色硬锁），持久化大脑状态落在 `<ontology>/data/brain.sqlite3`（WAL + Schema Drift 检测 + 时钟水位），外周 `Crosswalk` / `LastSyncedShadow` 物理隔离在 `<ontology>/data/adapters.sqlite3`（零污染大脑库）。
-   * **Layer 2 · 自然语言交互层（`skills/builder/SKILL.md`、`skills/fde/SKILL.md`、`skills/run/SKILL.md`）**：开发态通过 `oo-team`（`leader` + `builder` + `ai-fde`）驱动 Builder/FDE MCP 完成建模与接线；运行态通过独立的 `/oo-run` 驱动 M0 MCP，以受控 `Role` 身份按 `@sop` 操作持久化 M0 世界。
+     * **M0 / OSDK MCP（10 工具）**：`open_session` / `get_role_handbook` / `query_objects` / `invoke_action` / `dry_run_action` / `work_items` / `call_readonly_service` / `world_ops` / `open_m0_workbench` / `list_active_sessions`——采用会话级隔离常驻 Worker 子进程，默认硬禁 `admin`、`unmasked=True` 与非管理员通配符 `rls_tags="*"`（支持 `OO_M0_LOCKED_ACTOR` 全属性硬锁；`world_ops` 中的 `ActorDirectory` 写操作 `register_actor` / `update_actor` / `disable_actor` / `enable_actor` 严格限 `admin`/`system` 权限），持久化大脑状态落在 `<ontology>/data/brain.sqlite3`（WAL + Schema Drift 检测 + 时钟水位），外周 `Crosswalk` / `LastSyncedShadow` 物理隔离在 `<ontology>/data/adapters.sqlite3`（零污染大脑库）。
+   * **Layer 2 · 自然语言交互与原生 MCP Apps 卡片层（`plugins/antigravity-openontology/skills/`）**：开发态通过 `oo-team`（`leader` + `builder` + `ai-fde`）驱动 Builder/FDE MCP 完成建模与接线；运行态通过独立的 `/oo-run` 驱动 M0 MCP 与原生四卡片（`Role` / `Entity` / `Service` / `Mailbox`），以受控 `Role` 或 `AgentInterface(organ)` 身份按 `@sop` 操作持久化 M0 世界。
    * **未来 Layer 3 · 可选 GUI**：纯只读/表单投影层，直接消费 Layer 1 MCP 返回的确定性 JSON，绝不反向污染核心逻辑。
    * **三类 Agent 清晰分工**：**Builder Agent** 写纯 PIM 源码并用 Builder MCP 验真；**AI-FDE** 写企业 Runtime 装配脚本并用 FDE MCP 证伪；**业务 Agent（`Role` / `/oo-run`）** 仅通过 `OSDK`（`oo-m0` MCP）在 M0 世界中运行，严禁读写源码或绕过 `@action`。
 
@@ -207,9 +207,9 @@ class SupplierCorp(AgentInterface):
 
 ## 5. 不可妥协的工程红线（Architectural Gates）
 
-1. **Gate 1（PIM 绝对纯洁性）**：`openontology/dsl.py`、`openontology/__init__.py` 及全部 M1 领域模块 100% 零 `sqlalchemy`、零 DB 驱动、零 HTTP/IO 导入，且零网关路由/鉴权/传输协议配置污染（独立子进程实证）。
-2. **Gate 2（M2 通用性与零 ETL/overlay 污染）**：内核严禁夹带行业实体、ERP 供应商标识或任何 `overlay` 表结构，必须通过完全虚构领域盲测。
-3. **Gate 3（唯一写治理入口 & 零事务内网络 IO）**：一切状态变更必须经 `Entity.@action` 或 `Service.@op(readonly=False)` + 本地 DB 事务 + `@invariant` + 不可变账本；`Service.@op(readonly=True)` 零写副作用零账本；严禁在写事务内发起外部网络调用。
+1. **Gate 1（PIM 绝对纯洁性）**：`openontology/dsl.py`、`openontology/__init__.py` 及全部 M1 领域模块（自动扫描 `examples/*/domain/*.py`）100% 零 `sqlalchemy`、零 DB 驱动、零 HTTP/IO 导入，且零网关路由/鉴权/传输协议配置污染（AST + 独立子进程实证）。
+2. **Gate 2（M2 通用性、单向依赖与零 ETL/overlay 污染）**：内核严禁夹带行业实体、ERP 供应商标识或任何 `overlay` 表结构，严守单向包分层（`errors -> dsl -> runtime -> serve / mcp`，零跨层私有导入与反向依赖），并通过完全虚构领域盲测与静态 AST 边界门禁（`tests/test_architecture_boundaries.py`）。
+3. **Gate 3（唯一写治理入口 & 零事务内网络 IO）**：一切状态变更必须经 `Entity.@action` 或 `Service.@op(readonly=False)` + 本地 DB 事务 + `@invariant` + 不可变账本（防 `DELETE`/`UPDATE`）；默认 Fail-Closed RBAC（未授权岗位与无目标 `WorkItem` 默认拒绝）；`Service.@op(readonly=True)` 零写副作用零账本；严禁在写事务内发起外部网络调用。
 4. **Gate 4（信任与意志隔离）**：外部 `ServiceInterface` 与 `AgentInterface` 对内部本体完全无知且拿不到裸 `OSDK`；`onto.use(AgentInterface, trust=...)` 强制在协作边显式区分 `organ` 与 `counterparty`，并在 `runtime.bind()` 强校验适配器 `trust` 对齐。
-5. **Gate 5（安全膜与防侧信道）**：`__masked_fields__ ⊥ __indexed_fields__`，脱敏列在查询谓词、排序、聚合、`Service.@op(readonly=True)`、`WorkItem.rls_scope` 与 SQL 中全面结构化封锁。
-6. **Gate 6（公开边界与封装完整性）**：`public Service` 的 `@op` 入参/返回值仅允许基础类型、集合与不可变 `Value`，编译期禁止暴露内部 `Entity` 或 `Ref[T]`；显式继承 `ServiceInterface`/`AgentInterface` 的 `Service`/`Role` 编译期强校验契约签名完备；`RuntimeGateway` 仅允许暴露 `public=True` 的 `Service`/`Role`，严禁解析出 `role="admin"` 或 `unmasked=True`。
+5. **Gate 5（安全膜与防侧信道）**：`__masked_fields__ ⊥ __indexed_fields__`，脱敏列在查询谓词、排序、聚合、`Service.@op(readonly=True)`、`WorkItem.rls_scope` 与 `read_sql`（含别名/函数/系统表拦截与 RLS 下推）中全面结构化封锁；严禁非管理员持有 `rls_tags="*"` 或凭未受信任 HTTP 头伪造 RLS。
+6. **Gate 6（公开边界与封装完整性）**：`public Service` 的 `@op` 入参/返回值仅允许基础类型、集合与不可变 `Value`（递归穿透嵌套 `Value` 字段），编译期禁止暴露内部 `Entity` 或 `Ref[T]`；显式继承 `ServiceInterface`/`AgentInterface` 的 `Service`/`Role` 编译期强校验契约签名完备；`RuntimeGateway` 仅允许暴露 `public=True` 的 `Service`/`Role`，严禁解析出 `role="admin"`、`unmasked=True` 或通配符 `rls_tags="*"`。

@@ -36,6 +36,8 @@ from ..runtime import (
     SandboxAdapterGuard,
     resolve_simulation_model,
 )
+from ..runtime.loader import build_persistent_runtime as _build_persistent_runtime
+from ..runtime.loader import load_fresh_runtime_module as _load_fresh_runtime_module
 from .builder_tools import _resolve_module_and_path
 from .cards import (
     CardActionIntent,
@@ -472,15 +474,7 @@ class M0SessionWorker:
         desc = str(getattr(self.runtime.ontology, "description", "") or "").strip()
         if desc and any("\u4e00" <= ch <= "\u9fff" for ch in desc):
             return self._display_label_from_doc(desc, raw)
-        _KNOWN_ONTOLOGY_ZH = {
-            "facility_repair": "园区设施报修",
-            "retail_o2c": "零售订单到回款",
-            "mfg_procurement": "制造采购协同",
-            "medical_consumables": "医疗耗材管理",
-            "saas_billing": "SaaS 订阅计费",
-            "cross_border_supply": "跨境供应链",
-        }
-        return _KNOWN_ONTOLOGY_ZH.get(raw, raw)
+        return raw
 
     _PERSON_NAME_KEYS = (
         "technician_name",
@@ -898,61 +892,13 @@ class M0SessionWorker:
             field_labels=flat_field_labels,
         )
 
-    _COMMON_ENTITY_ZH: dict[str, str] = {
-        "SalesOrder": "销售订单",
-        "CustomerProfile": "客户档案",
-        "Delivery": "发货单",
-        "Invoice": "发票",
-        "Payment": "收款单",
-        "PaymentAllocation": "回款核销",
-        "SalesReturn": "退货单",
-        "RetailStore": "门店",
-        "CreditApprovalCard": "授信审批单",
-        "RetailApprovalCard": "零售审批单",
-        "Product": "商品",
-        "ExportOrder": "出口订单",
-        "OnlineOrder": "线上订单",
-        "AssetUnit": "商铺与设备单元",
-        "RepairTicket": "报修工单",
-        "DispatchWorkOrder": "外勤派单任务",
-        "WorkItem": "协作待办",
-    }
-
+    # Universal domain-agnostic metadata field & enum labels only (vertical business labels belong in M1!)
     _COMMON_FIELD_ZH: dict[str, str] = {
-        "order_id": "订单编号",
-        "customer_id": "客户",
         "org": "所属组织",
-        "amount_total": "订单总额",
-        "paid_amount": "已收金额",
-        "amount": "金额",
-        "price": "金额",
-        "ai_risk_note": "风控备注",
-        "arrival_note": "到场说明",
-        "technician_note": "维修说明",
-        "parts_replaced": "更换配件",
-        "technician_name": "指派维修工",
-        "delivery_id": "发货单号",
-        "invoice_id": "发票编号",
-        "payment_id": "收款单号",
-        "return_id": "退货单号",
-        "allocation_id": "核销单号",
-        "store_id": "门店编号",
-        "unit_code": "单元编号",
-        "unit_id": "所属单元",
-        "ticket_id": "工单编号",
         "item_id": "任务编号",
         "status": "状态",
         "priority": "优先级",
-        "channel": "渠道",
-        "level": "客户等级",
-        "tax_id": "税号",
-        "phone": "联系电话",
         "name": "名称",
-        "credit_limit": "信用额度",
-        "ai_churn_risk": "流失风险",
-        "region": "区域",
-        "due_date": "到期日",
-        "due_days": "账期天数",
         "created_at": "创建时间",
         "updated_at": "更新时间",
         "reason": "原因说明",
@@ -968,21 +914,6 @@ class M0SessionWorker:
         "normal": "普通",
         "low": "低",
         "high": "高",
-        "shop": "商铺",
-        "equipment": "设备",
-        "bank_transfer": "银行转账",
-        "wire": "电汇",
-        "alipay": "支付宝",
-        "wechat": "微信支付",
-        "card": "刷卡",
-        "cash": "现金",
-        "direct": "直营",
-        "franchise": "加盟",
-        "online": "线上",
-        "VIP": "VIP大客户",
-        "GOLD": "金牌客户",
-        "STANDARD": "标准客户",
-        "HQ": "总部",
     }
 
     def _entity_field_specs(self, ecls: type[Any]) -> dict[str, dict[str, Any]]:
@@ -1021,7 +952,7 @@ class M0SessionWorker:
                 return head
             if head:
                 return head[:19] + "…"
-        return self._COMMON_ENTITY_ZH.get(ecls.__name__, ecls.__name__)
+        return ecls.__name__
 
     def _entity_labels_map(self) -> dict[str, str]:
         return {
@@ -2959,6 +2890,11 @@ class M0SessionWorker:
                     "count": len(recs),
                     "actors": [r.model_dump(mode="json") for r in recs],
                 }
+            if self.actor.role != "admin":
+                raise PermissionDeniedError(
+                    f"world_ops op={op!r} requires role='admin' (started with --allow-admin)",
+                    code="IAM_ADMIN_REQUIRED",
+                )
             if op == "register_actor":
                 d_name = str(params.get("display_name") or "").strip()
                 t_name = str(params.get("target_name") or "").strip()

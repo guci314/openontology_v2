@@ -37,7 +37,10 @@ description: "OpenOntology v4 两层研发协作规程（Antigravity 版）：Le
    - **服务与黑盒边界图**（原样贴 `mermaid.service_boundary`）；
    - **领域模型与业务红线**（若 `mermaid.domain_model` 非空则原样贴出，附 `mermaid.state_diagrams`）；
    - **业务协同流（中文 UML 泳道活动图）**（原样贴 `mermaid.business_process`）。
-3. 结尾简洁提示下一步：① 演进或新建本体进入研发协作；② 运行该本体直接进入 `oo-run`（通过 `openontology_m0` 原生卡片开办业务）。
+3. 结尾简洁提示下一步：① 演进或新建本体进入研发协作；② 运行该本体直接进入 `oo-run`（通过 `openontology_m0` 原生四卡片开办业务）。
+4. **运行态人员名录与视图切换（禁止把测试代码桩当人员、禁止用脚本绕过运行态网关）**：
+   - 当用户询问“某岗位有哪些人”或要求“添加某岗位员工/外勤师傅”（如刘德华、刘亦菲、张三、李四）时，**不要去翻测试文件、也不要修改业务蓝图 `domain/`、更不要用 `python -c` 直写数据库**，而是直接通过 `openontology_m0` 的 `world_ops(op="list_actors" | "register_actor" | "update_actor" | "disable_actor")` 管理运行态人员名录（`ActorDirectory`）；
+   - 打开内部岗位工作台用 `open_session(surface="role", role="<岗位>", actor_id="<姓名或编号>")`（Role 卡片）；打开自有外部终端（如外勤维修工）收件箱用 `open_session(surface="mailbox", role="<外部终端名>", actor_id="<姓名或编号>")`（第 4 张 Mailbox 卡片）。
 
 ---
 

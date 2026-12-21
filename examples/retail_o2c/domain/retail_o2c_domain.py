@@ -14,7 +14,7 @@ Strict 2 x 2 neuro-symbolic matrix (ZERO SQLAlchemy, ZERO IO, ZERO overlay/Autom
 * Peripheral Symbolic — ``ServiceInterface``: ``LegacyCrmOrderService`` (OpenAPI 3.1 order sync contract)
 * Peripheral Connectionist — ``AgentInterface``: ``FeishuApprovalBot`` (``trust="organ"``, human/feishu)
 
-Base reuse is strictly monotonic: ``retail = Ontology("retail_o2c", extends=(o2c_domain.o2c,))``
+Base reuse is strictly monotonic: ``retail = Ontology("retail_o2c", description="零售订单到回款", extends=(o2c_domain.o2c,))``
 inherits ``CustomerProfile`` / ``SalesOrder`` / ``Delivery`` / ``LegacyCrmService`` /
 ``LawRagService`` / ``SalesRep`` / ``SalesManager`` / ``sync_customer_from_crm`` /
 ``CustomerProfile.update_phone`` without touching a single base file. ``Ontology.extend`` uses
@@ -77,7 +77,7 @@ from openontology import (
 from examples.o2c.domain import o2c_domain
 from examples.o2c.domain.o2c_domain import CustomerProfile, SalesOrder, create_order
 
-retail = Ontology("retail_o2c", extends=(o2c_domain.o2c,))
+retail = Ontology("retail_o2c", description="零售订单到回款", extends=(o2c_domain.o2c,))
 
 # Feishu approval policy thresholds (CNY). A manager may act directly at or below them;
 # above them an explicit RetailApprovalCard + Feishu human decision is mandatory.

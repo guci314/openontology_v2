@@ -120,6 +120,7 @@ def _build_system_tables(meta: MetaData) -> tuple[Table, Table, Table]:
         Column("attempts", Integer, nullable=False, default=0),
         Column("max_retries", Integer, nullable=False, default=3),
         Column("dead_letter_role", String, nullable=False, default=""),
+        Column("rls_tags_json", Text, nullable=False, default="{}"),
         Column("created_at", DateTime, nullable=False),
         Column("updated_at", DateTime, nullable=False),
     )
@@ -569,6 +570,7 @@ class _SessionTxContext:
                 attempts=0,
                 max_retries=rec["max_retries"],
                 dead_letter_role=dead_letter_role,
+                rls_tags_json=json.dumps(rec["rls_tags"], ensure_ascii=False, sort_keys=True),
                 created_at=now,
                 updated_at=now,
             )
@@ -1110,6 +1112,7 @@ class OntologyRuntime:
                 ("attempts", "INTEGER NOT NULL DEFAULT 0"),
                 ("max_retries", "INTEGER NOT NULL DEFAULT 3"),
                 ("dead_letter_role", "VARCHAR NOT NULL DEFAULT ''"),
+                ("rls_tags_json", "TEXT NOT NULL DEFAULT '{}'"),
             ]
             missing_ob = [(c, ddl) for c, ddl in outbox_migrations if c not in outbox_cols]
             if missing_ob:
@@ -1124,6 +1127,17 @@ class OntologyRuntime:
                         """
                         CREATE TRIGGER IF NOT EXISTS trg_ledger_no_delete
                         BEFORE DELETE ON ontology_ledger
+                        BEGIN
+                            SELECT RAISE(ABORT, 'GOVERNANCE_VIOLATION: ontology_ledger is append-only');
+                        END;
+                        """
+                    )
+                )
+                conn.execute(
+                    text(
+                        """
+                        CREATE TRIGGER IF NOT EXISTS trg_ledger_no_update
+                        BEFORE UPDATE ON ontology_ledger
                         BEGIN
                             SELECT RAISE(ABORT, 'GOVERNANCE_VIOLATION: ontology_ledger is append-only');
                         END;
@@ -1150,7 +1164,7 @@ class OntologyRuntime:
             if sk not in actor.rls_tags:
                 return False
             actor_v = str(actor.rls_tags[sk])
-            if actor_v != "*" and actor_v != str(v):
+            if actor_v != str(v):
                 return False
         return True
 
@@ -1169,7 +1183,7 @@ class OntologyRuntime:
             if col not in actor.rls_tags:
                 return False
             actor_v = str(actor.rls_tags[col])
-            if actor_v != "*" and str(getattr(entity, col, "")) != actor_v:
+            if str(getattr(entity, col, "")) != actor_v:
                 return False
         return True
 
@@ -1369,6 +1383,11 @@ class OntologyRuntime:
                                     f"Role {actor.role!r} is not allowed to invoke {eff_spec.name!r}"
                                 )
                             if isinstance(instance, WorkItem) and actor.role != "admin":
+                                if not instance.to_target:
+                                    raise PermissionDeniedError(
+                                        f"WorkItem:{instance.item_id} has no assigned target and may only be mutated by admin",
+                                        code="WORK_ITEM_TARGET_MISMATCH",
+                                    )
                                 if instance.to_target:
                                     allowed_roles = (
                                         {instance.to_target, instance.from_role}
@@ -1586,19 +1605,36 @@ class OntologyRuntime:
             row = conn.execute(
                 select(self._outbox_tbl).where(self._outbox_tbl.c.call_id == call_id)
             ).mappings().first()
-            if row is None or row["status"] in ("ACKNOWLEDGED", "COMPLETED", "DEAD_LETTER"):
+            if row is None or row["status"] in ("ACKNOWLEDGED", "COMPLETED", "DEAD_LETTER", "DISPATCHED"):
                 return {
                     "call_id": call_id,
                     "target": target,
                     "operation": operation,
                     "status": str(row["status"]) if row else "MISSING",
                 }
+            if not rls_tags and row.get("rls_tags_json"):
+                try:
+                    loaded_rls = json.loads(str(row["rls_tags_json"]))
+                    if isinstance(loaded_rls, dict):
+                        rls_tags = {str(k): str(v) for k, v in loaded_rls.items()}
+                except Exception:
+                    pass
             attempts = int(row.get("attempts") or 0) + 1
-            conn.execute(
+            upd_res = conn.execute(
                 self._outbox_tbl.update()
-                .where(self._outbox_tbl.c.call_id == call_id)
+                .where(
+                    self._outbox_tbl.c.call_id == call_id,
+                    self._outbox_tbl.c.status.in_(("PENDING", "FAILED")),
+                )
                 .values(status="DISPATCHED", attempts=attempts, updated_at=ts)
             )
+            if (upd_res.rowcount or 0) != 1:
+                return {
+                    "call_id": call_id,
+                    "target": target,
+                    "operation": operation,
+                    "status": "ALREADY_CLAIMED",
+                }
 
         try:
             raw_out = adapter.invoke_sync(operation, params, idempotency_key=call_id)
@@ -1714,6 +1750,7 @@ class OntologyRuntime:
                 "attempts": int(r.get("attempts") or 0),
                 "max_retries": int(r.get("max_retries") or 3),
                 "dead_letter_role": r.get("dead_letter_role") or "",
+                "rls_tags": json.loads(r["rls_tags_json"]) if r.get("rls_tags_json") else {},
                 "created_at": r["created_at"].isoformat() if hasattr(r["created_at"], "isoformat") else str(r["created_at"]),
                 "updated_at": r["updated_at"].isoformat() if hasattr(r["updated_at"], "isoformat") else str(r["updated_at"]),
             }
@@ -2259,22 +2296,73 @@ class OntologyRuntime:
         if re.search(r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|PRAGMA)\b", upper):
             raise GovernanceViolationError("Mutation SQL keywords are forbidden in read_sql")
 
+        if actor.role != "admin":
+            sys_tbls = (
+                "ontology_ledger",
+                "ontology_outbox",
+                "ontology_actors",
+                "ontology_webhook_receipts",
+                "ontology_registry",
+            )
+            for stbl in sys_tbls:
+                if re.search(rf"\b{stbl}\b", cleaned, flags=re.I):
+                    raise PermissionDeniedError(
+                        f"Direct SQL access to system table {stbl!r} requires role='admin'",
+                        code="SYSTEM_TABLE_SQL_FORBIDDEN",
+                    )
+
         all_masked: set[str] = set()
         for cls in self.ontology.entities.values():
             all_masked.update(cls.__oo_masked__)
 
-        clause_match = re.search(r"\b(WHERE|HAVING|ORDER\s+BY|GROUP\s+BY)\b(.*)", cleaned, flags=re.I | re.S)
-        if clause_match and all_masked:
-            clause_body = clause_match.group(2)
+        if not actor.unmasked and all_masked:
+            clause_match = re.search(r"\b(WHERE|HAVING|ORDER\s+BY|GROUP\s+BY)\b(.*)", cleaned, flags=re.I | re.S)
+            if clause_match:
+                clause_body = clause_match.group(2)
+                for mcol in sorted(all_masked):
+                    if re.search(rf"\b{re.escape(mcol)}\b", clause_body, flags=re.I):
+                        raise SideChannelViolationError(
+                            f"SQL predicate/ordering on masked column {mcol!r} is forbidden",
+                            code="SQL_MASKED_SIDE_CHANNEL",
+                        )
             for mcol in sorted(all_masked):
-                if re.search(rf"\b{re.escape(mcol)}\b", clause_body):
+                # Block aliasing (`SELECT tax_id AS x`) or wrapping masked columns in functions/CASE
+                if re.search(rf"\b{re.escape(mcol)}\s+AS\b", cleaned, flags=re.I) or re.search(
+                    rf"\b[a-zA-Z_][a-zA-Z0-9_]*\s*\([^)]*\b{re.escape(mcol)}\b", cleaned, flags=re.I
+                ) or re.search(rf"\bCASE\b[^;]*\b{re.escape(mcol)}\b", cleaned, flags=re.I | re.S):
                     raise SideChannelViolationError(
-                        f"SQL predicate/ordering on masked column {mcol!r} is forbidden",
+                        f"Aliasing or transforming masked column {mcol!r} in SQL is forbidden",
                         code="SQL_MASKED_SIDE_CHANNEL",
                     )
 
+        exec_sql = cleaned
+        bind_params: dict[str, Any] = {}
+        if actor.role != "admin":
+            p_idx = 0
+            for cls in self.ontology.entities.values():
+                if not cls.__oo_rls__:
+                    continue
+                tname = cls.__oo_tablename__
+                if not re.search(rf"\b{re.escape(tname)}\b", exec_sql, flags=re.I):
+                    continue
+                conds: list[str] = []
+                for rcol in sorted(cls.__oo_rls__):
+                    if rcol not in actor.rls_tags:
+                        return []
+                    pkey = f"_oo_rls_{p_idx}"
+                    p_idx += 1
+                    bind_params[pkey] = str(actor.rls_tags[rcol])
+                    conds.append(f'"{rcol}" = :{pkey}')
+                subq = f'(SELECT * FROM "{tname}" WHERE ' + " AND ".join(conds) + f') AS "{tname}"'
+                exec_sql = re.sub(
+                    rf"\b(FROM|JOIN)\s+\"?{re.escape(tname)}\"?\b",
+                    lambda m, sq=subq: f"{m.group(1)} {sq}",
+                    exec_sql,
+                    flags=re.I,
+                )
+
         with self.engine.connect() as conn:
-            result = conn.execute(text(cleaned))
+            result = conn.execute(text(exec_sql), bind_params)
             cols = list(result.keys())
             out: list[dict[str, Any]] = []
             for row in result.fetchall():

@@ -469,6 +469,7 @@ def check_pim_gates(
             env=sub_env,
             capture_output=True,
             text=True,
+            timeout=60,
         )
         if proc.returncode != 0:
             err_info: dict[str, str] | None = None
@@ -743,6 +744,7 @@ def run_domain_tests(test_path: str) -> dict[str, Any]:
         env=sub_env,
         capture_output=True,
         text=True,
+        timeout=120,
     )
     return {
         "passed": proc.returncode == 0,

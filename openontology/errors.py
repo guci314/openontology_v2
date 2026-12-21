@@ -40,7 +40,7 @@ class SideChannelViolationError(OpenOntologyError):
 
 
 class SettlementError(OpenOntologyError):
-    """Raised when external device homomorphic settlement fails or violates single-write."""
+    """Raised when an external adapter sync or read-back reconciliation fails."""
 
     def __init__(self, message: str, *, code: str = "SETTLEMENT_FAILED") -> None:
         super().__init__(message, code=code)

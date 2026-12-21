@@ -24,6 +24,7 @@ Tools:
 from __future__ import annotations
 
 import atexit
+from collections import deque
 import importlib.util
 import json
 import os
@@ -33,6 +34,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -415,8 +417,17 @@ class M0SessionManager:
         if init_cfg.get("unmasked") and not self.allow_admin:
             return False
         if self.locked_actor is not None:
-            for k in ("runtime_module", "role", "actor_id"):
+            for k in ("runtime_module", "role", "actor_id", "mode", "surface", "factory"):
                 if k in self.locked_actor and init_cfg.get(k) != self.locked_actor[k]:
+                    return False
+            if "rls_tags" in self.locked_actor:
+                expected_rls = {str(k): str(v) for k, v in dict(self.locked_actor["rls_tags"] or {}).items()}
+                actual_rls = {str(k): str(v) for k, v in dict(init_cfg.get("rls_tags") or {}).items()}
+                if actual_rls != expected_rls:
+                    return False
+            if "db_path" in self.locked_actor and self.locked_actor["db_path"]:
+                expected_db = f"sqlite:///{Path(str(self.locked_actor['db_path'])).expanduser().resolve()}"
+                if str(init_cfg.get("db_url") or "") != expected_db:
                     return False
         if init_cfg.get("mode") == "sandbox":
             sb_raw = entry.get("sandbox_dir")
@@ -591,6 +602,17 @@ class M0SessionManager:
             stderr=subprocess.PIPE,
             bufsize=0,
         )
+        # Continuously drain stderr in a daemon thread so worker print/warnings can never fill the OS pipe and deadlock
+        stderr_ring: deque[str] = deque(maxlen=200)
+        setattr(proc, "_oo_stderr_ring", stderr_ring)
+        if proc.stderr is not None:
+            def _drain_stderr(stream: Any, ring: deque[str]) -> None:
+                try:
+                    for raw_line in iter(stream.readline, b""):
+                        ring.append(raw_line.decode("utf-8", errors="replace").rstrip("\r\n"))
+                except Exception:
+                    pass
+            threading.Thread(target=_drain_stderr, args=(proc.stderr, stderr_ring), daemon=True).start()
         read_buf = bytearray()
         try:
             summary = self._rpc(proc, read_buf, "init", init_cfg)
@@ -636,12 +658,8 @@ class M0SessionManager:
                     )
                 chunk = os.read(fd, 65536)
                 if not chunk:
-                    stderr_tail = ""
-                    if proc.stderr is not None:
-                        try:
-                            stderr_tail = proc.stderr.read().decode("utf-8", errors="replace").strip()
-                        except OSError:
-                            pass
+                    ring = getattr(proc, "_oo_stderr_ring", None)
+                    stderr_tail = "\n".join(ring).strip() if ring else ""
                     raise OpenOntologyError(
                         f"M0 worker closed stdout while handling {cmd!r}: {stderr_tail}",
                         code="M0_WORKER_DEAD",
@@ -658,12 +676,8 @@ class M0SessionManager:
         args: Mapping[str, Any],
     ) -> dict[str, Any]:
         if proc.poll() is not None or proc.stdin is None or proc.stdout is None:
-            stderr_tail = ""
-            if proc.stderr is not None:
-                try:
-                    stderr_tail = proc.stderr.read().decode("utf-8", errors="replace").strip()
-                except OSError:
-                    pass
+            ring = getattr(proc, "_oo_stderr_ring", None)
+            stderr_tail = "\n".join(ring).strip() if ring else ""
             raise OpenOntologyError(
                 f"M0 worker process terminated unexpectedly: {stderr_tail}",
                 code="M0_WORKER_DEAD",

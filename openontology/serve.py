@@ -13,14 +13,16 @@ Routes exposed strictly through ``RuntimeGateway`` (Gate 6 — zero private Enti
 * ``POST /<ServiceName>/<op_name>``        -- Invoke any public Service ``@op`` with JSON body
 * ``POST /agents/<RoleName>/<skill_or_op>``-- Invoke a public ``Role`` (supports 202 async degradation)
 
-Caller identity & RLS headers (never ``admin``, never ``unmasked``):
-* ``X-Actor-Id``    -> ``Actor.actor_id`` (defaults to ``"ext:anonymous"``)
-* ``X-RLS-<key>``   -> ``Actor.rls_tags[key.lower()]``
+Caller identity (never ``admin``, never ``unmasked``, never client-asserted RLS):
+* ``X-Actor-Id`` -> ``Actor.actor_id`` (defaults to ``"ext:anonymous"``)
+* RLS tags MUST be derived server-side by a custom authenticated ``resolve_actor``
+  callback (e.g. JWT / mTLS claims). Client ``X-RLS-*`` headers are NEVER trusted.
 """
 
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import sys
 import threading
@@ -32,26 +34,23 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .dsl import Actor
 from .errors import GovernanceViolationError, InvariantError, NotFoundError, OpenOntologyError, PermissionDeniedError
-from .mcp._m0_worker import _build_persistent_runtime
 from .runtime import OntologyRuntime, RuntimeGateway
+from .runtime.loader import build_persistent_runtime as _build_persistent_runtime
 
 
 def default_http_actor_resolver(request_context: Mapping[str, Any]) -> Actor:
-    """Default least-privilege inbound Actor resolver for HTTP requests."""
+    """Default least-privilege inbound Actor resolver (never trusts client-asserted RLS tags)."""
     actor_id = str(request_context.get("actor_id") or "").strip() or "ext:anonymous"
-    rls_raw = request_context.get("rls_tags")
-    rls_tags = {str(k): str(v) for k, v in dict(rls_raw).items()} if isinstance(rls_raw, Mapping) else {}
-    return Actor(actor_id=actor_id, role="ExternalConsumer", rls_tags=rls_tags, unmasked=False)
+    return Actor(actor_id=actor_id, role="ExternalConsumer", rls_tags={}, unmasked=False)
 
 
 def _extract_request_context(headers: Any) -> dict[str, Any]:
     actor_id = (headers.get("X-Actor-Id") or headers.get("X-Client-Id") or "").strip()
-    rls_tags: dict[str, str] = {}
-    for k, v in headers.items():
-        lk = k.lower()
-        if lk.startswith("x-rls-") and len(lk) > 6:
-            rls_tags[lk[6:].replace("-", "_")] = str(v).strip()
-    return {"actor_id": actor_id or "ext:anonymous", "rls_tags": rls_tags}
+    raw_headers = {str(k).lower(): str(v).strip() for k, v in headers.items()}
+    return {
+        "actor_id": actor_id or "ext:anonymous",
+        "headers": raw_headers,
+    }
 
 
 def _http_status_for_error(exc: Exception) -> int:
@@ -76,6 +75,7 @@ def create_http_gateway_server(
     resolve_actor: Callable[[Mapping[str, Any]], Actor] | None = None,
     sync_agent_timeout_seconds: float | None = 30.0,
     require_auth_header: bool = False,
+    bearer_token: str | None = None,
 ) -> tuple[ThreadingHTTPServer, RuntimeGateway]:
     """Create a stdlib ``ThreadingHTTPServer`` backed strictly by ``RuntimeGateway``."""
     gateway = RuntimeGateway(
@@ -104,6 +104,16 @@ def create_http_gateway_server(
             self.wfile.write(body)
 
         def _check_auth(self) -> bool:
+            if bearer_token is not None:
+                auth_hdr = (self.headers.get("Authorization") or "").strip()
+                expected = f"Bearer {bearer_token}"
+                if not hmac.compare_digest(auth_hdr, expected):
+                    self._send_json(
+                        401,
+                        {"ok": False, "error": "UNAUTHORIZED", "message": "Invalid or missing Bearer token"},
+                    )
+                    return False
+                return True
             if not require_auth_header:
                 return True
             has_id = bool(

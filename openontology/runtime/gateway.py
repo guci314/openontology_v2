@@ -65,6 +65,11 @@ class RuntimeGateway:
                 f"RuntimeGateway forbids admin/empty/unmasked inbound Actor (got role={actor.role!r}, unmasked={actor.unmasked})",
                 code="GATEWAY_UNSAFE_ACTOR",
             )
+        if any(str(v).strip() == "*" for v in actor.rls_tags.values()):
+            raise GovernanceViolationError(
+                "RuntimeGateway forbids wildcard '*' RLS tags on inbound Actors",
+                code="GATEWAY_UNSAFE_ACTOR",
+            )
         return actor
 
     def invoke_service(
