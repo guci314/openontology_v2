@@ -628,6 +628,12 @@ export function createM0CardController({ root, doc, bridge }) {
 
   function pushCard(card, { replaceTop = false, keepBanner = false } = {}) {
     if (!card || card.schema !== CARD_SCHEMA) return;
+    if (
+      (card.card_type === "service" && card.payload?.phase === "committed") ||
+      (card.card_type === "mailbox" && state.currentCard?.card_type === "mailbox")
+    ) {
+      state.writeGeneration = (state.writeGeneration || 0) + 1;
+    }
     const prev = state.currentCard;
     // Role workbench & Mailbox home are root screens — always reset navigation stack
     if (card.card_type === "role" || card.card_type === "mailbox") {
@@ -650,12 +656,16 @@ export function createM0CardController({ root, doc, bridge }) {
         prev.payload?.view === "table" &&
         card.payload?.view === "table" &&
         prev.payload?.entity_type === card.payload?.entity_type;
-      if (!sameEntityDetail && !sameEntityTable) {
-        state.history.push(prev);
+      const replaceFailedService =
+        prev.card_type === "service" &&
+        card.card_type === "service" &&
+        prev.payload?.phase === "rejected";
+      if (!sameEntityDetail && !sameEntityTable && !replaceFailedService) {
+        state.history.push({ ...prev, _ooWriteGen: prev._ooWriteGen ?? (state.writeGeneration || 0) });
         if (state.history.length > 15) state.history.shift();
       }
     }
-    state.currentCard = card;
+    state.currentCard = { ...card, _ooWriteGen: state.writeGeneration || 0 };
     if (card.session_id) state.activeSessionId = card.session_id;
     if (!keepBanner) state.banner = null;
     state.loadingText = "";
@@ -992,9 +1002,20 @@ export function createM0CardController({ root, doc, bridge }) {
               for (const item of opts) {
                 const o = el("option", "", String(item.label || item.value));
                 o.value = String(item.value);
+                if (item.meta && item.meta.unit_price !== undefined) o.dataset.ooUnitPrice = String(item.meta.unit_price);
                 if (seedObj && seedObj[subK] !== undefined && String(seedObj[subK]) === String(item.value)) o.selected = true;
                 subCtrl.appendChild(o);
               }
+              subCtrl.addEventListener("change", () => {
+                const sel = subCtrl.options && subCtrl.options[subCtrl.selectedIndex];
+                const autoP = sel && sel.dataset ? sel.dataset.ooUnitPrice : "";
+                const pEntry = priceKey ? cellCtrls.get(priceKey) : null;
+                if (autoP && pEntry && pEntry.ctrl && (!pEntry.ctrl.value.trim() || pEntry.ctrl.dataset.ooAutoPrice === pEntry.ctrl.value.trim())) {
+                  pEntry.ctrl.value = autoP;
+                  pEntry.ctrl.dataset.ooAutoPrice = autoP;
+                  updateLineSummary();
+                }
+              });
             } else if (subType === "enum") {
               subCtrl = el("select", "oo-input oo-line-input");
               for (const ov of subS.enum) {
@@ -2115,13 +2136,13 @@ export function createM0CardController({ root, doc, bridge }) {
       const receipts = Array.isArray(p.work_item_receipts) ? p.work_item_receipts : [];
       if (receipts.length > 0) {
         const latest = receipts[0];
-        const isRej = latest.status === "REJECTED";
+        const hasNegDec = Array.isArray(latest.fields) && latest.fields.some((rf) => rf && rf.value === false && /approv|accept|pass|agree|ok/i.test(String(rf.key || "")));
+        const isRej = latest.status === "REJECTED" || hasNegDec;
         const box = el("div", isRej ? "oo-receipt-callout oo-receipt-callout-err" : "oo-receipt-callout");
         const rHead = el("div", "oo-receipt-head");
         const who = latest.claimed_by_label || latest.to_target_label || "协作者";
-        rHead.appendChild(
-          el("span", "", isRej ? `⚠ 收到退单回执（${who}）` : `✅ 最新协作回执（${who} · ${formatStatus(latest.status)}）`)
-        );
+        const rTitle = latest.status === "REJECTED" ? `⚠ 收到退单回执（${who}）` : hasNegDec ? `⚠ 最新协作回执（${who} · 已驳回）` : `✅ 最新协作回执（${who} · ${formatStatus(latest.status)}）`;
+        rHead.appendChild(el("span", "", rTitle));
         if (latest.item_id) rHead.appendChild(el("span", "oo-badge", latest.item_id));
         box.appendChild(rHead);
         const rKv = el("div", "oo-kv");
@@ -2158,7 +2179,8 @@ export function createM0CardController({ root, doc, bridge }) {
         const kRow = el("div", "oo-kv-k");
         const fLabel = formatFieldLabel(f.name, f.label);
         const kSpan = el("span", "", fLabel);
-        if (fLabel !== f.name) kSpan.title = f.name;
+        if (f.masked) kSpan.title = `${fLabel}（已脱敏保护）`;
+        else if (fLabel !== f.name) kSpan.title = fLabel;
         kRow.appendChild(kSpan);
         if (f.masked) kRow.appendChild(el("span", "oo-badge oo-badge-mask", "🔒 已脱敏"));
         if (f.rls) kRow.appendChild(el("span", "oo-badge", "数据范围"));
@@ -2277,7 +2299,7 @@ export function createM0CardController({ root, doc, bridge }) {
           for (const c of tCols) {
             const colLabel = formatFieldLabel(c.name, c.label);
             const th = el("th", "", c.masked ? `🔒 ${colLabel}` : colLabel);
-            if (colLabel !== c.name) th.title = c.name;
+            th.title = c.masked ? `${colLabel}（已脱敏保护）` : colLabel !== c.name ? colLabel : "";
             trH.appendChild(th);
           }
           thead.appendChild(trH);
@@ -2472,7 +2494,11 @@ export function createM0CardController({ root, doc, bridge }) {
       const sortArrow = isAsc ? " ▲" : isDesc ? " ▼" : sortable ? " ⇅" : "";
       const thText = (c.masked ? `🔒 ${colLabel}` : colLabel) + sortArrow;
       const th = el("th", sortable ? "oo-th-sort" : "", thText);
-      th.title = sortable ? `点击按「${colLabel}」排序` : c.name;
+      th.title = sortable
+        ? `点击按「${colLabel}」排序`
+        : c.masked
+          ? `${colLabel}（已脱敏保护）`
+          : colLabel;
       if (sortable) {
         th.addEventListener("click", () => {
           const nextSort = isAsc ? `-${c.name}` : c.name;
@@ -2690,8 +2716,8 @@ export function createM0CardController({ root, doc, bridge }) {
         const thead = documentRef.createElement("thead");
         const trH = documentRef.createElement("tr");
         for (const k of keys) {
-          const th = el("th", "", retFieldLabels[k] || k);
-          if (retFieldLabels[k]) th.title = k;
+          const th = el("th", "", retFieldLabels[k] || formatFieldLabel(k));
+          if (retFieldLabels[k]) th.title = retFieldLabels[k];
           trH.appendChild(th);
         }
         thead.appendChild(trH);
@@ -2714,21 +2740,68 @@ export function createM0CardController({ root, doc, bridge }) {
         wrapTbl.appendChild(tbl);
         body.appendChild(wrapTbl);
       } else if (typeof p.return_value === "object" && !Array.isArray(p.return_value)) {
-        const grid = el("div", "oo-grid");
+        const scalarEntries = [];
+        const tableEntries = [];
         for (const [k, v] of Object.entries(p.return_value)) {
-          const kv = el("div", "oo-kv");
-          const lbl = retFieldLabels[k] || k;
-          const kEl = el("div", "oo-kv-k", lbl);
-          if (lbl !== k) kEl.title = k;
-          kv.appendChild(kEl);
-          const vTxt =
-            ENUM_VALUE_FIELDS.has(k) && typeof v === "string"
-              ? formatStatus(v, svcStateLabels)
-              : formatValue(v, k, lbl);
-          kv.appendChild(el("div", "oo-kv-v", vTxt));
-          grid.appendChild(kv);
+          if (
+            Array.isArray(v) &&
+            v.length > 0 &&
+            v.every((it) => it && typeof it === "object" && !Array.isArray(it))
+          ) {
+            tableEntries.push([k, v]);
+          } else {
+            scalarEntries.push([k, v]);
+          }
         }
-        body.appendChild(grid);
+        if (scalarEntries.length > 0) {
+          const grid = el("div", "oo-grid");
+          for (const [k, v] of scalarEntries) {
+            const kv = el("div", "oo-kv");
+            const lbl = retFieldLabels[k] || formatFieldLabel(k);
+            const kEl = el("div", "oo-kv-k", lbl);
+            if (lbl !== k) kEl.title = lbl;
+            kv.appendChild(kEl);
+            const vTxt =
+              ENUM_VALUE_FIELDS.has(k) && typeof v === "string"
+                ? formatStatus(v, svcStateLabels)
+                : formatValue(v, k, lbl);
+            kv.appendChild(el("div", "oo-kv-v", vTxt));
+            grid.appendChild(kv);
+          }
+          body.appendChild(grid);
+        }
+        for (const [tk, rows] of tableEntries) {
+          const secLbl = retFieldLabels[tk] || formatFieldLabel(tk);
+          body.appendChild(el("div", "oo-sec-title", `${secLbl}（${rows.length} 条）`));
+          const cols = Array.from(new Set(rows.flatMap((it) => Object.keys(it))));
+          const tbl = el("table", "oo-table");
+          const thead = documentRef.createElement("thead");
+          const trH = documentRef.createElement("tr");
+          for (const ck of cols) {
+            const cLbl = retFieldLabels[ck] || formatFieldLabel(ck);
+            trH.appendChild(el("th", "", cLbl));
+          }
+          thead.appendChild(trH);
+          tbl.appendChild(thead);
+          const tbody = documentRef.createElement("tbody");
+          for (const row of rows) {
+            const tr = documentRef.createElement("tr");
+            for (const ck of cols) {
+              const rv = row[ck];
+              const cLbl = retFieldLabels[ck] || formatFieldLabel(ck);
+              const cellTxt =
+                ENUM_VALUE_FIELDS.has(ck) && typeof rv === "string"
+                  ? formatStatus(rv, svcStateLabels)
+                  : formatValue(rv, ck, cLbl);
+              tr.appendChild(el("td", "", cellTxt));
+            }
+            tbody.appendChild(tr);
+          }
+          tbl.appendChild(tbody);
+          const wrapTbl = el("div", "oo-table-wrap");
+          wrapTbl.appendChild(tbl);
+          body.appendChild(wrapTbl);
+        }
       } else {
         body.appendChild(el("div", "oo-kv", formatValue(p.return_value)));
       }
@@ -2736,9 +2809,21 @@ export function createM0CardController({ root, doc, bridge }) {
 
     const stagedOutbox = Array.isArray(p.staged_outbox) ? p.staged_outbox : [];
     if (stagedOutbox.length > 0 && !isPublicSvcCard) {
+      const isSandboxCommitted = card.mode === "sandbox" && phase === "committed";
+      if (isSandboxCommitted) {
+        body.appendChild(
+          el(
+            "div",
+            "oo-banner",
+            `🧪 沙盘演练模式：已自动熔断 ${stagedOutbox.length} 条外部系统写指令，未向真实外部系统写入任何单据。`
+          )
+        );
+      }
       const obTitle =
         phase === "dry_run_preview"
           ? `⚠ 即将外发的外部系统指令（${stagedOutbox.length} 条）`
+          : isSandboxCommitted
+          ? `🧪 已熔断的外部系统指令（${stagedOutbox.length} 条 · 仅沙盘记录）`
           : `外部系统指令队列（${stagedOutbox.length} 条）`;
       body.appendChild(el("div", "oo-sec-title", obTitle));
       for (const ob of stagedOutbox) {
@@ -2748,15 +2833,33 @@ export function createM0CardController({ root, doc, bridge }) {
         const opDisp = ob.operation_label || ob.operation || "";
         obHead.appendChild(el("span", "oo-badge oo-badge-warn", svcDisp));
         if (opDisp) obHead.appendChild(el("strong", "", opDisp));
-        if (ob.idempotency_key || ob.call_id) obHead.appendChild(el("span", "oo-badge", `幂等键：${ob.idempotency_key || ob.call_id}`));
+        const hasIdemHead = Boolean(ob.idempotency_key || ob.call_id);
+        if (hasIdemHead) obHead.appendChild(el("span", "oo-badge", `幂等键：${ob.idempotency_key || ob.call_id}`));
         obBox.appendChild(obHead);
         if (ob.params && typeof ob.params === "object" && Object.keys(ob.params).length > 0) {
           const obParamLabels = ob.param_labels && typeof ob.param_labels === "object" ? ob.param_labels : {};
           const kv = el("div", "oo-kv");
           for (const [pk, pv] of Object.entries(ob.params)) {
             if (pv === null || pv === undefined || pv === "") continue;
+            if (hasIdemHead && pk === "idempotency_key") continue;
             const pLbl = formatFieldLabel(pk, obParamLabels[pk] || retFieldLabels[pk] || "");
-            kv.appendChild(el("span", "oo-badge", `${pLbl}：${formatValue(pv, pk, pLbl)}`));
+            if (Array.isArray(pv) && pv.length > 0 && pv.every((x) => x && typeof x === "object")) {
+              const lineStrs = pv.slice(0, 5).map((ln) => {
+                const nameKey = Object.keys(ln).find((k) => /(?:^name$|_name$|^title$|^label$)/i.test(k));
+                const name = (nameKey && ln[nameKey]) || Object.values(ln).find((v) => typeof v === "string" && v.trim()) || "明细";
+                const q = ln.qty ?? ln.quantity ?? "";
+                const up = ln.unit_price ?? ln.price ?? "";
+                const amt = ln.line_amount ?? ln.amount ?? "";
+                if (q !== "" && up !== "") {
+                  return `${name} × ${q} @ ¥${up}${amt !== "" ? ` = ¥${amt}` : ""}`;
+                }
+                return Object.entries(ln).slice(0, 4).map(([lk, lv]) => `${formatFieldLabel(lk, obParamLabels[lk] || "")}:${lv}`).join(" ");
+              });
+              const more = pv.length > 5 ? ` 等共 ${pv.length} 行` : "";
+              kv.appendChild(el("span", "oo-badge", `${pLbl}：${lineStrs.join("；")}${more}`));
+            } else {
+              kv.appendChild(el("span", "oo-badge", `${pLbl}：${formatValue(pv, pk, pLbl)}`));
+            }
           }
           if (kv.children.length > 0) obBox.appendChild(kv);
         }
@@ -2891,9 +2994,38 @@ export function createM0CardController({ root, doc, bridge }) {
         cBtn.type = "button";
         cBtn.addEventListener("click", () => {
           const target = state.history[idx];
+          const isStale = (target._ooWriteGen ?? 0) < (state.writeGeneration || 0);
           state.history = state.history.slice(0, idx);
-          state.currentCard = target;
           state.banner = null;
+          if (isStale && target.session_id) {
+            if (target.card_type === "entity" && target.payload?.view === "detail" && target.payload?.entity_type && target.payload?.primary_key_field && target.payload?.primary_key !== undefined) {
+              return invokeServerTool(
+                "query_objects",
+                {
+                  session_id: target.session_id,
+                  entity: target.payload.entity_type,
+                  where: { [target.payload.primary_key_field]: target.payload.primary_key },
+                },
+                "正在刷新最新单据状态...",
+                { replaceTop: true }
+              );
+            }
+            if (target.card_type === "entity" && target.payload?.view === "table" && target.payload?.entity_type) {
+              return invokeServerTool(
+                "query_objects",
+                { session_id: target.session_id, entity: target.payload.entity_type, limit: 20, view_mode: "table" },
+                "正在刷新最新列表...",
+                { replaceTop: true }
+              );
+            }
+            if (target.card_type === "role") {
+              return invokeServerTool("get_role_handbook", { session_id: target.session_id }, "正在刷新工作台...", { replaceTop: true });
+            }
+            if (target.card_type === "mailbox") {
+              return invokeServerTool("work_items", { session_id: target.session_id, op: "inbox" }, "正在刷新收件箱...", { replaceTop: true });
+            }
+          }
+          state.currentCard = target;
           render();
         });
         bc.appendChild(cBtn);

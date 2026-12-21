@@ -984,7 +984,11 @@ def build_service_card(
             if safe_outbox
             else "提交前变更预演（尚未生效，请核对以下数据变更）"
         ),
-        "committed": f"已提交生效 · 流水号 {run_id}" if run_id else "已提交生效",
+        "committed": (
+            "沙盘演练已生效（已自动熔断外部系统真实写入）"
+            if (mode == "sandbox" and safe_outbox)
+            else (f"已提交生效 · 流水号 {run_id}" if run_id else "已提交生效")
+        ),
         "rejected": "未通过业务规则校验",
     }
 
@@ -1024,7 +1028,7 @@ def build_service_card(
                 fallback_prompt=f"取消执行 {target_name}",
             )
         )
-    elif phase == "committed" and actor.role != "__public__" and diffs:
+    elif phase == "committed" and actor.role != "__public__":
         wi_types = work_item_types or {"WorkItem"}
         pk_map = ref_pk_map or {}
         touched_domain: list[tuple[str, str, str]] = []
@@ -1042,8 +1046,26 @@ def build_service_card(
                 touched_wi.append((et, eid, str(d.get("op"))))
             else:
                 touched_domain.append((et, eid, str(d.get("op"))))
-        # Prefer newly created domain objects first, then updated domain objects
-        touched_domain.sort(key=lambda item: (0 if item[2] == "CREATE" else 1, item[0], item[1]))
+        # Fallback for entity actions whose side effect runs Post-Commit via ServiceOutbox (diffs may be empty!)
+        if not touched_domain and target_kind == "entity_action" and "." in target_name:
+            t_ent = target_name.split(".", 1)[0]
+            t_pk_col = pk_map.get(t_ent)
+            t_pk_val = str(safe_params.get(t_pk_col) or "").strip() if t_pk_col else ""
+            if t_ent and t_pk_val:
+                touched_domain.append((t_ent, t_pk_val, "UPDATE"))
+        # Prioritize primary parent entity explicitly anchored by params or return_value (e.g. po_id -> PurchaseOrder),
+        # then newly created domain objects, then updated domain objects.
+        ret_map = safe_return if isinstance(safe_return, Mapping) else {}
+
+        def _is_anchor(et: str, eid: str) -> bool:
+            pk_col = pk_map.get(et)
+            if not pk_col:
+                return False
+            return str(safe_params.get(pk_col) or "") == eid or str(ret_map.get(pk_col) or "") == eid
+
+        touched_domain.sort(
+            key=lambda item: (0 if _is_anchor(item[0], item[1]) else 1, 0 if item[2] == "CREATE" else 1, item[0], item[1])
+        )
         primary_targets = touched_domain[:2] if touched_domain else touched_wi[:1]
         for idx, (et, eid, _op) in enumerate(primary_targets):
             pk_field = pk_map.get(et)

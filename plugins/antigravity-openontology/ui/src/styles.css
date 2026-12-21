@@ -382,7 +382,7 @@ html, body {
 
 .oo-form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 8px;
 }
 
@@ -390,6 +390,7 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
 }
 
 .oo-field label {
@@ -413,6 +414,8 @@ html, body {
   color: inherit;
   font-size: 12px;
   font-family: inherit;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .oo-input[readonly] {

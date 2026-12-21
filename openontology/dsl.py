@@ -268,6 +268,12 @@ class Value(BaseModel, metaclass=_ValueMeta):
 class _RefMeta:
     target: Any
 
+    def __get_pydantic_json_schema__(self, core_schema: Any, handler: Any) -> dict[str, Any]:
+        js = dict(handler(core_schema))
+        tname = self.target.__name__ if isinstance(self.target, type) else str(self.target)
+        js["x-oo-ref-entity"] = tname
+        return js
+
 
 class Ref:
     """Typed entity reference annotation: ``customer_id: Ref[CustomerProfile]``."""
@@ -787,6 +793,7 @@ class ServiceMethodSpec:
     is_webhook: bool = False
     idempotency_field: str | None = None
     requires_confirm: bool = False
+    ui_hidden: bool = False
 
     @property
     def full_name(self) -> str:
@@ -879,6 +886,7 @@ def op(
     roles: Sequence[str] = (),
     description: str = "",
     requires_confirm: bool = False,
+    ui_hidden: bool = False,
 ) -> Any:
     """Declare a deterministic operation on a ``Service`` or ``ServiceInterface``."""
 
@@ -892,6 +900,7 @@ def op(
                 "roles": tuple(roles),
                 "description": description,
                 "requires_confirm": bool(requires_confirm),
+                "ui_hidden": bool(ui_hidden),
             },
         )
         if is_ro:
@@ -1369,6 +1378,7 @@ class Service:
                     is_webhook=is_wh,
                     idempotency_field=idem_field,
                     requires_confirm=bool(op_meta.get("requires_confirm", False)),
+                    ui_hidden=bool(op_meta.get("ui_hidden", False)),
                 )
                 op_raw_params[attr_name] = raw_p_map
                 op_raw_returns[attr_name] = out_type
@@ -1435,6 +1445,7 @@ class Service:
                     is_webhook=ospec.is_webhook,
                     idempotency_field=ospec.idempotency_field,
                     requires_confirm=ospec.requires_confirm,
+                    ui_hidden=ospec.ui_hidden,
                 )
             ops = updated_ops
 

@@ -188,8 +188,8 @@ def _is_creation_method(method_name: str | None) -> bool:
     return any(low == p or low.startswith(f"{p}_") for p in _CREATION_METHOD_PREFIXES)
 
 
-def _extract_return_field_labels(return_type: Any) -> dict[str, str]:
-    """Extract Chinese field descriptions from a Value / list[Value] return type annotation."""
+def _extract_return_field_labels(return_type: Any, *, _seen: set[int] | None = None) -> dict[str, str]:
+    """Recursively extract Chinese field descriptions from Value / list[Value] return annotations."""
     tp = return_type
     if tp is None or tp is Any:
         return {}
@@ -197,12 +197,23 @@ def _extract_return_field_labels(return_type: Any) -> dict[str, str]:
     if origin in (list, tuple, set, Sequence):
         args = get_args(tp)
         tp = args[0] if args else None
-    if isinstance(tp, type) and issubclass(tp, BaseModel):
+    elif origin is not None:
         labels: dict[str, str] = {}
+        for arg in get_args(tp):
+            labels.update(_extract_return_field_labels(arg, _seen=_seen))
+        return labels
+    if isinstance(tp, type) and issubclass(tp, BaseModel):
+        seen = _seen if _seen is not None else set()
+        if id(tp) in seen:
+            return {}
+        seen.add(id(tp))
+        labels = {}
         for fname, finfo in tp.model_fields.items():
             desc = (finfo.description or finfo.title or "").strip()
             if desc:
                 labels[fname] = desc
+            for sub_k, sub_v in _extract_return_field_labels(finfo.annotation, _seen=seen).items():
+                labels.setdefault(sub_k, sub_v)
         return labels
     return {}
 
@@ -760,11 +771,13 @@ class M0SessionWorker:
                 if aspec.service_cls is not None:
                     svc_s = self.runtime.ontology.services.get(aspec.service_cls.__name__)
                     op_s = svc_s.operations.get(aspec.method_name or "") if svc_s else None
-                    if (
-                        op_s is not None
-                        and op_s.public
-                        and self.actor.role != "admin"
-                        and (role_spec is None or aspec.name not in role_spec.allowed_actions)
+                    if op_s is not None and (
+                        op_s.ui_hidden
+                        or (
+                            op_s.public
+                            and self.actor.role != "admin"
+                            and (role_spec is None or aspec.name not in role_spec.allowed_actions)
+                        )
                     ):
                         continue
                 # Hide state-guarded non-creation Service.@ops targeting an existing entity PK
@@ -856,8 +869,9 @@ class M0SessionWorker:
         entity_labels_map = self._entity_labels_map()
         entity_counts: dict[str, int] = {}
         pending_summary: list[dict[str, Any]] = []
+        has_wi_sub = any(n != "WorkItem" and issubclass(c, WorkItem) for n, c in self.runtime.ontology.entities.items())
         for ename, ecls in sorted(self.runtime.ontology.entities.items()):
-            if ename == "WorkItem":
+            if ename == "WorkItem" and has_wi_sub:
                 continue
             try:
                 cnt_res = self.sdk.objects(ecls).aggregate(total=("*", "count"))
@@ -872,24 +886,17 @@ class M0SessionWorker:
                 if not init_states:
                     init_states = [next(iter(transitions))]
                 st_field = ecls.__oo_status_field__
-                for init_st in init_states[:1]:
+                st_lbl_map = getattr(ecls, "__oo_state_labels__", {}) or {}
+                cand_states = [s for s in transitions if transitions.get(s) and s not in ("active", "normal", "enabled")]
+                picked = [s for s in init_states if s in cand_states] + [s for s in cand_states if s not in init_states]
+                for wf_st in picked[:2]:
                     try:
-                        p_res = self.sdk.objects(ecls).where(**{st_field: init_st}).aggregate(c=("*", "count"))
+                        p_res = self.sdk.objects(ecls).where(**{st_field: wf_st}).aggregate(c=("*", "count"))
                         p_cnt = int(p_res.get("c") or 0)
                     except Exception:
                         p_cnt = 0
                     if p_cnt > 0:
-                        st_lbl_map = getattr(ecls, "__oo_state_labels__", {}) or {}
-                        pending_summary.append(
-                            {
-                                "entity": ename,
-                                "entity_label": entity_labels_map.get(ename) or ename,
-                                "status_field": st_field,
-                                "status": init_st,
-                                "status_label": str(st_lbl_map.get(init_st) or ""),
-                                "count": p_cnt,
-                            }
-                        )
+                        pending_summary.append({"entity": ename, "entity_label": entity_labels_map.get(ename) or ename, "status_field": st_field, "status": wf_st, "status_label": str(st_lbl_map.get(wf_st) or ""), "count": p_cnt})
 
         flat_field_labels: dict[str, str] = {}
         for fld_map in self._all_field_labels_map().values():
@@ -910,7 +917,7 @@ class M0SessionWorker:
             reply_items=_json_safe(reply_items[:20]),
             write_ops=write_ops,
             readonly_ops=readonly_ops,
-            entities=sorted(self.runtime.ontology.entities.keys()),
+            entities=[n for n in sorted(self.runtime.ontology.entities) if not (n == "WorkItem" and has_wi_sub)],
             entity_labels=entity_labels_map,
             entity_counts=entity_counts,
             pending_summary=pending_summary,
@@ -1217,45 +1224,24 @@ class M0SessionWorker:
                     act_lbls = self._actor_labels_map()
                     if act_lbls:
                         child_ref_labels["claimed_by"] = act_lbls
-                    has_any_receipt = any(
-                        isinstance(r.get("result_payload"), Mapping) and len(r.get("result_payload") or {}) > 0
-                        for r in raw_rows
-                    )
-                    if has_any_receipt:
-                        child_cols.append(
-                            {
-                                "name": "_receipt_summary",
-                                "label": "回执详情",
-                                "type": "str",
-                                "masked": False,
-                                "ref_target": None,
-                            }
-                        )
+                    if any(isinstance(r.get("result_payload"), Mapping) and r.get("result_payload") for r in raw_rows):
+                        child_cols.append({"name": "_receipt_summary", "label": "回执详情", "type": "str", "masked": False, "ref_target": None})
                         for sr, rr in zip(safe_rows, raw_rows):
                             rp = rr.get("result_payload")
                             if isinstance(rp, Mapping) and rp:
                                 rf_labels = self._work_item_result_field_labels(rr)
-                                parts = [
-                                    f"{rf_labels.get(k, k)}：{v}"
-                                    for k, v in rp.items()
-                                    if v not in (None, "", {}, [])
-                                ]
-                                sr["_receipt_summary"] = " · ".join(parts)
+                                sr["_receipt_summary"] = " · ".join(
+                                    f"{rf_labels.get(k, k)}：{'是' if v is True else '否' if v is False else v}"
+                                    for k, v in rp.items() if v not in (None, "", {}, [])
+                                )
                             else:
                                 sr["_receipt_summary"] = ""
-                tables.append(
-                    {
-                        "entity_type": child_name,
-                        "label": self._entity_display_label(child_cls),
-                        "ref_field": fname,
-                        "primary_key_field": child_cls.primary_key_name(),
-                        "columns": child_cols,
-                        "rows": safe_rows,
-                        "count": len(safe_rows),
-                        "ref_labels": child_ref_labels,
-                        "state_labels": dict(getattr(child_cls, "__oo_state_labels__", {}) or {}),
-                    }
-                )
+                tables.append({
+                    "entity_type": child_name, "label": self._entity_display_label(child_cls),
+                    "ref_field": fname, "primary_key_field": child_cls.primary_key_name(),
+                    "columns": child_cols, "rows": safe_rows, "count": len(safe_rows),
+                    "ref_labels": child_ref_labels, "state_labels": dict(getattr(child_cls, "__oo_state_labels__", {}) or {}),
+                })
         tables.sort(key=lambda t: (0 if t["count"] > 0 else 1, t["entity_type"]))
         return tables
 
@@ -1328,9 +1314,17 @@ class M0SessionWorker:
                             "fields": fields_out,
                             "raw_result_payload": dict(rp),
                             "created_at": str(row.get("created_at") or ""),
+                            "updated_at": str(row.get("updated_at") or ""),
                         }
                     )
-        receipts.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+        import re
+        receipts.sort(
+            key=lambda r: (
+                r.get("updated_at") or r.get("created_at") or "",
+                tuple((1, int(t)) if t.isdigit() else (0, t) for t in re.split(r"(\d+)", str(r.get("item_id") or ""))),
+            ),
+            reverse=True,
+        )
         return receipts
 
     def _entity_filter_facets(self, ecls: type[Any]) -> list[dict[str, Any]]:
@@ -1426,63 +1420,48 @@ class M0SessionWorker:
         return intents
 
     @staticmethod
-    def _friendly_error(exc: Exception, field_labels: Mapping[str, str] | None = None) -> tuple[str, str]:
+    def _friendly_error(
+        exc: Exception,
+        field_labels: Mapping[str, str] | None = None,
+        state_labels: Mapping[str, str] | None = None,
+    ) -> tuple[str, str]:
         import re
 
         raw_code = str(getattr(exc, "code", type(exc).__name__))
         raw_msg = str(exc)
         low = raw_msg.lower()
         if raw_code == "STATE_DRIFT_SINCE_DRY_RUN" or "state drifted since dry_run" in low:
-            return (
-                "STATE_DRIFT_SINCE_DRY_RUN",
-                "单据数据在您预演后已被他人更新，为防止并发覆盖，本次提交已自动拦截。请核对最新单据状态后重新预演并提交。",
-            )
+            return ("STATE_DRIFT_SINCE_DRY_RUN", "单据数据在您预演后已被他人更新，为防止并发覆盖，本次提交已自动拦截。请核对最新单据状态后重新预演并提交。")
         if raw_code == "PARAMS_HASH_MISMATCH":
             return ("PARAMS_HASH_MISMATCH", "提交参数与预演快照不一致，请重新预演核对后再提交。")
         if "unique constraint failed" in low or "integrityerror" in low:
-            return (
-                "DUPLICATE_KEY",
-                "编号或唯一字段已存在，无法重复创建（请更换编号，或留空由系统自动生成）。",
-            )
+            return ("DUPLICATE_KEY", "编号或唯一字段已存在，无法重复创建（请更换编号，或留空由系统自动生成）。")
         if "not null constraint failed" in low:
             return ("MISSING_REQUIRED_FIELD", "缺少必填字段，请补全后重试。")
-
         flat_fld_labels = dict(field_labels or {})
-
         _val_zh = {
-            "low": "低",
-            "normal": "普通",
-            "urgent": "紧急",
-            "high": "高",
-            "open": "待处理",
-            "in_progress": "处理中",
-            "completed": "已完成",
-            "rejected": "已驳回",
-            "cancelled": "已取消",
-            "draft": "草稿",
-            "confirmed": "已确认",
-            "approved": "已批准",
+            "low": "低", "normal": "普通", "urgent": "紧急", "high": "高",
+            "open": "待处理", "in_progress": "处理中", "completed": "已完成",
+            "rejected": "已驳回", "cancelled": "已取消", "draft": "草稿",
+            "confirmed": "已确认", "approved": "已批准",
+            **{str(k): str(v) for k, v in (state_labels or {}).items() if v},
         }
         m_inv = re.search(r"Invalid\s+([a-zA-Z0-9_]+)\s+['\"]([^'\"]*)['\"];\s*expected one of\s*\(([^)]+)\)", raw_msg)
         if m_inv:
             fname, bad_val, opts_raw = m_inv.group(1), m_inv.group(2), m_inv.group(3)
-            flbl = flat_fld_labels.get(fname, fname)
-            opts = [o.strip().strip("'\"") for o in opts_raw.split(",") if o.strip()]
-            opts_zh = " / ".join(_val_zh.get(o, o) for o in opts)
-            return raw_code, f"「{flbl}」填写了不支持的值「{bad_val}」，请从有效选项中选择：{opts_zh}。"
-
+            opts_zh = " / ".join(_val_zh.get(o.strip().strip("'\""), o.strip().strip("'\"")) for o in opts_raw.split(",") if o.strip())
+            return raw_code, f"「{flat_fld_labels.get(fname, fname)}」填写了不支持的值「{bad_val}」，请从有效选项中选择：{opts_zh}。"
         m_req = re.search(r"requires a non-empty\s+([a-zA-Z0-9_]+)", raw_msg)
         if m_req:
-            fname = m_req.group(1)
-            flbl = flat_fld_labels.get(fname, fname)
-            return raw_code, f"请填写必填项「{flbl}」后再提交。"
-
+            return raw_code, f"请填写必填项「{flat_fld_labels.get(m_req.group(1), m_req.group(1))}」后再提交。"
         m_blank = re.search(r"([a-zA-Z0-9_]+)\s+must not be blank", raw_msg)
         if m_blank:
-            fname = m_blank.group(1)
-            flbl = flat_fld_labels.get(fname, fname)
-            return raw_code, f"「{flbl}」不能为空，请补充填写后再提交。"
-
+            return raw_code, f"「{flat_fld_labels.get(m_blank.group(1), m_blank.group(1))}」不能为空，请补充填写后再提交。"
+        if any("\u4e00" <= ch <= "\u9fff" for ch in raw_msg):
+            st_map = {str(k): str(v) for k, v in (state_labels or {}).items() if v and str(k) != str(v)}
+            if st_map:
+                pat = "|".join(re.escape(k) for k in sorted(st_map, key=len, reverse=True))
+                raw_msg = re.sub(rf"(?<![a-zA-Z0-9_])({pat})(?![a-zA-Z0-9_])", lambda m: st_map[m.group(1)], raw_msg)
         return raw_code, raw_msg
 
     def _query_ref_options(self, entity_name: str, limit: int = 100) -> list[dict[str, str]]:
@@ -1499,6 +1478,8 @@ class M0SessionWorker:
         except Exception:
             return []
         options: list[dict[str, str]] = []
+        st_field = getattr(ecls, "__oo_status_field__", "status")
+        st_labels = getattr(ecls, "__oo_state_labels__", {}) or {}
         for proxy in proxies:
             row = proxy.to_dict()
             pk_val = row.get(pk_name)
@@ -1506,7 +1487,22 @@ class M0SessionWorker:
                 continue
             pk_str = str(pk_val)
             friendly = self._format_object_label(ecls, row)
-            options.append({"value": pk_str, "label": friendly})
+            cur_st = str(row.get(st_field) or "").strip()
+            if cur_st in ("suspended", "archived", "blacklisted", "inactive", "disabled", "cancelled", "voided"):
+                st_zh = str(st_labels.get(cur_st) or cur_st)
+                if f"[{st_zh}]" not in friendly:
+                    friendly = f"{friendly} [{st_zh}]"
+            price_val = next(
+                (row.get(pf) for pf in row if (pf == "price" or pf.endswith("_price")) and pf not in masked and row.get(pf) not in (None, "")),
+                None,
+            )
+            opt: dict[str, Any] = {"value": pk_str, "label": friendly}
+            if price_val is not None:
+                p_str = str(price_val)
+                if f"¥{p_str}" not in friendly:
+                    opt["label"] = f"{friendly} · ¥{p_str}"
+                opt["meta"] = {"unit_price": p_str}
+            options.append(opt)
         return options
 
     def _enrich_action_schema(self, raw_schema: Mapping[str, Any] | None, aspec: Any) -> dict[str, Any]:
@@ -1621,6 +1617,7 @@ class M0SessionWorker:
         pk_val: Any,
         item: Mapping[str, Any] | None = None,
         work_item_receipts: Sequence[Mapping[str, Any]] = (),
+        related_tables: Sequence[Mapping[str, Any]] = (),
     ) -> list[dict[str, Any]]:
         pk_name = ecls.primary_key_name()
         role_spec = self.runtime.ontology.roles.get(self.actor.role)
@@ -1672,11 +1669,13 @@ class M0SessionWorker:
                 if aspec.service_cls is not None:
                     svc_s = self.runtime.ontology.services.get(aspec.service_cls.__name__)
                     op_s = svc_s.operations.get(aspec.method_name or "") if svc_s else None
-                    if (
-                        op_s is not None
-                        and op_s.public
-                        and self.actor.role != "admin"
-                        and (role_spec is None or aspec.name not in role_spec.allowed_actions)
+                    if op_s is not None and (
+                        op_s.ui_hidden
+                        or (
+                            op_s.public
+                            and self.actor.role != "admin"
+                            and (role_spec is None or aspec.name not in role_spec.allowed_actions)
+                        )
                     ):
                         continue
                 if _is_creation_method(aspec.method_name or aspec.name):
@@ -1738,6 +1737,26 @@ class M0SessionWorker:
                     desc = _wi_descs[aspec.method_name]
             enriched_schema = self._enrich_action_schema(aspec.json_schema(), aspec)
             suggested_params: dict[str, Any] = {}
+            is_edit_op = (aspec.entity_cls is ecls) or (aspec.entity_cls is None and pk_name in prefill_map)
+            if is_edit_op and item is not None and not destructive:
+                schema_props = (enriched_schema or {}).get("properties") or {}
+                defs_map = (enriched_schema or {}).get("$defs") or {}
+                for pname, pschema in schema_props.items():
+                    if pname in prefill_map or pname in ecls.__oo_masked__:
+                        continue
+                    if pname in item and isinstance(item.get(pname), (str, int, float, bool)) and item.get(pname) not in ("", None):
+                        suggested_params[pname] = item.get(pname)
+                    elif isinstance(pschema, Mapping) and pschema.get("type") == "array" and related_tables:
+                        it_ref = str((pschema.get("items") or {}).get("$ref") or "")
+                        it_def = defs_map.get(it_ref.split("/")[-1]) if it_ref.startswith("#/$defs/") else pschema.get("items")
+                        it_props = (it_def or {}).get("properties") if isinstance(it_def, Mapping) else None
+                        it_req = set((it_def or {}).get("required") or ()) if isinstance(it_def, Mapping) else set()
+                        if isinstance(it_props, Mapping) and it_props:
+                            for rt in related_tables:
+                                rows = rt.get("rows") or []
+                                if rows and (it_req or set(it_props)) <= set(rows[0].keys()):
+                                    suggested_params[pname] = [{k: r[k] for k in it_props if r.get(k) not in (None, "")} for r in rows]
+                                    break
             latest_ok_receipt = next((r for r in work_item_receipts if r.get("status") == "COMPLETED"), None)
             if latest_ok_receipt and aspec.entity_cls is ecls:
                 raw_rp = latest_ok_receipt.get("raw_result_payload") or {}
@@ -2182,6 +2201,7 @@ class M0SessionWorker:
                     else self._resolve_ref_labels_for_rows(actual_cls, items)
                 )
                 wi_receipts = self._collect_work_item_receipts(actual_cls, items[0].get(pk_field))
+                rel_tables = self._build_related_tables(actual_cls, items[0].get(pk_field))
                 out_q["card"] = build_entity_detail_card(
                     ontology=self.runtime.ontology.name,
                     ontology_label=self._ontology_display_label(),
@@ -2196,14 +2216,12 @@ class M0SessionWorker:
                     transitions=actual_cls.__oo_transitions__,
                     status_field=actual_cls.__oo_status_field__,
                     available_actions=self._available_entity_actions(
-                        actual_cls,
-                        items[0].get(pk_field),
-                        items[0],
-                        work_item_receipts=wi_receipts,
+                        actual_cls, items[0].get(pk_field), items[0],
+                        work_item_receipts=wi_receipts, related_tables=rel_tables,
                     ),
                     ref_pk_map=self._ref_pk_map(),
                     ref_labels=detail_ref_labels,
-                    related_tables=self._build_related_tables(actual_cls, items[0].get(pk_field)),
+                    related_tables=rel_tables,
                     work_item_receipts=wi_receipts,
                     notice=wi_notice,
                     extra_interactions=wi_extras,
@@ -2265,7 +2283,8 @@ class M0SessionWorker:
         t_kind: Literal["service_op", "entity_action", "external_readonly"] = (
             "service_op" if (aspec is not None and aspec.service_cls is not None) else "entity_action"
         )
-        err_code, err_msg = self._friendly_error(exc, field_labels=self._all_flat_field_labels())
+        st_lbls = {k: v for c in self.runtime.ontology.entities.values() for k, v in (getattr(c, "__oo_state_labels__", None) or {}).items()}
+        err_code, err_msg = self._friendly_error(exc, field_labels=self._all_flat_field_labels(), state_labels=st_lbls)
         return build_service_card(
             **self._svc_card_base(),
             phase="rejected",
@@ -2310,6 +2329,7 @@ class M0SessionWorker:
         if expected_hash and str(expected_hash) in self._preview_param_store:
             stored_params = self._preview_param_store[str(expected_hash)]
             action_params = restore_masked_placeholders(action_params, stored_params)
+        raw_user_params = dict(action_params)
         if not expected_hash:
             action_params = self._fill_auto_id_params(action_name, action_params)
         try:
@@ -2365,7 +2385,7 @@ class M0SessionWorker:
                 result_dict = res.model_dump(mode="json")
         except Exception as exc:
             if self.emit_cards:
-                setattr(exc, "_oo_card", self._build_rejected_service_card(action_name, action_params, exc))
+                setattr(exc, "_oo_card", self._build_rejected_service_card(action_name, raw_user_params, exc))
             raise
         if expected_hash:
             self._preview_param_store.pop(str(expected_hash), None)
@@ -2438,13 +2458,14 @@ class M0SessionWorker:
                     requires_confirm=req_confirm,
                 )
             return out_form
+        raw_user_params = dict(action_params)
         action_params = self._fill_auto_id_params(action_name, action_params)
         try:
             self._assert_public_action_allowed(action_name)
             res = self.sdk.actions.dry_run(action_name, **action_params)
         except Exception as exc:
             if self.emit_cards:
-                setattr(exc, "_oo_card", self._build_rejected_service_card(action_name, action_params, exc))
+                setattr(exc, "_oo_card", self._build_rejected_service_card(action_name, raw_user_params, exc))
             raise
         p_hash = compute_params_hash(action_name, action_params)
         self._preview_param_store[p_hash] = dict(action_params)
@@ -2784,7 +2805,11 @@ class M0SessionWorker:
                     in_schema = _enrich_ro_schema(op_s.input_model.model_json_schema())
                     ret_field_labels = {
                         **self._all_flat_field_labels(),
-                        **_extract_return_field_labels(getattr(op_s, "output_model", None)),
+                        **_extract_return_field_labels(
+                            getattr(op_s, "output_type", None)
+                            or getattr(op_s, "return_type", None)
+                            or getattr(op_s, "output_model", None)
+                        ),
                     }
 
         if form_only:

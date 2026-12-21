@@ -14,10 +14,12 @@ from __future__ import annotations
 import ast
 import importlib
 import importlib.util
+import inspect
 import json
 import os
 import subprocess
 import sys
+import textwrap
 import types
 from pathlib import Path
 from typing import Any
@@ -147,6 +149,72 @@ def _check_fsm_liveness(entity_name: str, transitions: dict[str, tuple[str, ...]
         traps = sorted(states - can_finish)
         if traps:
             issues.append(f"{entity_name}: dead-end trap states with no path to terminal {traps}")
+    return issues
+
+
+def _collect_str_constants(node: ast.AST) -> set[str]:
+    out: set[str] = set()
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        out.add(node.value)
+    elif isinstance(node, ast.IfExp):
+        out.update(_collect_str_constants(node.body))
+        out.update(_collect_str_constants(node.orelse))
+    return out
+
+
+def _check_fsm_transition_implementations(onto: Any, entity_name: str, ecls: type[Any]) -> list[str]:
+    """Ensure every declared FSM destination state has at least one @action or Service.@op assigning it."""
+    transitions = getattr(ecls, "__oo_transitions__", None) or {}
+    if not transitions or entity_name == "WorkItem":
+        return []
+    status_field = getattr(ecls, "__oo_status_field__", "status")
+    assigned_states: set[str] = set()
+    dynamic_assign = False
+    for aspec in onto.actions.values():
+        if aspec.entity_cls is not None and not issubclass(ecls, aspec.entity_cls):
+            continue
+        try:
+            src = textwrap.dedent(inspect.getsource(aspec.fn))
+            tree = ast.parse(src)
+        except (OSError, TypeError, SyntaxError):
+            return []  # Cannot statically prove missing edge when source unavailable
+        if aspec.entity_cls is None and entity_name not in src:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Attribute) and tgt.attr == status_field:
+                        consts = _collect_str_constants(node.value)
+                        if consts:
+                            assigned_states.update(consts)
+                        else:
+                            dynamic_assign = True
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "setattr"
+                and len(node.args) >= 3
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value == status_field
+            ):
+                consts = _collect_str_constants(node.args[2])
+                if consts:
+                    assigned_states.update(consts)
+                else:
+                    dynamic_assign = True
+    if dynamic_assign:
+        return []
+    incoming: dict[str, list[str]] = {}
+    for src_st, dsts in transitions.items():
+        for dst in dsts:
+            incoming.setdefault(dst, []).append(src_st)
+    issues: list[str] = []
+    for dst, srcs in sorted(incoming.items()):
+        if dst not in assigned_states:
+            issues.append(
+                f"{entity_name}: declared FSM target state {dst!r} (from {sorted(srcs)}) "
+                f"has no @action or Service.@op mutating '.{status_field} = {dst!r}'"
+            )
     return issues
 
 
@@ -518,9 +586,12 @@ def check_pim_gates(
     if not violations:
         mod, _ = _resolve_module_and_path(module_path)
         onto = _find_ontology(mod, attr)
+        warnings: list[dict[str, str]] = []
         for ename, ecls in onto.entities.items():
             for issue in _check_fsm_liveness(ename, ecls.__oo_transitions__):
                 violations.append({"gate": "FSM_Liveness", "detail": issue})
+            for issue in _check_fsm_transition_implementations(onto, ename, ecls):
+                warnings.append({"gate": "FSM_Edge_Reachability", "detail": issue})
             overlap = sorted(ecls.__oo_masked__ & ecls.__oo_indexed__)
             if overlap:
                 violations.append({"gate": "Gate5_AntiSideChannel", "detail": f"{ename} indexes masked {overlap}"})
@@ -534,7 +605,6 @@ def check_pim_gates(
                 )
 
         # Gate 7: Governance Integrity (dangling Role.allowed_actions, Role.can_delegate_to, Action.roles advisory)
-        warnings: list[dict[str, str]] = []
         valid_targets = set(onto.roles.keys()) | set(onto.agent_interfaces.keys()) | set(onto.service_interfaces.keys())
         valid_action_actors = valid_targets | {"admin", "__public__", "ClockDaemon"}
         for rname, rspec in onto.roles.items():
