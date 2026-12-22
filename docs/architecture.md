@@ -2,7 +2,7 @@
 
 > **定位**：第一性原理驱动的企业/组织 **神经-符号双核世界模型（Neuro-Symbolic World Model）** 平台与运行内核。  
 > **适用读者**：架构师、内核研发、Builder（领域建模师）、AI-FDE（前线部署工程师）与 M0 运行态集成方。  
-> **关联文档**：[使用手册](user_manual.md) · [RFC-0002 极简元模型](rfc_m2_v4_clean_metamodel.md) · [RFC-0003 DSH 三卡片协议](rfc_m0_dsh_card_protocol.md)
+> **关联文档**：[使用手册](user_manual.md) · [正确性保证方法论](correctness_assurance_methodology.md) · [RFC-0002 极简元模型](rfc_m2_v4_clean_metamodel.md) · [RFC-0003 DSH 三卡片协议](rfc_m0_dsh_card_protocol.md)
 
 ---
 
