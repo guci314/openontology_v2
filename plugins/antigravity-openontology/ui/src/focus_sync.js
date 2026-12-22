@@ -99,19 +99,31 @@ export function createFocusSyncManager({ state, bridge, extractToolPayload, onAp
     }
   }
 
-  function handleRemoteCard(card, focusSeq, { fromAgent = false } = {}) {
+  function handleRemoteCard(card, focusSeq, { fromAgent = false, fromPoll = false } = {}) {
     if (!card) return;
-    if (typeof focusSeq === "number" && focusSeq > (state.focusSeq || 0)) {
-      state.focusSeq = focusSeq;
+    const seqNum = typeof focusSeq === "number" && focusSeq > 0 ? focusSeq : 0;
+    if (seqNum > 0) {
+      if (seqNum < (state.focusSeq || 0)) return;
+      if (fromPoll && seqNum <= (state.focusSeq || 0) && state.currentCard) return;
     }
     if (state.currentCard && card.card_id && state.currentCard.card_id === card.card_id) {
+      if (seqNum > (state.focusSeq || 0)) state.focusSeq = seqNum;
       return;
     }
-    if (fromAgent && state.isFormDirty && state.currentCard) {
+    const inProtectedConfirm = Boolean(
+      fromPoll &&
+      state.currentCard &&
+      state.currentCard.card_type === "service" &&
+      state.currentCard.payload &&
+      state.currentCard.payload.phase === "dry_run_preview"
+    );
+    if (fromAgent && (state.isFormDirty || inProtectedConfirm) && state.currentCard) {
       state.pendingRemoteCard = card;
+      state.pendingRemoteFocusSeq = seqNum;
       if (typeof onPendingChange === "function") onPendingChange();
       return;
     }
+    if (seqNum > (state.focusSeq || 0)) state.focusSeq = seqNum;
     onApplyRemoteCard(card);
   }
 
@@ -130,11 +142,11 @@ export function createFocusSyncManager({ state, bridge, extractToolPayload, onAp
       const parsed = extractToolPayload(res);
       if (parsed.sessions) state.sessions = parsed.sessions;
       const d = parsed.data || {};
-      if (typeof d.focus_seq === "number" && d.focus_seq > (state.focusSeq || 0)) {
-        state.focusSeq = d.focus_seq;
-      }
+      if (d.switcher_mode) state.switcherMode = d.switcher_mode;
       if (d.unchanged === false && parsed.card) {
-        handleRemoteCard(parsed.card, d.focus_seq, { fromAgent: true });
+        handleRemoteCard(parsed.card, d.focus_seq, { fromAgent: true, fromPoll: true });
+      } else if (typeof d.focus_seq === "number" && d.focus_seq > (state.focusSeq || 0)) {
+        state.focusSeq = d.focus_seq;
       }
       return parsed;
     } catch {
@@ -333,32 +345,61 @@ export function buildQuickApproveButton(el, wi, sid, invokeServerTool) {
   const btn = el("button", "oo-btn oo-btn-primary", "⚡ 一键同意");
   btn.type = "button";
   btn.setAttribute("data-oo-quick-approve", wi.item_id);
+  let inFlight = false;
   btn.addEventListener("click", async () => {
-    const startRes = await invokeServerTool(
-      "work_items",
-      { session_id: sid, op: "start", item_id: wi.item_id },
-      `正在接单并审批同意「${wi.item_id}」...`
-    );
-    if (!startRes || startRes.ok === false) return;
-    await invokeServerTool(
-      "work_items",
-      {
-        session_id: sid,
-        op: "complete",
-        item_id: wi.item_id,
-        resolution: "审批通过",
-        result_payload: { [boolKey]: true },
-      },
-      `正在提交「${wi.item_id}」审批结果...`
-    );
+    if (inFlight || btn.disabled) return;
+    inFlight = true;
+    btn.disabled = true;
+    try {
+      const startRes = await invokeServerTool(
+        "work_items",
+        { session_id: sid, op: "start", item_id: wi.item_id },
+        `正在接单并审批同意「${wi.item_id}」...`
+      );
+      if (!startRes || startRes.ok === false || startRes.error) return;
+      const compRes = await invokeServerTool(
+        "work_items",
+        {
+          session_id: sid,
+          op: "complete",
+          item_id: wi.item_id,
+          resolution: "审批通过",
+          result_payload: { [boolKey]: true },
+        },
+        `正在提交「${wi.item_id}」审批结果...`
+      );
+      if (!compRes || compRes.ok === false || compRes.error) {
+        // Auto-release back to OPEN so a failed SoD/invariant check never leaves the task stranded IN_PROGRESS
+        try {
+          await invokeServerTool(
+            "work_items",
+            { session_id: sid, op: "release", item_id: wi.item_id },
+            "",
+            { silent: true }
+          );
+        } catch {
+          // Best-effort rollback
+        }
+      }
+    } finally {
+      inFlight = false;
+      btn.disabled = false;
+    }
   });
   return btn;
 }
 
-export function formatSandboxSyncDisplay(cardMode, fieldName, rawValue) {
-  if (cardMode !== "sandbox" || !fieldName || !/sync_status$/i.test(String(fieldName))) return null;
+const _UNSUBMITTED_DRAFT_STATES = new Set(["draft", "new", "cancelled", "canceled", "void", "voided", "rejected"]);
+
+export function formatSandboxSyncDisplay(cardMode, fieldName, rawValue, entityStatus = "") {
+  if (cardMode !== "sandbox" || !fieldName) return null;
+  const stLow = String(entityStatus || "").trim().toLowerCase();
+  if (stLow && _UNSUBMITTED_DRAFT_STATES.has(stLow)) return null;
   const low = String(rawValue || "").trim().toLowerCase();
-  if (low === "pending" || low === "待同步" || low === "unsynced") {
+  if (low === "sandbox_intercepted" || low === "intercepted") {
+    return { text: "🧪 沙盘隔离（未外发）", pillCls: "oo-pill oo-pill-info" };
+  }
+  if (/sync_status$/i.test(String(fieldName)) && (low === "pending" || low === "待同步" || low === "unsynced")) {
     return { text: "🧪 沙盘隔离（未外发）", pillCls: "oo-pill oo-pill-info" };
   }
   return null;

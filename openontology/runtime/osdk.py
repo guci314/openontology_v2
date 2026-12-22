@@ -547,7 +547,7 @@ class OSDK:
     ) -> Any:
         """Query a pure ``readonly=True`` external ``ServiceInterface`` or ``AgentInterface``."""
         self._check_external_readonly_auth(target)
-        return self._runtime._call_readonly(target, operation, **kwargs)
+        return self._runtime._call_readonly(target, operation, _actor=self.actor, **kwargs)
 
     def call_readonly_service(
         self,
@@ -557,7 +557,7 @@ class OSDK:
     ) -> Any:
         """Backward-compatible alias for querying a pure ``@readonly`` external ServiceInterface."""
         self._check_external_readonly_auth(service)
-        return self._runtime._call_readonly(service, operation, **kwargs)
+        return self._runtime._call_readonly(service, operation, _actor=self.actor, **kwargs)
 
     def invoke_external(
         self,

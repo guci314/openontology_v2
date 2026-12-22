@@ -163,7 +163,7 @@ def _collect_str_constants(node: ast.AST) -> set[str]:
 
 
 def _check_fsm_transition_implementations(onto: Any, entity_name: str, ecls: type[Any]) -> list[str]:
-    """Ensure every declared FSM destination state has at least one @action or Service.@op assigning it."""
+    """Ensure every declared FSM destination state has at least one @action or Service.@op (or private helper) assigning it."""
     transitions = getattr(ecls, "__oo_transitions__", None) or {}
     if not transitions or entity_name == "WorkItem":
         return []
@@ -173,35 +173,65 @@ def _check_fsm_transition_implementations(onto: Any, entity_name: str, ecls: typ
     for aspec in onto.actions.values():
         if aspec.entity_cls is not None and not issubclass(ecls, aspec.entity_cls):
             continue
-        try:
-            src = textwrap.dedent(inspect.getsource(aspec.fn))
-            tree = ast.parse(src)
-        except (OSError, TypeError, SyntaxError):
-            return []  # Cannot statically prove missing edge when source unavailable
-        if aspec.entity_cls is None and entity_name not in src:
+        owner_cls = getattr(aspec, "service_cls", None) or aspec.entity_cls
+        # Collect ASTs of the entrypoint plus any reachable private same-class helpers self._* / cls._*
+        fn_queue: list[Any] = [aspec.fn]
+        seen_fns: set[int] = set()
+        parsed_trees: list[ast.AST] = []
+        combined_src_parts: list[str] = []
+        while fn_queue:
+            cur_fn = fn_queue.pop(0)
+            if cur_fn is None or id(cur_fn) in seen_fns:
+                continue
+            seen_fns.add(id(cur_fn))
+            try:
+                cur_src = textwrap.dedent(inspect.getsource(cur_fn))
+                cur_tree = ast.parse(cur_src)
+            except (OSError, TypeError, SyntaxError):
+                if cur_fn is aspec.fn:
+                    return []  # Cannot statically prove missing edge when source unavailable
+                continue
+            combined_src_parts.append(cur_src)
+            parsed_trees.append(cur_tree)
+            if owner_cls is not None:
+                for node in ast.walk(cur_tree):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id in ("self", "cls")
+                        and node.func.attr.startswith("_")
+                        and not node.func.attr.startswith("__")
+                    ):
+                        helper = getattr(owner_cls, node.func.attr, None)
+                        if callable(helper) and id(helper) not in seen_fns:
+                            fn_queue.append(helper)
+        combined_src = "\n".join(combined_src_parts)
+        if aspec.entity_cls is None and entity_name not in combined_src:
             continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
-                for tgt in node.targets:
-                    if isinstance(tgt, ast.Attribute) and tgt.attr == status_field:
-                        consts = _collect_str_constants(node.value)
-                        if consts:
-                            assigned_states.update(consts)
-                        else:
-                            dynamic_assign = True
-            elif (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "setattr"
-                and len(node.args) >= 3
-                and isinstance(node.args[1], ast.Constant)
-                and node.args[1].value == status_field
-            ):
-                consts = _collect_str_constants(node.args[2])
-                if consts:
-                    assigned_states.update(consts)
-                else:
-                    dynamic_assign = True
+        for tree in parsed_trees:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign):
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Attribute) and tgt.attr == status_field:
+                            consts = _collect_str_constants(node.value)
+                            if consts:
+                                assigned_states.update(consts)
+                            else:
+                                dynamic_assign = True
+                elif (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "setattr"
+                    and len(node.args) >= 3
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value == status_field
+                ):
+                    consts = _collect_str_constants(node.args[2])
+                    if consts:
+                        assigned_states.update(consts)
+                    else:
+                        dynamic_assign = True
     if dynamic_assign:
         return []
     incoming: dict[str, list[str]] = {}

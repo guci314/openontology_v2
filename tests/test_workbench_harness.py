@@ -20,11 +20,14 @@ def _get(url: str) -> tuple[int, str]:
         return resp.status, resp.read().decode("utf-8")
 
 
-def _post_json(url: str, payload: dict) -> dict:
+def _post_json(url: str, payload: dict, *, csrf_token: str = "") -> dict:
+    headers = {"Content-Type": "application/json"}
+    if csrf_token:
+        headers["X-OO-CSRF-Token"] = csrf_token
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     with _NO_PROXY_OPENER.open(req, timeout=10) as resp:
@@ -67,7 +70,7 @@ def test_workbench_harness_auto_discovers_roles_mailbox_sandbox_and_serves_rpc(
         code_a, body_a = _get(f"{base}/app.html")
         assert code_a == 200 and "OpenOntology M0" in body_a
 
-        # Real JSON-RPC tools/call round-trip via /rpc
+        # Real JSON-RPC tools/call round-trip via /rpc (with per-instance CSRF token)
         sid = scenarios["role_BuyerRole"]["session_id"]
         rpc_resp = _post_json(
             f"{base}/rpc",
@@ -77,6 +80,7 @@ def test_workbench_harness_auto_discovers_roles_mailbox_sandbox_and_serves_rpc(
                 "method": "tools/call",
                 "params": {"name": "open_m0_workbench", "arguments": {"session_id": sid}},
             },
+            csrf_token=getattr(httpd, "csrf_token", ""),
         )
         assert "result" in rpc_resp and not rpc_resp.get("error")
         structured = rpc_resp["result"]["structuredContent"]

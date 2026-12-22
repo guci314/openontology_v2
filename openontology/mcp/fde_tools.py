@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import inspect
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -349,6 +350,20 @@ def inspect_ledger(
         rt.close()
 
 
+def _clone_sqlite_readonly(src_path: Path, dst_path: Path) -> None:
+    """Create an isolated SQLite clone using read-only URI backup so ``src_path`` SHA-256 is 100% untouched."""
+    import sqlite3
+
+    src_uri = f"file:{src_path.resolve()}?mode=ro"
+    src_conn = sqlite3.connect(src_uri, uri=True)
+    dst_conn = sqlite3.connect(str(dst_path))
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+
 def verify_differential_falsification(
     runtime_module: str,
     steps: list[ScenarioStep] | None = None,
@@ -365,20 +380,39 @@ def verify_differential_falsification(
     factory: str = "build_runtime",
 ) -> dict[str, Any]:
     """Run Popperian Coverage-Guided BFS + Red-Team Adversarial + Dual-World Homomorphism / ΔS_ext / Outbox gate."""
+    import tempfile
+
+    from ..runtime.falsifier import FalsificationCounterexample, analyze_ledger_coverage
+
     mod, _ = _resolve_module_and_path(runtime_module)
     fn = getattr(mod, factory, None)
     if not callable(fn):
         raise ValueError(f"Module {runtime_module!r} does not define callable {factory!r} returning OntologyRuntime")
+
+    sig = inspect.signature(fn)
+    tmp_dir_obj: tempfile.TemporaryDirectory[str] | None = None
+    using_persistent_clone = False
     kwargs: dict[str, Any] = {}
     if db_path:
-        db_url = f"sqlite:///{db_path}"
-        sig = inspect.signature(fn)
+        src_p = Path(db_path).resolve()
+        if src_p.exists():
+            # NEVER open or mutate an existing persistent DB directly; clone read-only via sqlite3.backup()
+            tmp_dir_obj = tempfile.TemporaryDirectory(prefix="oo_falsify_")
+            clone_p = Path(tmp_dir_obj.name) / "brain_clone.sqlite3"
+            _clone_sqlite_readonly(src_p, clone_p)
+            db_url = f"sqlite:///{clone_p}"
+            using_persistent_clone = True
+        else:
+            db_url = f"sqlite:///{src_p}"
         if "db_url" in sig.parameters:
             kwargs["db_url"] = db_url
         elif "brain_db_url" in sig.parameters:
             kwargs["brain_db_url"] = db_url
+
     rt = fn(**kwargs)
     if not isinstance(rt, OntologyRuntime):
+        if tmp_dir_obj is not None:
+            tmp_dir_obj.cleanup()
         raise TypeError(f"{factory}() did not return an OntologyRuntime instance")
     try:
         probe = None
@@ -390,8 +424,6 @@ def verify_differential_falsification(
             psig = inspect.signature(pf)
             probe = pf(rt) if len(psig.parameters) >= 1 else pf()
         if require_probe and probe is None:
-            from ..runtime.falsifier import analyze_ledger_coverage
-
             cov = analyze_ledger_coverage(rt).to_dict()
             return {
                 "verdict": "FALSIFIED",
@@ -436,6 +468,79 @@ def verify_differential_falsification(
             max_bfs_steps=max_bfs_steps,
             allow_outbox_failures=allow_outbox_failures,
         )
+
+        if using_persistent_clone:
+            # Phase 1: Pure read-only Track 3/4 static homomorphism, Outbox & coverage audit BEFORE any write probes
+            static_cov = analyze_ledger_coverage(rt, probe=probe)
+            # Phase 2: Enable sandbox isolation on the cloned DB so Track 0/1/2 NEVER trigger real external writes
+            rt.enable_sandbox_isolation(allow_readonly=True)
+            probe_report = falsifier.evaluate(
+                rt,
+                seed_steps=seed_payloads,
+                probe=None,
+                run_bfs_exploration=run_bfs_exploration,
+                run_adversarial=run_adversarial,
+            )
+            merged_ces: list[dict[str, Any]] = []
+            seen_ce: set[tuple[str, str, str]] = set()
+
+            def _add_ce(ce_dict: dict[str, Any]) -> None:
+                key = (str(ce_dict.get("kind")), str(ce_dict.get("target")), str(ce_dict.get("message")))
+                if key not in seen_ce:
+                    seen_ce.add(key)
+                    merged_ces.append(ce_dict)
+
+            if not allow_outbox_failures:
+                for fail in static_cov.outbox_failures:
+                    _add_ce(
+                        FalsificationCounterexample(
+                            kind="OUTBOX_SILENT_FAILURE",
+                            severity="P0",
+                            target=f"{fail.get('target') or fail.get('to_target')}.{fail.get('operation') or fail.get('item_id')}",
+                            message=f"Silent external push/outbox failure detected: {fail.get('error_message') or fail.get('error') or fail.get('status')}",
+                            details=dict(fail),
+                        ).to_dict()
+                    )
+            for mm in static_cov.homomorphism_mismatches:
+                _add_ce(
+                    FalsificationCounterexample(
+                        kind="HOMOMORPHISM_MISMATCH",
+                        severity="P0",
+                        target=str(mm.get("entity") or mm.get("metric") or mm.get("key") or "external"),
+                        message=str(
+                            mm.get("message")
+                            or f"Dual-world brain vs external mismatch ({mm.get('scope')}): brain={mm.get('brain_value')!r} != external={mm.get('external_value')!r}"
+                        ),
+                        details=dict(mm),
+                    ).to_dict()
+                )
+            for ce in probe_report.counterexamples:
+                _add_ce(ce.to_dict())
+
+            # Preserve static homomorphism & outbox audit in reported coverage while keeping cloned coverage metrics
+            cov_dict = static_cov.to_dict() if not seed_payloads else probe_report.coverage.to_dict()
+            if seed_payloads:
+                cov_dict["homomorphism_mismatch_count"] = len(static_cov.homomorphism_mismatches)
+                cov_dict["homomorphism_mismatches"] = list(static_cov.homomorphism_mismatches)
+                if static_cov.outbox_failures and not cov_dict.get("outbox_failures"):
+                    cov_dict["outbox_failure_count"] = len(static_cov.outbox_failures)
+                    cov_dict["outbox_failures"] = list(static_cov.outbox_failures)
+
+            verdict = "FALSIFIED" if merged_ces else "CORROBORATED"
+            return {
+                "verdict": verdict,
+                "passed": verdict == "CORROBORATED",
+                "ontology": rt.ontology.name,
+                "coverage": cov_dict,
+                "bfs_steps_executed": probe_report.bfs_steps_executed,
+                "adversarial_cases_executed": probe_report.adversarial_cases_executed,
+                "adversarial_escapes": probe_report.adversarial_escapes,
+                "dirty_external_writes": probe_report.dirty_external_writes,
+                "physical_table_deltas": {},
+                "counterexample_count": len(merged_ces),
+                "counterexamples": merged_ces,
+            }
+
         report = falsifier.evaluate(
             rt,
             seed_steps=seed_payloads,
@@ -446,6 +551,8 @@ def verify_differential_falsification(
         return report.to_dict()
     finally:
         rt.close()
+        if tmp_dir_obj is not None:
+            tmp_dir_obj.cleanup()
 
 
 def create_fde_mcp_server(*, isolated: bool = True) -> MCPServer:

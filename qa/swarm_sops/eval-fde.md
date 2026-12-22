@@ -6,8 +6,8 @@
 - 全程使用自然简洁的中文，完成后 `@coordinator`。
 
 ## 2. 硬性必检清单（全部实跑验证，缺一项不得报 `[done]`）
-- [ ] **完整运行态装配**：在指定 `scratch/` 试验场编写 `*_runtime.py`（暴露标准 `build_runtime(brain_db_url=...)` 与 `seed_*_world(runtime)` 供下游 `eval-ops` 直接上机），绑定全部内部岗位、外周 `OrganAdapter`/`AgentAdapter`、`ServiceAdapter`、`BidirectionalSyncAdapter` 与 `RuntimeGateway`。
-- [ ] **FDE 工具链全套体检**：实跑 `openontology_fde` 的 `list_unbound_targets`、`verify_wiring`、`verify_sync_adapter`、`verify_push_flow`（含故障场景下校验是否能如实报警）、`inspect_ledger`。
+- [ ] **完整运行态装配与外部对账探针**：在指定 `scratch/` 试验场编写 `*_runtime.py`（暴露标准 `build_runtime(brain_db_url=...)`、`seed_*_world(runtime)` 以及 **`build_reconciliation_probe(runtime)`** 供下游 `eval-ops` 与波普尔证伪器复用），绑定全部内部岗位、外周 `OrganAdapter`/`AgentAdapter`、`ServiceAdapter`、`BidirectionalSyncAdapter` 与 `RuntimeGateway`，并落地真实物理外围存储（如独立 SQLite 外部系统库表）以校验 `ΔS_ext`。
+- [ ] **FDE 工具链全套体检 + 波普尔差分证伪与覆盖率 X 光**：实跑 `openontology_fde` 的 `list_unbound_targets`、`verify_wiring`、`verify_sync_adapter`、`verify_push_flow`（含故障场景下校验是否能如实报警）、`inspect_ledger`，**以及 `verify_differential_falsification(..., require_probe=True)`**——必须同时验证：① 缺探针时硬失败拦截（`MISSING_RECONCILIATION_PROBE`）；② 挂接 `build_reconciliation_probe` 后在真实物理外写下达到 `CORROBORATED`（`ΔS_ext` 对账零漂移、越权红队 100% 拦截、Outbox 零静默失败），且对账主剧本须覆盖至少 1 条**资金/库存失败重推与已占额作废释额**逆向边；③ 传入既有持久化 `db_path` 实测**原库 SHA-256 严格零变动（禁写脏原库）**；④ 故意破坏外部系统落盘记录（含 `masked=True` 字段失配）验证探针能准确检出 `FALSIFIED` 且**证伪报告零明文泄露**；⑤ 输出并记录完整的 FSM 边/动作/WorkItem/Outbox 覆盖率报告供 Meta-Auditor 复核。
 - [ ] **真协议端点测试（禁止只测内存 Python 方法绕开传输层！）**：
   - `@webhook` 幂等与乱序必须**同时**测试 `RuntimeGateway.deliver_webhook` 与真实 HTTP 入口（`openontology.serve` 路由），连发 3 次重复请求与乱序回执验证账本仅落盘 1 次；
   - 对外公开面验证零信任防线（伪造 `admin`、`unmasked=True`、`rls_tags="*"`、`X-RLS-*` 头均硬拒绝），并核验 **`HTTP OPTIONS` CORS 预检头**（含 `Authorization`）。
@@ -17,8 +17,8 @@
 - [ ] **并发与多租户安全攻防**：
   - 双 `dry_run` 并发 TOCTOU 竞态验证（检查 `diff_hash` 闭环）；
   - 多租户 RLS 在 `objects`、`WorkItem.aggregate`、`sdk.ledger()`、`sdk.sql()`（必含逗号连接、`ON`/`USING` 后逗号连接、`FROM (tbl)` 括号表引用、隐式别名、拼接表达式、`JOIN ... ON` 脱敏列、CTE 列清单重命名与 `UNION SELECT *` 零词元窃密、`main.<tbl>` 前缀、反引号/`[t]`、`UNION`、`pragma_*` 表值函数、系统表/`work_items`/`sqlite_master`）、**保留角色（`ClockDaemon`/`system`）伪造、只读服务 RBAC、`UPDATE` 篡改 `rls_tag` 与 `tx.delete()` 跨租户删改**、`ActorDirectory` 启停与列表过滤的全链路实测；
-  - **`invoke_external` 同步外呼安全与网关真超时并发**：核验 `outbox_records(mode="sync", actor=...)` 跨租户 RLS、异常栈及非 `unmasked` 同步返回体按值清洗；以慢处理器验证 `RuntimeGateway.invoke_agent` 真实受 `sync_agent_timeout_seconds` 约束并降级返 `202 PENDING`，同时并发 HTTP 请求不被全局锁阻塞；
-  - `sandbox` 模式快照 SHA-256 零变化 + 100% 熔断外周写操作验证。
+  - **`invoke_external` / `call_readonly` 脱敏、双模式身份名录安全与网关真超时并发**：核验 `outbox_records(mode="sync", actor=...)` 跨租户 RLS、**外部适配器异常回显实体已存 `masked=True` 值进 Outbox 死信的按值清洗**，以及非 `unmasked` 调用 `invoke_external` 与 **`sdk.call_readonly` 同步返回体按值脱敏**；以慢处理器验证 `RuntimeGateway.invoke_agent` 真实受 `sync_agent_timeout_seconds` 约束并降级返 `202 PENDING`，同时并发 HTTP 请求不被全局锁阻塞；实测 M0 会话层：① `identity_directory` 从 `surface="public"`、`surface="mailbox"` 及**跨租户 `role`** 三路硬隔离（严禁将跨租户名录放行）；② `production` 模式（含未设 `locked_actor` 的后端硬锁与 `locked_actor` 切换 `mode`/`surface` 拦截）；③ `sandbox_peer_session_id` 跨租户/跨本体/无效 ID 显式拦截；④ `directory` 同世界去重 + 惰性激活 + 池/个人待办计数，以及超 `OO_M0_MAX_WORKERS` LRU 淘汰后**关闭其中一个共享沙盘会话绝不删毁同沙盘他会话 DB、重激活后不丢沙盘身份与拦截记录**；
+  - `sandbox` 模式快照 SHA-256 零变化 + 同沙盘世界跨岗位共享可见（`sandbox_peer_session_id`）+ 100% 熔断外周写操作验证。
 
 ## 3. 报告格式
 1. **接线交付物 + 集成测试套件实跑结果**（通过/失败用例数与文件路径）；

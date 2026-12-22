@@ -6,591 +6,71 @@
  * inside fast headless Node unit tests.
  */
 
-export const CARD_SCHEMA = "oo.card/v1";
 import { buildModelFocusContext, buildQuickApproveButton, createFocusSyncManager, formatSandboxSyncDisplay, mountMailboxAssigneeList, renderPendingRemoteBar } from "./focus_sync.js";
 import { createSwitcherCallbacks, recordRecentIdentity, renderIdentitySwitcher } from "./switcher.js";
-export { buildModelFocusContext };
+import {
+  CARD_SCHEMA,
+  CARD_TYPE_LABELS,
+  COMMON_ENTITY_LABELS,
+  COMMON_FIELD_LABELS,
+  COUNT_FIELD_RE,
+  CURRENCY_SYMBOLS,
+  DECIMAL_STR_RE,
+  DIFF_OP_LABELS,
+  ENUM_VALUE_FIELDS,
+  LONG_TEXT_FIELD_RE,
+  MONEY_FIELD_RE,
+  PHASE_LABELS,
+  RATE_FIELD_RE,
+  STATUS_LABELS,
+  _formatScaledDecimal,
+  _parseScaledDecimal,
+  buildSyncMessage,
+  extractToolPayload,
+  filterRedundantAliasColumns,
+  formatActionLabel,
+  formatActorRole,
+  formatEntityLabel,
+  formatFieldLabel,
+  formatRoleLabel,
+  formatStatus,
+  formatSubtitle,
+  formatValue,
+  inferSchemaFromParams,
+  isHiddenNoiseField,
+  orderedParamEntries,
+  resolveArrayItemObjectSchema,
+  resolveCurrencySymbol,
+  resolvePropType,
+  semanticPillClass,
+  splitServiceTarget,
+} from "./formatters.js";
 
-export const CARD_TYPE_LABELS = {
-  role: "岗位工作台",
-  entity: "业务单据",
-  service: "业务办理",
-  mailbox: "任务收件箱",
+export {
+  CARD_SCHEMA,
+  CARD_TYPE_LABELS,
+  COMMON_ENTITY_LABELS,
+  COMMON_FIELD_LABELS,
+  DIFF_OP_LABELS,
+  PHASE_LABELS,
+  STATUS_LABELS,
+  buildModelFocusContext,
+  buildSyncMessage,
+  extractToolPayload,
+  formatActionLabel,
+  formatActorRole,
+  formatEntityLabel,
+  formatFieldLabel,
+  formatRoleLabel,
+  formatStatus,
+  formatSubtitle,
+  formatValue,
+  inferSchemaFromParams,
+  orderedParamEntries,
+  resolveArrayItemObjectSchema,
+  resolvePropType,
+  semanticPillClass,
 };
-
-export const PHASE_LABELS = {
-  readonly_result: "查询结果",
-  form: "信息填写",
-  dry_run_preview: "变更预演核对",
-  committed: "已提交生效",
-  rejected: "校验未通过",
-};
-
-// Universal framework & WorkItem states only (domain states come from M1 state_labels / choice_labels)
-export const STATUS_LABELS = {
-  OPEN: "待处理",
-  IN_PROGRESS: "处理中",
-  COMPLETED: "已完成",
-  REJECTED: "已驳回",
-  CANCELLED: "已取消",
-  open: "待处理",
-  in_progress: "处理中",
-  completed: "已完成",
-  done: "已完成",
-  rejected: "已驳回",
-  cancelled: "已取消",
-  DRAFT: "草稿",
-  draft: "草稿",
-  PENDING: "待审批",
-  pending: "待处理",
-  pending_approval: "待审批",
-  confirmed: "已确认",
-  APPROVED: "已批准",
-  approved: "已批准",
-  ACTIVE: "生效中",
-  active: "正常",
-  suspended: "已暂停",
-  frozen: "已冻结",
-  archived: "已归档",
-  void: "已作废",
-  voided: "已作废",
-  closed: "已关闭",
-  overdue: "已逾期",
-  escalated: "超时已升级",
-  SUCCEEDED: "已成功",
-  FAILED: "已失败",
-  DEAD_LETTER: "死信待处理",
-  low: "低",
-  normal: "普通",
-  high: "高",
-  urgent: "紧急",
-};
-
-export const COMMON_ENTITY_LABELS = {
-  WorkItem: "协作待办",
-};
-
-export const COMMON_FIELD_LABELS = {
-  org: "所属组织",
-  item_id: "任务编号",
-  status: "状态",
-  priority: "优先级",
-  name: "名称",
-  created_at: "创建时间",
-  updated_at: "更新时间",
-  reason: "原因说明",
-  resolution: "处理结论",
-  description: "说明",
-  note: "备注",
-  notes: "备注",
-  remark: "备注",
-  summary: "任务摘要",
-  claimed_by: "经办人",
-  assignee_actor_id: "指定经办人",
-  cancel_reason: "取消原因",
-  lines: "明细行",
-  items: "明细项",
-};
-
-const COMMON_ACTION_LABELS = {
-  send_work_item: "发起内部协作",
-};
-
-export function formatEntityLabel(entityName, entityLabelsMap = null) {
-  if (!entityName) return "";
-  const raw = String(entityName);
-  if (entityLabelsMap && entityLabelsMap[raw] && entityLabelsMap[raw] !== raw) {
-    return String(entityLabelsMap[raw]);
-  }
-  return COMMON_ENTITY_LABELS[raw] || raw;
-}
-
-export function formatFieldLabel(fieldName, explicitLabel = "", fieldLabelsMap = null) {
-  const raw = String(fieldName || "");
-  if (explicitLabel && explicitLabel !== raw && /[\u4e00-\u9fff]/.test(String(explicitLabel))) {
-    return String(explicitLabel);
-  }
-  if (fieldLabelsMap && fieldLabelsMap[raw] && fieldLabelsMap[raw] !== raw) {
-    return String(fieldLabelsMap[raw]);
-  }
-  return COMMON_FIELD_LABELS[raw] || explicitLabel || raw;
-}
-
-export function formatRoleLabel(roleName, roleLabelsMap = null) {
-  if (!roleName) return "";
-  const raw = String(roleName);
-  if (raw === "__public__") return "公开服务台";
-  if (raw === "admin") return "系统管理员";
-  if (roleLabelsMap && roleLabelsMap[raw] && roleLabelsMap[raw] !== raw) {
-    return String(roleLabelsMap[raw]);
-  }
-  return raw;
-}
-
-const _PILL_DANGER_VALS = new Set([
-  "urgent",
-  "high",
-  "overdue",
-  "rejected",
-  "REJECTED",
-  "cancelled",
-  "CANCELLED",
-  "escalated",
-  "failed",
-  "FAILED",
-  "dead_letter",
-  "DEAD_LETTER",
-  "suspended",
-  "frozen",
-  "void",
-  "voided",
-]);
-const _PILL_WARN_VALS = new Set([
-  "pending",
-  "PENDING",
-  "pending_approval",
-  "draft",
-  "DRAFT",
-  "requested",
-  "retrying",
-  "open",
-  "OPEN",
-]);
-const _PILL_INFO_VALS = new Set([
-  "in_progress",
-  "IN_PROGRESS",
-  "confirmed",
-  "approved",
-  "APPROVED",
-  "processing",
-]);
-const _PILL_OK_VALS = new Set([
-  "completed",
-  "COMPLETED",
-  "done",
-  "active",
-  "ACTIVE",
-  "closed",
-  "succeeded",
-  "SUCCEEDED",
-]);
-
-export function semanticPillClass(fieldName, rawVal) {
-  if (fieldName !== "status" && fieldName !== "priority") return "";
-  const s = String(rawVal ?? "").trim();
-  if (!s) return "";
-  if (_PILL_DANGER_VALS.has(s) || _PILL_DANGER_VALS.has(s.toLowerCase())) return "oo-pill oo-pill-danger";
-  if (_PILL_WARN_VALS.has(s) || _PILL_WARN_VALS.has(s.toLowerCase())) return "oo-pill oo-pill-warn";
-  if (_PILL_INFO_VALS.has(s) || _PILL_INFO_VALS.has(s.toLowerCase())) return "oo-pill oo-pill-info";
-  if (_PILL_OK_VALS.has(s) || _PILL_OK_VALS.has(s.toLowerCase())) return "oo-pill oo-pill-ok";
-  return "oo-pill oo-pill-muted";
-}
-
-function _extractNumericAmount(v) {
-  if (typeof v === "number" && Number.isFinite(v)) return v;
-  if (v && typeof v === "object" && typeof v.amount === "number" && Number.isFinite(v.amount)) return v.amount;
-  return null;
-}
-
-function filterRedundantAliasColumns(cols, rows) {
-  if (!Array.isArray(cols) || cols.length < 2 || !Array.isArray(rows) || rows.length === 0) return cols;
-  const hasAmountTotal = cols.some((c) => c.name === "amount_total");
-  if (!hasAmountTotal) return cols;
-  return cols.filter((c) => {
-    if (c.name !== "price") return true;
-    const identical = rows.every((r) => {
-      const a = _extractNumericAmount(r.price);
-      const b = _extractNumericAmount(r.amount_total);
-      return a !== null && b !== null && Math.abs(a - b) < 1e-6;
-    });
-    return !identical;
-  });
-}
-
-export const DIFF_OP_LABELS = {
-  CREATE: "新增",
-  UPDATE: "修改",
-  DELETE: "删除",
-};
-
-const WORKITEM_METHOD_LABELS = {
-  start: "开始处理",
-  release: "释放待办",
-  complete: "标记完成",
-  reject: "驳回待办",
-  cancel: "取消待办",
-};
-
-const GENERIC_METHOD_LABELS = {
-  confirm: "确认",
-  cancel: "取消",
-  approve: "审批通过",
-  reject: "驳回",
-  close: "关闭",
-  void: "作废",
-  start: "开始",
-  complete: "完成",
-};
-
-const ENUM_VALUE_FIELDS = new Set([
-  "status",
-  "priority",
-  "org",
-  "decision",
-]);
-
-const LONG_TEXT_FIELD_RE = /(description|note|notes|remark|reason|resolution|summary|comment|detail|content)/i;
-
-export function formatActorRole(role) {
-  if (!role) return "";
-  return role === "__public__" ? "公开服务台" : String(role);
-}
-
-export function formatStatus(status, customLabels = null) {
-  if (!status) return "";
-  const s = String(status);
-  if (customLabels && typeof customLabels === "object") {
-    if (customLabels[s]) return String(customLabels[s]);
-    if (customLabels[s.toLowerCase()]) return String(customLabels[s.toLowerCase()]);
-  }
-  return STATUS_LABELS[s] || STATUS_LABELS[s.toLowerCase()] || s;
-}
-
-export function formatSubtitle(subtitle, stateLabels = null) {
-  if (!subtitle) return "";
-  const s = String(subtitle);
-  return s.replace(/当前状态：([A-Za-z0-9_]+)/g, (_m, st) => `当前状态：${formatStatus(st, stateLabels)}`);
-}
-
-/**
- * Derive a concise Chinese label for an action/operation button from its Chinese
- * description (text before `：` / `:` / `。`), falling back cleanly to the name.
- */
-export function formatActionLabel(name, description) {
-  const rawName = String(name || "");
-  const hasDot = rawName.includes(".");
-  const owner = hasDot ? rawName.split(".")[0] : "";
-  const method = hasDot ? rawName.split(".").pop() : rawName;
-  const isWorkItemOwner = owner === "WorkItem" || /WorkOrder$|ApprovalCard$/.test(owner);
-  const desc = String(description || "").trim();
-  if (desc && /[\u4e00-\u9fff]/.test(desc)) {
-    let head = desc.split(/[：:。，,；;\n]/)[0].trim();
-    head = head.replace(/[（(][^）)]*[）)]?/g, "").trim();
-    if (head && head.length <= 24) return head;
-    if (head) return head.slice(0, 23) + "…";
-  }
-  if (COMMON_ACTION_LABELS[rawName]) return COMMON_ACTION_LABELS[rawName];
-  if (COMMON_ACTION_LABELS[method]) return COMMON_ACTION_LABELS[method];
-  if (isWorkItemOwner && WORKITEM_METHOD_LABELS[method]) return WORKITEM_METHOD_LABELS[method];
-  if (GENERIC_METHOD_LABELS[method]) return GENERIC_METHOD_LABELS[method];
-  return rawName;
-}
-
-const CURRENCY_SYMBOLS = { CNY: "¥", RMB: "¥", USD: "$", EUR: "€", HKD: "HK$", GBP: "£", JPY: "¥" };
-const ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
-const DECIMAL_STR_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
-const MONEY_FIELD_RE = /(?:amount|price|credit|balance|limit|fee|cost|paid|allocated|subtotal|revenue|tariff|refund|budget|debit|quota|cap|committed|spent|remaining|available|payable|receivable|total_amount|total_price|total_value|tax_amount|net_amount|gross_amount)/i;
-const COUNT_FIELD_RE = /(?:qty|quantity|count|seats|calls|days|weight|hours|attempts|retries|lines)/i;
-const YEAR_FIELD_RE = /(?:^year$|_year$|^fiscal_year$|^tax_year$|年份|年度|财年)/i;
-const RATE_FIELD_RE = /(?:^rate$|_rate$|^ratio$|税率|比率|利率|折扣率)/i;
-const CODE_OR_ID_FIELD_RE = /(?:^id$|_id$|^code$|_code$|^no$|_no$|account|phone|mobile|iban|card|zip|postal)/i;
-
-function formatDecimalString(rawStr, forceDecimals = false) {
-  const s = String(rawStr ?? "").trim();
-  if (!DECIMAL_STR_RE.test(s)) return s;
-  const neg = s.startsWith("-");
-  const body = neg ? s.slice(1) : s;
-  const dotIdx = body.indexOf(".");
-  let intPart = dotIdx >= 0 ? body.slice(0, dotIdx) : body;
-  let decPart = dotIdx >= 0 ? body.slice(dotIdx + 1) : "";
-  if (forceDecimals) {
-    if (decPart.length === 0) decPart = "00";
-    else if (decPart.length === 1) decPart = `${decPart}0`;
-  }
-  const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  const signed = neg ? `-${withCommas}` : withCommas;
-  return decPart.length > 0 ? `${signed}.${decPart}` : signed;
-}
-
-function formatNumberWithCommas(num, forceDecimals = false) {
-  if (!Number.isFinite(num)) return String(num);
-  const fixed = forceDecimals || !Number.isInteger(num) ? num.toFixed(2) : String(num);
-  return formatDecimalString(fixed, forceDecimals);
-}
-
-function formatIsoTimestampLocal(trimmed) {
-  const m = ISO_TS_RE.exec(trimmed);
-  if (!m) return null;
-  const tz = m[3];
-  if (tz) {
-    const dt = new Date(trimmed);
-    if (!Number.isNaN(dt.getTime())) {
-      const pad = (n) => String(n).padStart(2, "0");
-      return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
-    }
-  }
-  return `${m[1]} ${m[2]}`;
-}
-
-function _parseScaledDecimal(raw, scale = 4) {
-  const s = String(raw ?? "").trim();
-  if (!DECIMAL_STR_RE.test(s)) return null;
-  const neg = s.startsWith("-");
-  const body = neg ? s.slice(1) : s;
-  const [intP, decP = ""] = body.split(".");
-  const padded = (decP + "0".repeat(scale)).slice(0, scale);
-  const big = BigInt(intP) * BigInt(10 ** scale) + BigInt(padded);
-  return neg ? -big : big;
-}
-
-function _formatScaledDecimal(bigVal, scale = 4) {
-  const neg = bigVal < 0n;
-  const abs = neg ? -bigVal : bigVal;
-  const factor = BigInt(10 ** scale);
-  const intPart = abs / factor;
-  const fracRaw = String(abs % factor).padStart(scale, "0");
-  // Round half-up to 2 decimals for display
-  const roundFactor = BigInt(10 ** Math.max(0, scale - 2));
-  const cents = (abs + roundFactor / 2n) / roundFactor;
-  const cInt = cents / 100n;
-  const cFrac = String(cents % 100n).padStart(2, "0");
-  const str = `${neg ? "-" : ""}${cInt}.${cFrac}`;
-  return formatDecimalString(str, true);
-}
-
-export function formatValue(val, fieldName = "", fieldLabel = "") {
-  if (val === null || val === undefined) return "—";
-  if (val === "") return "（空）";
-  if (typeof val === "boolean") return val ? "是" : "否";
-  const fnStr = String(fieldName || "");
-  const flStr = String(fieldLabel || "");
-  const isYearField = YEAR_FIELD_RE.test(fnStr) || YEAR_FIELD_RE.test(flStr);
-  const isMoneyField = MONEY_FIELD_RE.test(fnStr) && !COUNT_FIELD_RE.test(fnStr) && !RATE_FIELD_RE.test(fnStr);
-  if (typeof val === "number") {
-    if (isYearField) return String(val);
-    if (isMoneyField) return formatNumberWithCommas(val, true);
-    if (Math.abs(val) >= 1000) return formatNumberWithCommas(val, false);
-    return String(val);
-  }
-  if (typeof val === "string") {
-    const trimmed = val.trim();
-    const tsFmt = formatIsoTimestampLocal(trimmed);
-    if (tsFmt) return tsFmt;
-    if (DECIMAL_STR_RE.test(trimmed) && !CODE_OR_ID_FIELD_RE.test(fnStr)) {
-      if (isYearField) return trimmed;
-      if (isMoneyField) return formatDecimalString(trimmed, true);
-      if (trimmed.includes(".")) {
-        return RATE_FIELD_RE.test(fnStr) ? trimmed : formatDecimalString(trimmed, true);
-      }
-    }
-    return val;
-  }
-  if (typeof val === "object" && !Array.isArray(val)) {
-    if ((typeof val.amount === "number" || typeof val.amount === "string") && typeof val.currency === "string") {
-      const sym = CURRENCY_SYMBOLS[val.currency.toUpperCase()] || `${val.currency} `;
-      const amtFmt =
-        typeof val.amount === "string"
-          ? formatDecimalString(val.amount, true)
-          : formatNumberWithCommas(val.amount, true);
-      return `${sym}${amtFmt}`;
-    }
-    if (Object.keys(val).length === 0) return "—";
-    try {
-      return JSON.stringify(val);
-    } catch {
-      return String(val);
-    }
-  }
-  if (Array.isArray(val)) {
-    if (val.length === 0) return "—";
-    if (val.every((x) => x && typeof x === "object" && !Array.isArray(x))) {
-      const summaries = val.map((item, idx) => {
-        const parts = Object.entries(item)
-          .filter(([, v]) => v !== null && v !== undefined && v !== "")
-          .slice(0, 4)
-          .map(([k, v]) => formatValue(v, k));
-        return `#${idx + 1} ${parts.join(" · ")}`;
-      });
-      return `${val.length} 条明细：${summaries.join("；")}`;
-    }
-    try {
-      return JSON.stringify(val);
-    } catch {
-      return String(val);
-    }
-  }
-  return String(val);
-}
-
-function isHiddenNoiseField(name, val) {
-  if (name === "rls_scope" || name === "_entity_type") return true;
-  if (name === "result_payload" && (val === null || val === undefined || val === "" || (typeof val === "object" && Object.keys(val).length === 0))) {
-    return true;
-  }
-  if (name === "payload" && (val === null || val === undefined || val === "" || typeof val === "object")) {
-    return true;
-  }
-  return false;
-}
-
-export function orderedParamEntries(params, inputSchema) {
-  const entries = [];
-  const seen = new Set();
-  const props =
-    inputSchema && inputSchema.properties && typeof inputSchema.properties === "object"
-      ? Object.keys(inputSchema.properties)
-      : [];
-  for (const k of props) {
-    if (Object.prototype.hasOwnProperty.call(params, k)) {
-      entries.push([k, params[k]]);
-      seen.add(k);
-    }
-  }
-  for (const [k, v] of Object.entries(params || {})) {
-    if (!seen.has(k)) entries.push([k, v]);
-  }
-  return entries;
-}
-
-export function resolveArrayItemObjectSchema(propSchema, rootSchema) {
-  if (!propSchema || typeof propSchema !== "object") return null;
-  let arrSchema = propSchema;
-  if (arrSchema.type !== "array" && Array.isArray(arrSchema.anyOf)) {
-    const found = arrSchema.anyOf.find((s) => s && s.type === "array");
-    if (found) arrSchema = found;
-  }
-  if (arrSchema.type !== "array" || !arrSchema.items || typeof arrSchema.items !== "object") return null;
-  let itemSchema = arrSchema.items;
-  if (typeof itemSchema.$ref === "string") {
-    const refName = itemSchema.$ref.split("/").pop();
-    const defs = (rootSchema && (rootSchema.$defs || rootSchema.definitions)) || {};
-    if (refName && defs[refName] && typeof defs[refName] === "object") {
-      itemSchema = defs[refName];
-    }
-  }
-  if (itemSchema && itemSchema.properties && typeof itemSchema.properties === "object" && Object.keys(itemSchema.properties).length > 0) {
-    return itemSchema;
-  }
-  return null;
-}
-
-export function resolvePropType(propSchema) {
-  if (!propSchema || typeof propSchema !== "object") return "string";
-  if (Array.isArray(propSchema["x-oo-options"]) && propSchema["x-oo-options"].length > 0) return "ref_select";
-  if (Array.isArray(propSchema.enum) && propSchema.enum.length > 0) return "enum";
-  if (propSchema.format === "decimal") return "decimal";
-  if (propSchema.type) return String(propSchema.type);
-  if (Array.isArray(propSchema.anyOf)) {
-    const hasNum = propSchema.anyOf.some((s) => s && s.type === "number");
-    const hasPatternStr = propSchema.anyOf.some((s) => s && s.type === "string" && typeof s.pattern === "string");
-    if (hasNum && hasPatternStr) return "decimal";
-    const nonNull = propSchema.anyOf.find((s) => s && s.type && s.type !== "null");
-    if (nonNull) return String(nonNull.type);
-  }
-  return "string";
-}
-
-export function inferSchemaFromParams(params) {
-  const props = {};
-  const req = [];
-  if (!params || typeof params !== "object") {
-    return { type: "object", properties: props, required: req };
-  }
-  for (const [k, v] of Object.entries(params)) {
-    let tp = "string";
-    if (typeof v === "boolean") tp = "boolean";
-    else if (typeof v === "number") tp = Number.isInteger(v) ? "integer" : "number";
-    else if (v && typeof v === "object") tp = Array.isArray(v) ? "array" : "object";
-    props[k] = { type: tp, title: k };
-    req.push(k);
-  }
-  return { type: "object", properties: props, required: req };
-}
-
-/**
- * Extract an ``oo.card/v1`` object (and optional sessions list) from an MCP
- * ``CallToolResult`` (either ``structuredContent`` or text JSON fallback).
- */
-export function extractToolPayload(toolResult) {
-  if (!toolResult || typeof toolResult !== "object") {
-    return { ok: false, card: null, sessions: null, data: null, error: null };
-  }
-  let raw = toolResult.structuredContent;
-  if (!raw && Array.isArray(toolResult.content)) {
-    const txtBlock = toolResult.content.find((c) => c && c.type === "text" && typeof c.text === "string");
-    if (txtBlock) {
-      try {
-        raw = JSON.parse(txtBlock.text);
-      } catch {
-        raw = null;
-      }
-    }
-  }
-  if (!raw || typeof raw !== "object") {
-    return { ok: !toolResult.isError, card: null, sessions: null, data: null, error: null };
-  }
-
-  const data = raw.data && typeof raw.data === "object" ? raw.data : raw;
-  let card = null;
-  if (raw.card && raw.card.schema === CARD_SCHEMA) {
-    card = raw.card;
-  } else if (data.card && data.card.schema === CARD_SCHEMA) {
-    card = data.card;
-  } else if (raw.schema === CARD_SCHEMA) {
-    card = raw;
-  }
-
-  const sessions = Array.isArray(data.sessions) ? data.sessions : null;
-  const error =
-    raw.ok === false
-      ? { code: raw.error || "ERROR", message: raw.message || "操作失败" }
-      : null;
-
-  return {
-    ok: raw.ok !== false && !toolResult.isError,
-    card,
-    sessions,
-    data,
-    error,
-  };
-}
-
-export function buildSyncMessage(card) {
-  const actor = card.actor || {};
-  const p = card.payload || {};
-  const rLabels = p.role_labels && typeof p.role_labels === "object" ? p.role_labels : {};
-  const roleDisplay = (p.role && p.role.display_name) || formatRoleLabel(actor.role, rLabels) || "当前岗位";
-  const ontoDisplay = card.ontology_label || p.ontology_label || card.ontology || "当前业务";
-  const scope = `${ontoDisplay} · ${roleDisplay}`;
-  const phase = p.phase || "";
-  const targetName = (p.target && p.target.name) || card.title || "当前操作";
-
-  if (p.error || phase === "rejected") {
-    const code = (p.error && p.error.code) || "RULE_REJECTED";
-    const msg = (p.error && p.error.message) || "触发业务规则拦截";
-    return `我在卡片中执行「${targetName}」时被业务规则拦截：[${code}] ${msg}（${scope}），请帮我分析原因并告诉我下一步该怎么处理。`;
-  }
-  if (phase === "dry_run_preview") {
-    return `我已在卡片中完成「${targetName}」的沙盘试算预览（${scope}），请结合试算结果继续。`;
-  }
-  if (phase === "committed") {
-    const ret = p.return_value !== null && p.return_value !== undefined ? `，返回：${formatValue(p.return_value)}` : "";
-    return `我已在卡片中提交「${targetName}」并生效${ret}（${scope}），请结合最新业务状态继续。`;
-  }
-  if (phase === "readonly_result") {
-    return `我已在卡片中完成「${targetName}」查询（${scope}），请结合查询结果继续。`;
-  }
-  return `我当前在卡片中查看「${card.title || "业务卡片"}」（${scope}），请结合最新业务状态继续。`;
-}
-
-function splitServiceTarget(targetName) {
-  const s = String(targetName || "");
-  const dot = s.indexOf(".");
-  if (dot > 0 && dot < s.length - 1) {
-    return { service: s.slice(0, dot), operation: s.slice(dot + 1) };
-  }
-  return { service: s, operation: s };
-}
 
 export function createM0CardController({ root, doc, bridge }) {
   const documentRef = doc || root.ownerDocument || globalThis.document;
@@ -648,7 +128,15 @@ export function createM0CardController({ root, doc, bridge }) {
     const bar = renderPendingRemoteBar(
       el,
       state,
-      (c) => { state.isFormDirty = false; state.pendingRemoteCard = null; pushCard(c); },
+      (c) => {
+        if (typeof state.pendingRemoteFocusSeq === "number" && state.pendingRemoteFocusSeq > (state.focusSeq || 0)) {
+          state.focusSeq = state.pendingRemoteFocusSeq;
+        }
+        state.pendingRemoteFocusSeq = 0;
+        state.isFormDirty = false;
+        state.pendingRemoteCard = null;
+        pushCard(c);
+      },
       () => { state.pendingRemoteCard = null; refreshDirtyGuardBar(); }
     );
     if (bar) dirtyGuardHost.appendChild(bar);
@@ -1000,21 +488,39 @@ export function createM0CardController({ root, doc, bridge }) {
           ) || null;
         const summaryLine = el("div", "oo-line-summary", "");
 
+        const currencySym = resolveCurrencySymbol(init.currency || (fschema && fschema["x-oo-currency"]) || "");
         const updateLineSummary = () => {
           if (rowEntries.length === 0) {
             summaryLine.textContent = "共 0 行明细";
             return;
           }
           if (qtyKey && priceKey) {
-            let totalScaled = 0n;
+            let amtScaled = 0n;
+            let taxScaled = 0n;
             for (const re of rowEntries) {
               const q = _parseScaledDecimal(re.cellCtrls.get(qtyKey)?.ctrl?.value ?? "0", 4);
               const p = _parseScaledDecimal(re.cellCtrls.get(priceKey)?.ctrl?.value ?? "0", 4);
+              let lineScaled = 0n;
               if (q !== null && p !== null && q > 0n && p > 0n) {
-                totalScaled += (q * p) / 10000n;
+                lineScaled = (q * p) / 10000n;
+                amtScaled += lineScaled;
+              }
+              if (taxKey) {
+                const t = _parseScaledDecimal(re.cellCtrls.get(taxKey)?.ctrl?.value ?? "0", 4);
+                if (t !== null) taxScaled += t;
+              } else if (taxRateKey && lineScaled > 0n) {
+                const r = _parseScaledDecimal(re.cellCtrls.get(taxRateKey)?.ctrl?.value ?? "0", 4);
+                if (r !== null && r > 0n) {
+                  taxScaled += (lineScaled * r + 5000n) / 10000n;
+                }
               }
             }
-            summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：¥${_formatScaledDecimal(totalScaled, 4)}`;
+            if (taxKey || taxRateKey) {
+              const grand = amtScaled + taxScaled;
+              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 不含税合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)} · 预估税额：${currencySym}${_formatScaledDecimal(taxScaled, 4)} · 价税合计：${currencySym}${_formatScaledDecimal(grand, 4)}`;
+            } else {
+              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)}`;
+            }
           } else if (amountKey) {
             let amtScaled = 0n;
             let taxScaled = 0n;
@@ -1033,9 +539,9 @@ export function createM0CardController({ root, doc, bridge }) {
             }
             if (taxKey || taxRateKey) {
               const grand = amtScaled + taxScaled;
-              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 不含税合计：¥${_formatScaledDecimal(amtScaled, 4)} · 预估税额：¥${_formatScaledDecimal(taxScaled, 4)} · 价税合计：¥${_formatScaledDecimal(grand, 4)}`;
+              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 不含税合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)} · 预估税额：${currencySym}${_formatScaledDecimal(taxScaled, 4)} · 价税合计：${currencySym}${_formatScaledDecimal(grand, 4)}`;
             } else {
-              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：¥${_formatScaledDecimal(amtScaled, 4)}`;
+              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)}`;
             }
           } else {
             summaryLine.textContent = `共 ${rowEntries.length} 行明细`;
@@ -1125,7 +631,12 @@ export function createM0CardController({ root, doc, bridge }) {
           updateLineSummary();
         };
 
-        const isOptionalArray = !requiredSet.has(fname) || (Array.isArray(fschema.default) && fschema.default.length === 0);
+        const isNullableArr = Array.isArray(fschema.anyOf) && fschema.anyOf.some((s) => s && s.type === "null");
+        const isOptionalArray =
+          !requiredSet.has(fname) ||
+          isNullableArr ||
+          fschema.default === null ||
+          (Array.isArray(fschema.default) && fschema.default.length === 0);
         const seedRows = Array.isArray(rawInit) && rawInit.length > 0 ? rawInit : isOptionalArray ? [] : [{}];
         for (const sr of seedRows) addLineRow(sr && typeof sr === "object" ? sr : {});
         updateLineSummary();
@@ -1148,7 +659,8 @@ export function createM0CardController({ root, doc, bridge }) {
         controls.set(fname, {
           ctrl: editorWrap,
           ftype: "object_array",
-          required: requiredSet.has(fname),
+          required: requiredSet.has(fname) && !isOptionalArray,
+          optional: isOptionalArray,
           label: fieldTitle,
           rowEntries,
         });
@@ -1331,9 +843,13 @@ export function createM0CardController({ root, doc, bridge }) {
         if (meta.ftype === "object_array") {
           const arrOut = [];
           for (let rIdx = 0; rIdx < meta.rowEntries.length; rIdx += 1) {
+            const cellEntries = [...meta.rowEntries[rIdx].cellCtrls.entries()];
+            if (meta.optional && cellEntries.every(([, sm]) => String(sm.ctrl.value ?? "").trim() === "")) {
+              continue;
+            }
             const rowObj = {};
             let rowHasAny = false;
-            for (const [subK, sm] of meta.rowEntries[rIdx].cellCtrls.entries()) {
+            for (const [subK, sm] of cellEntries) {
               const sRaw = String(sm.ctrl.value ?? "").trim();
               if (sRaw === "") {
                 if (sm.required) {
@@ -2096,7 +1612,7 @@ export function createM0CardController({ root, doc, bridge }) {
       if (wi.claimed_by) top.appendChild(el("span", "oo-badge oo-badge-warn", `认领人：${wi.claimed_by_label || wi.claimed_by}`));
       box.appendChild(top);
       if (wi.summary) box.appendChild(el("div", "", wi.summary));
-      renderPayloadKv(box, wi.payload, wi.result_field_labels);
+      renderPayloadKv(box, wi.payload, wi.payload_field_labels || wi.result_field_labels);
       if (Array.isArray(wi.actions) && wi.actions.length > 0) {
         const bar = el("div", "oo-actions");
         const qBtn = buildQuickApproveButton(el, wi, card.session_id || state.activeSessionId, invokeServerTool);
@@ -2250,7 +1766,10 @@ export function createM0CardController({ root, doc, bridge }) {
           kRow.appendChild(el("span", "oo-badge", `关联 ${refDisp}`));
         }
         kv.appendChild(kRow);
-        const sbSync = formatSandboxSyncDisplay(card.mode, f.name, f.value);
+        const entStatusVal =
+          (p.fsm && p.fsm.current) ||
+          ((Array.isArray(p.fields) && p.fields.find((x) => x && x.name === "status")?.value) || "");
+        const sbSync = formatSandboxSyncDisplay(card.mode, f.name, f.value, entStatusVal);
         const valDisplay = sbSync
           ? sbSync.text
           : f.display_value
@@ -2893,7 +2412,8 @@ export function createM0CardController({ root, doc, bridge }) {
                 const up = ln.unit_price ?? ln.price ?? "";
                 const amt = ln.line_amount ?? ln.amount ?? "";
                 if (q !== "" && up !== "") {
-                  return `${name} × ${q} @ ¥${up}${amt !== "" ? ` = ¥${amt}` : ""}`;
+                  const obSym = resolveCurrencySymbol(ln.currency || ob.params.currency || "");
+                  return `${name} × ${q} @ ${obSym}${up}${amt !== "" ? ` = ${obSym}${amt}` : ""}`;
                 }
                 return Object.entries(ln).slice(0, 4).map(([lk, lv]) => `${formatFieldLabel(lk, obParamLabels[lk] || "")}:${lv}`).join(" ");
               });
@@ -3240,8 +2760,12 @@ export function createM0CardController({ root, doc, bridge }) {
     markFormDirty: (v) => { state.isFormDirty = Boolean(v); },
     setHostOptions: (opts) => { if (opts && typeof opts.hideSessionBar === "boolean") { state.hideSessionBar = opts.hideSessionBar; render(); } },
     setLoading(text) {
-      state.loadingText = text || "正在加载...";
-      render();
+      state.loadingText = text || "";
+      if (bannerHost && (state.isFormDirty || state.currentCard)) {
+        refreshBannerBar();
+      } else {
+        render();
+      }
     },
     applyToolResult(toolResult) {
       const parsed = extractToolPayload(toolResult);

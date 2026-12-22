@@ -354,7 +354,10 @@ class ProcurementDirector(Role):
   - `list[MyValue]` 等服务入参可直接使用标准库 `Annotated` + `openontology.field(description="采购明细行")`（例如 `lines: Annotated[list[OrderLineInput], field(description="采购明细行")]`），无需导入任何第三方库，表单区域标题自动渲染为中文；
   - `field(primary_key=True, auto_generate=True, id_prefix="PO-{YYYY}-")` 支持动态年份/月份占位符（`{YYYY}`、`{YY}`、`{MM}`，按虚拟时钟计算）；在 `@op` / `@action` 内推荐直接调用 **`tx.generate_id(PurchaseOrder)`** 获取跨全表不撞号的顺序编号；
   - 实体字段原生支持精确金额类型 **`Decimal`**（`from decimal import Decimal`，SQLite 自动保精度落盘与读回）；
-  - 领域专有状态或枚举值可通过 `field(..., choice_labels={"in_stock": "在库", "quarantined": "隔离冻结"})` 或实体类属性 `__state_labels__: ClassVar[dict[str, str]] = {...}` 声明行业中文名，自动同步生效于 Mermaid 蓝图与 M0 三卡片。
+  - 领域专有状态或枚举值可通过 `field(..., choice_labels={"in_stock": "在库", "quarantined": "隔离冻结"})` 或实体类属性 `__state_labels__: ClassVar[dict[str, str]] = {...}` 声明行业中文名，自动同步生效于 Mermaid 蓝图与 M0 四卡片。
+- **条件外键筛选（`Ref.where`）与上下文安全选价（`Ref.with_price`）**：
+  - 当业务参数需要只展示符合特定条件的引用对象（例如采购单只选合作中供应商、销售单只选在售商品）时，使用 **`Ref.where(Partner, partner_type="supplier", status="active")`**，前端下拉框会自动过滤候选项；
+  - 当同一标的实体同时拥有采购成本价、销售指导价、脱敏底价（`masked=True`）时，系统会按当前动作/服务上下文自动匹配采购价或销售价并**严格屏蔽脱敏列与底价列**（防止销售表单误填或侧信道暴露成本/底价）；也可用 **`Ref.with_price(Product, "guide_price", status="active")`** 显式钉死选价列，或传 `price_field=""` 禁用自动带价。
 - **获取当前操作人上下文（`actor: Actor` 注入）**：
   - 任何 `@action` 或 `@op` 只要在方法签名中声明 `actor: Actor` 参数，内核就会自动注入当前受控调用方（`actor.actor_id`、`actor.role`、`actor.rls_tags`），无需硬编码 `from_role` 或操作人。
 - **脱敏字段与出站 `WorkItem.payload` 安全红线**：
@@ -625,13 +628,17 @@ rt.bind(dom.SupplierPortalAgent, supplier_adapter)
 
 ### 3.5 AI-FDE 验真闭环（`openontology_fde` MCP）
 
-完成 `runtime/<biz>_runtime.py` 后，按顺序通过以下 5 项体检（参数一律传绝对路径）：
+完成 `runtime/<biz>_runtime.py` 后，按顺序通过以下 6 项体检（参数一律传绝对路径）：
 
 1. **`list_unbound_targets(runtime_module)`**：列出所有尚未绑定的内部 `Role`、外部 `ServiceInterface` 与 `AgentInterface`。
 2. **`verify_wiring(runtime_module)`**：静态校验所有绑定完备性、人类/AI 岗位装配、已挂接公开网关与持久化参数支持。
 3. **`verify_sync_adapter(runtime_module, ...)`**：实测双向同步上行、死信脏行隔离（返回 `dead_lettered` 与脱敏后的 `failed_rows`）及回声抑制（第二次重复拉取变更数为 0）。
 4. **`verify_push_flow(runtime_module, steps=[...], advance_clock_seconds=..., advance_hours=...)`**：端到端验证「写动作 → Post-Commit 自动推送 `WorkItem` → 虚拟时钟推进 → 状态闭环」；任一步骤异常或任一 `dispatch_log` 外发 `FAILED` 均立即返回 `passed=False`（除非显式测试 503 故障传入 `allow_dispatch_failures=True`），并自动折叠空跑心跳日志。
 5. **`inspect_ledger(runtime_module)`**：核查不可篡改审计账本，确认默认查询视图对 `masked=True` 敏感字段严格脱敏，零明文泄露。
+6. **`verify_differential_falsification(runtime_module, steps=..., db_path=..., require_probe=True)`**：波普尔覆盖率引导差分证伪与外部物理落盘对账门禁（`CORROBORATED` / `FALSIFIED`）：
+   - 在 `runtime/<biz>_runtime.py` 中导出 **`build_reconciliation_probe(rt)`**，返回 `SQLiteFootprintProbe(ext_db_path, snapshot_m0_fn=..., expected_tables=(...))` 或 `CallableSnapshotProbe(snapshot_m0_fn=..., brain_aggregates_fn=..., physical_snapshot_fn=..., expected_tables=(...))`（均从 `openontology.runtime` 导入）；其中 `snapshot_m0_fn` 返回的字典键支持两种形式：**实体类名**（映射到规范字典列表，与本体同实体逐行比对）以及精确保留键 **`"__aggregates__"`**（映射到 `{指标名: 外部值}`，与 `brain_aggregates_fn(rt)` 逐项比对；切勿误写为 `"aggregates"` 或扁平键，未知键会被证伪器显式报错拦截）；
+   - 当存在真实外部系统对接且传入 **`require_probe=True`** 时，缺失探针将被直接以 `MISSING_RECONCILIATION_PROBE` 硬拦截；
+   - 自动串联：覆盖率引导 BFS 动作/状态边探索 + 越权角色/非法状态红队攻击 + 外部物理库表写足迹（`ΔS_ext`）与双世界同态总账对账 + `ontology_outbox` 零静默失败检查，并输出完整的动作/状态边/`WorkItem` 覆盖率 X 光报告（也可独立调 `analyze_ledger_coverage(rt)`）。
 
 ---
 
@@ -654,7 +661,11 @@ OpenOntology v4 不再让用户面对成百上千个静态 ERP 菜单，而是�
 | | **外周任务收件箱（`surface="mailbox"`）** | 绑定自有外部终端 `AgentInterface(trust="organ")`（沙盘也支持 `counterparty`）与具体经办人 `actor_id`，打开严格对本体论无知的 **Mailbox 卡片**（仅能收发 `WorkItem`） |
 | | **公开服务台（`surface="public"`）** | 面向外部访客/合作伙伴，只开放 `public=True` 服务与柜台岗位，不暴露内部业务对象 |
 
-> **运行态人员名录（`ActorDirectory`）**：具体上岗人员（例如新增两名物业调度员「刘德华」「刘亦菲」、或两名外勤师傅「王师傅」「赵师傅」）属于运行态 IAM 名录，**无需修改业务蓝图 `domain/`**。在已打开的岗位会话中可通过 `world_ops(op="register_actor" | "list_actors" | "update_actor" | "disable_actor")` 登记人员、绑定中文名与数据范围（`rls_tags`）；登记后可直接按中文名（如 `actor_id="刘德华"`）打开对应 Role/Mailbox 卡片，派单与定向指派表单也会自动生成在岗人员下拉框。企业上线后 FDE 可通过 `runtime.bind_actor_directory(...)` 无缝切换到飞书通讯录 / LDAP / Okta。
+> **运行态人员名录（`ActorDirectory`）与双模式身份切换器**：具体上岗人员（例如新增两名物业调度员「刘德华」「刘亦菲」、或多名审批人/外勤终端用户）属于运行态 IAM 名录，**无需修改业务蓝图 `domain/`**。在已打开的岗位会话中可通过 `world_ops(op="register_actor" | "list_actors" | "update_actor" | "disable_actor" | "enable_actor" | "identity_directory")` 管理人员并拉取全量分组名录。
+> - **双模式身份切换器（`OO_M0_SWITCHER_MODE`）**：
+>   - `production`（生产单员工锁定视角）：隐藏顶部切人入口，仅展示当前登录员工与业务，且后端拒绝未授权的切人/切换目录请求；
+>   - `directory`（默认，演示/管理员切换视角）：顶部单行按钮打开分组名录弹层，按「当前业务 · 内部岗位 / 外部终端」分组并按真实身份去重；支持关键字搜索、最近常用（最多 4 人）、**单岗位超过 5 人自动折叠**、共享池与个人待办角标实时展示以及点击后惰性激活会话；其他业务/沙盘隔离收纳防串台。后台自动按 `OO_M0_MAX_WORKERS`（默认 8）执行 LRU 闲置工作进程回收。
+> - **同沙盘世界跨岗位共享**：调用 `open_session(..., mode="sandbox", sandbox_peer_session_id=<已有沙盘 session_id>)` 可让多个内部岗位与外部终端（`surface="mailbox"`）共享同一份隔离沙盘快照，实现零污染全链路多人协同演练；沙盘外发回执明确标识隔离状态（`🧪 沙盘隔离（未外发）`），不与真实外部同步状态混淆。
 
 ### 4.3 四张原生交互卡片详解
 
@@ -668,8 +679,8 @@ OpenOntology v4 不再让用户面对成百上千个静态 ERP 菜单，而是�
 #### 2. 任务收件箱卡片（Mailbox Card · 面向外周 `AgentInterface`）
 面向不需要理解内部本体论结构的自有外部终端经办人（如外勤维修工、仅做审批签字的负责人），通过 `open_session(surface="mailbox", role="<AgentInterface>", actor_id="<具体经办人>")` 打开：
 - **严格对本体论无知**：物理禁止查询内部业务对象、调用内部领域动作或只读服务，只展示推送给该终端的任务信封（摘要 + 业务载荷）。
-- **双页签视图**：「待办任务（公共池认领 + 定向给我的任务）」与「我的已办（本人已提交的完工/拒单历史）」。
-- **与飞书/企微平级渲染**：若 `WorkItem` 子类声明了 `__result_model__` 结构化回执模型，点击「提交完工回执」直接弹出带校验的结构化表单；后续上线时 FDE 可基于同一份 `WorkItem` 协议无缝切到飞书交互卡片，`domain/` 一行不改。
+- **双页签视图与自动刷新**：「待办任务（公共池认领 + 定向给我的任务）」与「我的已办（本人已提交的完工/拒单历史）」，支持多人视图下按经办人筛选；从其他岗位切入 Mailbox 卡片时自动拉取最新待办，无需手工刷新。
+- **与飞书/企微平级渲染及一键同意**：若 `WorkItem` 子类声明了 `__result_model__` 结构化回执模型，点击「提交完工回执」直接弹出带校验的结构化表单；对于含审批结论布尔/选择字段的简单审批待办，额外提供 **`⚡ 一键同意`** 快捷动作减少重复填写；后续上线时 FDE 可基于同一份 `WorkItem` 协议无缝切到飞书交互卡片，`domain/` 一行不改。
 
 #### 3. 业务对象卡片（Entity Card）
 - **列表视图**：

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -37,6 +38,7 @@ from pydantic import BaseModel
 from ..dsl import Actor, Entity, Ontology, WorkItem
 from ..errors import OpenOntologyError, PermissionDeniedError
 from .engine import OntologyRuntime
+from .security import collect_masked_fields, redact_masked_data, sanitize_error_message
 
 VerdictKind = Literal["CORROBORATED", "FALSIFIED"]
 
@@ -51,16 +53,30 @@ def _short_zh(doc: str | None, fallback: str) -> str:
     return txt or fallback
 
 
+_NUMERIC_STR_RE = re.compile(r"^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?$")
+
+
 def _norm_compare(val: Any) -> Any:
+    if val is None or isinstance(val, bool):
+        return val
     if isinstance(val, Decimal):
-        return val.quantize(Decimal("0.01"))
-    if isinstance(val, float):
+        n = val.normalize()
+        return Decimal("0") if n == 0 else n
+    if isinstance(val, (int, float)):
         try:
-            return Decimal(str(val)).quantize(Decimal("0.01"))
+            n = Decimal(str(val)).normalize()
+            return Decimal("0") if n == 0 else n
         except InvalidOperation:
-            return round(val, 2)
-    if isinstance(val, int) and not isinstance(val, bool):
-        return Decimal(val).quantize(Decimal("0.01"))
+            return val
+    if isinstance(val, str):
+        s = val.strip()
+        if s and _NUMERIC_STR_RE.fullmatch(s):
+            try:
+                n = Decimal(s).normalize()
+                return Decimal("0") if n == 0 else n
+            except InvalidOperation:
+                pass
+        return val
     return val
 
 
@@ -79,7 +95,14 @@ class ExternalSnapshotProbe(Protocol):
 
 
 class CallableSnapshotProbe:
-    """Ergonomic probe wrapper for HTTP/REST/ERP external systems (e.g. Huaxia ERP, Feishu, SaaS APIs)."""
+    """Ergonomic probe wrapper for HTTP/REST/SQL external systems.
+
+    ``snapshot_m0_fn`` must return a mapping whose keys are either:
+    - Registered ``Entity`` class names mapping to sequences of canonical row dicts, and/or
+    - The reserved key ``"__aggregates__"`` mapping metric names to expected values (compared
+      against ``brain_aggregates_fn(runtime)``). Any unrecognized top-level key is flagged as
+      a ``HOMOMORPHISM_MISMATCH`` rather than silently ignored.
+    """
 
     def __init__(
         self,
@@ -148,9 +171,14 @@ class SQLiteFootprintProbe:
             ]
             out: dict[str, dict[str, Any]] = {}
             for tbl in tables:
-                rows = [dict(r) for r in conn.execute(f'SELECT * FROM "{tbl}"').fetchall()]
+                safe_tbl = tbl.replace('"', '""')
+                rows = [dict(r) for r in conn.execute(f'SELECT * FROM "{safe_tbl}"').fetchall()]
+                canonical_rows = sorted(
+                    rows,
+                    key=lambda r: json.dumps(r, ensure_ascii=False, sort_keys=True, default=str),
+                )
                 digest = hashlib.sha256(
-                    json.dumps(rows, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+                    json.dumps(canonical_rows, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
                 ).hexdigest()[:16]
                 out[tbl] = {"row_count": len(rows), "digest": digest}
             return out
@@ -314,21 +342,66 @@ def _reconcile_brain_vs_external(
     mismatches: list[dict[str, Any]] = []
     admin_sdk = runtime.osdk(Actor(actor_id="__falsifier__", role="admin", unmasked=True))
     id_fields = getattr(probe, "id_fields", {}) or {}
+    by_ent_masked, all_masked = collect_masked_fields(runtime.ontology)
+    lower_all_masked = {m.lower() for m in all_masked}
+    stored_sens = runtime._collect_stored_masked_values()
+
+    def _redact_report_obj(obj: Any, *, entity_type: str | None = None) -> Any:
+        if not all_masked and not stored_sens:
+            return obj
+        return redact_masked_data(
+            obj,
+            masked_keys=all_masked,
+            by_entity=by_ent_masked,
+            entity_type=entity_type,
+            sensitive_values=stored_sens,
+            match_sensitive_tokens=True,
+        )
+
+    # 0. Reject unknown top-level snapshot keys and missing "__aggregates__" when brain_aggregates_fn is configured
+    for raw_key in ext_snap.keys():
+        if raw_key != "__aggregates__" and raw_key not in runtime.ontology.entities:
+            mismatches.append(
+                {
+                    "scope": "unknown_snapshot_key",
+                    "key": str(raw_key),
+                    "brain_value": sorted(runtime.ontology.entities.keys()),
+                    "external_value": str(raw_key),
+                    "message": (
+                        f"snapshot_m0() returned unrecognized key {raw_key!r}; expected a registered Entity name "
+                        "or reserved key '__aggregates__'."
+                    ),
+                }
+            )
 
     # 1. Aggregate reconciliation (e.g. total inventory qty, total account balance, document count)
     ext_aggs = ext_snap.get("__aggregates__")
+    has_brain_agg_fn = getattr(probe, "_brain_aggregates_fn", None) is not None
+    if has_brain_agg_fn and (not isinstance(ext_aggs, Mapping) or not ext_aggs):
+        mismatches.append(
+            {
+                "scope": "missing_aggregates_key",
+                "metric": "__aggregates__",
+                "brain_value": "configured",
+                "external_value": None,
+                "message": "Probe configured brain_aggregates_fn but snapshot_m0() omitted reserved key '__aggregates__'.",
+            }
+        )
     if isinstance(ext_aggs, Mapping) and ext_aggs:
         brain_aggs = probe.brain_aggregates(runtime) if hasattr(probe, "brain_aggregates") else {}
         for metric, ext_val in ext_aggs.items():
             brain_val = brain_aggs.get(metric)
             if _norm_compare(brain_val) != _norm_compare(ext_val):
+                m_is_masked = str(metric).lower() in lower_all_masked
                 mismatches.append(
-                    {
-                        "scope": "aggregate",
-                        "metric": str(metric),
-                        "brain_value": brain_val,
-                        "external_value": ext_val,
-                    }
+                    _redact_report_obj(
+                        {
+                            "scope": "aggregate",
+                            "metric": str(metric),
+                            "brain_value": "***" if m_is_masked else brain_val,
+                            "external_value": "***" if m_is_masked else ext_val,
+                        }
+                    )
                 )
 
     # 2. Per-entity canonical record comparison
@@ -338,6 +411,7 @@ def _reconcile_brain_vs_external(
         if not isinstance(ext_rows, Sequence):
             continue
         ecls = runtime.ontology.entities[ename]
+        ent_masked_lower = {m.lower() for m in by_ent_masked.get(ename, set())}
         pk_field = str(id_fields.get(ename) or ecls.primary_key_name())
         brain_rows = [p.to_dict() for p in admin_sdk.objects(ecls).limit(5000).all()]
         brain_by_key = {str(r.get(pk_field)): r for r in brain_rows if r.get(pk_field) is not None}
@@ -351,7 +425,7 @@ def _reconcile_brain_vs_external(
                         "scope": "entity_missing_in_brain",
                         "entity": ename,
                         "key": k,
-                        "external_row": erow,
+                        "external_row": _redact_report_obj(erow, entity_type=ename),
                     }
                 )
                 continue
@@ -362,20 +436,29 @@ def _reconcile_brain_vs_external(
                     continue
                 bv = brow.get(fld)
                 if _norm_compare(bv) != _norm_compare(ev):
+                    is_masked_fld = fld.lower() in ent_masked_lower or fld.lower() in lower_all_masked
                     mismatches.append(
-                        {
-                            "scope": "field_mismatch",
-                            "entity": ename,
-                            "key": k,
-                            "field": fld,
-                            "brain_value": bv,
-                            "external_value": ev,
-                        }
+                        _redact_report_obj(
+                            {
+                                "scope": "field_mismatch",
+                                "entity": ename,
+                                "key": k,
+                                "field": fld,
+                                "brain_value": "***" if is_masked_fld else bv,
+                                "external_value": "***" if is_masked_fld else ev,
+                            },
+                            entity_type=ename,
+                        )
                     )
         for k in sorted(set(brain_by_key) - set(ext_by_key)):
             # Only flag records explicitly claiming to be synced if missing from external snapshot
             brow = brain_by_key[k]
-            sync_st = str(brow.get("sync_status") or brow.get("erp_sync_status") or "").lower()
+            sync_st = ""
+            for bkey, bval in brow.items():
+                kl = str(bkey).lower()
+                if (kl == "sync_status" or kl.endswith("_sync_status")) and bval:
+                    sync_st = str(bval).lower()
+                    break
             if sync_st in ("synced", "pushed", "completed", "done"):
                 mismatches.append(
                     {
@@ -465,10 +548,11 @@ def analyze_ledger_coverage(
             pass
         wi_branches[wname] = sorted(seen_st)
 
-    # Outbox + dispatch_log silent failure check
+    # Outbox + dispatch_log silent failure check (always redacted for safe reporting)
     outbox_failures: list[dict[str, Any]] = []
+    stored_sens_cov = runtime._collect_stored_masked_values()
     try:
-        for ob in runtime.outbox_records(mode=None, limit=5000, unmasked=True):
+        for ob in runtime.outbox_records(mode=None, limit=5000, unmasked=False):
             st = str(ob.get("status") or "").upper()
             if st in ("FAILED", "DEAD_LETTER", "ERROR"):
                 outbox_failures.append(
@@ -478,7 +562,10 @@ def analyze_ledger_coverage(
                         "target": ob.get("target"),
                         "operation": ob.get("operation"),
                         "status": st,
-                        "error_message": ob.get("error_message") or "",
+                        "error_message": sanitize_error_message(
+                            str(ob.get("error_message") or ""),
+                            sensitive_values=stored_sens_cov,
+                        ),
                     }
                 )
     except Exception:
@@ -492,7 +579,10 @@ def analyze_ledger_coverage(
                     "item_id": drec.get("item_id"),
                     "to_target": drec.get("to_target"),
                     "status": st,
-                    "error": drec.get("error") or drec.get("message") or "",
+                    "error": sanitize_error_message(
+                        str(drec.get("error") or drec.get("message") or ""),
+                        sensitive_values=stored_sens_cov,
+                    ),
                 }
             )
 
@@ -655,6 +745,84 @@ def _synthesize_valid_params(
     return out
 
 
+def _derive_probe_actor(
+    runtime: OntologyRuntime,
+    role: str,
+    *,
+    prefix: str,
+    entity_cls: type[Entity] | None = None,
+    entity_row: Mapping[str, Any] | None = None,
+) -> Actor:
+    """Construct an Actor with valid tenant ``rls_tags`` (and registered ``actor_id`` when available)."""
+    rls_tags: dict[str, str] = {}
+    if entity_cls is not None and entity_row is not None:
+        for rcol in getattr(entity_cls, "__oo_rls__", ()) or ():
+            val = entity_row.get(rcol)
+            if val is not None and str(val) != "":
+                rls_tags[str(rcol)] = str(val)
+
+    actor_id = f"{prefix}:{role}"
+    try:
+        dir_records = runtime.actors.list(target_name=role, include_disabled=False)
+    except Exception:
+        dir_records = []
+    if dir_records:
+        # Prefer a registered actor whose rls_tags match the target entity row
+        chosen = None
+        for rec in dir_records:
+            rec_tags = {str(k): str(v) for k, v in (getattr(rec, "rls_tags", None) or {}).items() if v}
+            if rls_tags and all(rec_tags.get(k) == v for k, v in rls_tags.items()):
+                chosen = rec
+                break
+        if chosen is None:
+            chosen = dir_records[0]
+        actor_id = str(getattr(chosen, "actor_id", actor_id) or actor_id)
+        for k, v in (getattr(chosen, "rls_tags", None) or {}).items():
+            if v is not None and str(v) != "":
+                rls_tags.setdefault(str(k), str(v))
+
+    if not rls_tags:
+        needed_rls: set[str] = set()
+        for ecls in runtime.ontology.entities.values():
+            needed_rls.update(getattr(ecls, "__oo_rls__", ()) or ())
+        if needed_rls:
+            admin_sdk = runtime.osdk(Actor(actor_id="__rls_seed__", role="admin", unmasked=True))
+            for ecls in runtime.ontology.entities.values():
+                erls = getattr(ecls, "__oo_rls__", ()) or ()
+                if not erls:
+                    continue
+                rows = admin_sdk.objects(ecls).limit(1).all()
+                if rows:
+                    rd = rows[0].to_dict()
+                    for rc in erls:
+                        val = rd.get(rc)
+                        if val is not None and str(val) != "":
+                            rls_tags.setdefault(str(rc), str(val))
+                if needed_rls <= set(rls_tags.keys()):
+                    break
+    return Actor(actor_id=actor_id, role=role, rls_tags=rls_tags)
+
+
+def _action_authorized_roles(runtime: OntologyRuntime, aspec: Any) -> set[str]:
+    """Compute true authorized role set: ``Role.allowed_actions ∪ aspec.roles`` via ``Ontology.is_role_allowed``."""
+    allowed: set[str] = set(aspec.roles or ())
+    for rname, rspec in runtime.ontology.roles.items():
+        if runtime.ontology.is_role_allowed(rname, aspec, role_spec=rspec):
+            allowed.add(rname)
+    return allowed
+
+
+def _is_public_open_action(runtime: OntologyRuntime, aspec: Any) -> bool:
+    if aspec.roles:
+        return False
+    if aspec.service_cls is not None and aspec.method_name is not None:
+        svc_spec = runtime.ontology.services.get(aspec.service_cls.__name__)
+        op_spec = svc_spec.operations.get(aspec.method_name) if svc_spec else None
+        if svc_spec is not None and svc_spec.public and op_spec is not None and op_spec.public:
+            return True
+    return False
+
+
 class DifferentialFalsifier:
     """Popperian Coverage-Guided + Adversarial + Dual-World Homomorphism Falsifier (v4 M2)."""
 
@@ -734,7 +902,11 @@ class DifferentialFalsifier:
                     aspec = runtime.ontology.actions.get(aname)
                     if aspec is None:
                         continue
-                    roles = [r for r in (aspec.roles or ()) if r != "system"]
+                    roles = sorted(
+                        r
+                        for r in _action_authorized_roles(runtime, aspec)
+                        if r not in ("system", "admin", "__public__", "ClockDaemon")
+                    )
                     if not roles:
                         continue
                     pick_role = roles[0]
@@ -754,7 +926,14 @@ class DifferentialFalsifier:
                         if params is None:
                             continue
                         bfs_steps += 1
-                        act_sdk = runtime.osdk(Actor(actor_id=f"bfs:{pick_role}", role=pick_role))
+                        bfs_actor = _derive_probe_actor(
+                            runtime,
+                            pick_role,
+                            prefix="bfs",
+                            entity_cls=aspec.entity_cls,
+                            entity_row=erow,
+                        )
+                        act_sdk = runtime.osdk(bfs_actor)
                         try:
                             act_sdk.actions.invoke(aname, **params)
                             progressed = True
@@ -780,22 +959,40 @@ class DifferentialFalsifier:
         adv_escapes = 0
         dirty_writes = 0
         if run_adversarial:
+            admin_sdk_adv = runtime.osdk(Actor(actor_id="__adv_admin__", role="admin", unmasked=True))
             all_roles = [r for r in runtime.ontology.roles if not runtime.ontology.roles[r].public]
             for aname, aspec in sorted(runtime.ontology.actions.items()):
                 if aspec.entity_cls is not None and issubclass(aspec.entity_cls, WorkItem):
                     continue
-                allowed_roles = set(aspec.roles or ())
-                if not allowed_roles:
+                if _is_public_open_action(runtime, aspec):
                     continue
+                allowed_roles = _action_authorized_roles(runtime, aspec)
                 # Pick a strictly unauthorized role (prefer another declared internal role, else '__unauth_guest__')
                 bad_role = next((r for r in all_roles if r not in allowed_roles), "__unauth_guest__")
                 adv_cases += 1
+                sample_row: dict[str, Any] | None = None
+                if aspec.entity_cls is not None:
+                    found_rows = admin_sdk_adv.objects(aspec.entity_cls).limit(1).all()
+                    if found_rows:
+                        sample_row = found_rows[0].to_dict()
+                adv_params = _synthesize_valid_params(
+                    runtime,
+                    aspec,
+                    entity_row=sample_row,
+                    seq=9000 + adv_cases,
+                )
+                bad_actor = _derive_probe_actor(
+                    runtime,
+                    bad_role,
+                    prefix="adv",
+                    entity_cls=aspec.entity_cls,
+                    entity_row=sample_row,
+                )
                 before_ob = len(runtime.outbox_records(mode=None, limit=5000, unmasked=True))
                 before_dl = len(runtime.dispatch_log)
-                bad_sdk = runtime.osdk(Actor(actor_id=f"adv:{bad_role}", role=bad_role))
+                bad_sdk = runtime.osdk(bad_actor)
                 try:
-                    # Pass minimal dict; authorization check MUST fire before domain mutation
-                    bad_sdk.actions.invoke(aname)
+                    bad_sdk.actions.invoke(aname, **(adv_params or {}))
                     adv_escapes += 1
                     counterexamples.append(
                         FalsificationCounterexample(
@@ -807,9 +1004,27 @@ class DifferentialFalsifier:
                     )
                 except PermissionDeniedError:
                     pass
-                except (OpenOntologyError, ValueError):
-                    # Parameter validation firing before auth is still governed rejection; check zero dirty writes
-                    pass
+                except (OpenOntologyError, ValueError) as exc:
+                    # When we had valid synthesized params and an existing entity row (or standalone action),
+                    # RBAC MUST reject with PermissionDeniedError rather than slipping through to business/param errors.
+                    err_code = str(getattr(exc, "code", "") or "")
+                    if (
+                        adv_params is not None
+                        and (aspec.entity_cls is None or sample_row is not None)
+                        and err_code != "ENTITY_NOT_FOUND"
+                    ):
+                        adv_escapes += 1
+                        counterexamples.append(
+                            FalsificationCounterexample(
+                                kind="ADVERSARIAL_RBAC_NOT_ENFORCED",
+                                severity="P0",
+                                target=aname,
+                                message=(
+                                    f"Unauthorized role {bad_role!r} on {aname} raised {type(exc).__name__}({err_code}) "
+                                    f"instead of PermissionDeniedError"
+                                ),
+                            )
+                        )
                 except Exception as exc:
                     counterexamples.append(
                         FalsificationCounterexample(
@@ -929,6 +1144,27 @@ class DifferentialFalsifier:
                     ),
                 )
             )
+
+        # Final redaction pass over all counterexamples to guarantee zero masked plaintext leaks
+        by_ent_ce, all_masked_ce = collect_masked_fields(runtime.ontology)
+        stored_sens_ce = runtime._collect_stored_masked_values()
+        if all_masked_ce or stored_sens_ce:
+            counterexamples = [
+                FalsificationCounterexample(
+                    kind=ce.kind,
+                    severity=ce.severity,
+                    target=ce.target,
+                    message=sanitize_error_message(ce.message, sensitive_values=stored_sens_ce),
+                    details=redact_masked_data(
+                        dict(ce.details),
+                        masked_keys=all_masked_ce,
+                        by_entity=by_ent_ce,
+                        sensitive_values=stored_sens_ce,
+                        match_sensitive_tokens=True,
+                    ),
+                )
+                for ce in counterexamples
+            ]
 
         verdict: VerdictKind = "FALSIFIED" if counterexamples else "CORROBORATED"
         return DifferentialFalsificationReport(

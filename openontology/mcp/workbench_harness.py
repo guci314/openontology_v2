@@ -13,16 +13,20 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hmac
+import html
 import importlib
 import importlib.util
 import inspect
 import json
+import secrets
 import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from .m0_app import M0_APP_URI
 from .m0_tools import create_m0_mcp_server
@@ -83,6 +87,8 @@ WORKBENCH_HOST_HTML = """<!doctype html>
   </div>
 <script>
 const SCENARIOS = __SCENARIOS_JSON__;
+const CSRF_TOKEN = __CSRF_TOKEN_JSON__;
+const TARGET_ORIGIN = window.location.origin;
 let currentTheme = "light";
 let currentScenarioKey = Object.keys(SCENARIOS)[0];
 let appInitialized = false;
@@ -130,7 +136,8 @@ function makeHostContext() {
 
 async function rpcCallTool(name, args) {
   const resp = await fetch("/rpc", {
-    method: "POST", headers: { "Content-Type": "application/json" },
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-OO-CSRF-Token": CSRF_TOKEN },
     body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: "tools/call", params: { name, arguments: args || {} } })
   });
   const payload = await resp.json();
@@ -144,10 +151,10 @@ async function loadScenario(key) {
   const sc = SCENARIOS[key];
   if (!sc || !appInitialized) return;
   frame.contentWindow.postMessage(
-    { jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: { session_id: sc.session_id } } }, "*"
+    { jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: { session_id: sc.session_id } } }, TARGET_ORIGIN
   );
   const res = await rpcCallTool("open_m0_workbench", { session_id: sc.session_id });
-  frame.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: res }, "*");
+  frame.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: res }, TARGET_ORIGIN);
 }
 
 function renderTabs() {
@@ -168,13 +175,13 @@ themeBtn.addEventListener("click", () => {
   themeBtn.textContent = currentTheme === "light" ? "切换深色主题" : "切换浅色主题";
   if (appInitialized) {
     frame.contentWindow.postMessage(
-      { jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: makeHostContext() }, "*"
+      { jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: makeHostContext() }, TARGET_ORIGIN
     );
   }
 });
 
 window.addEventListener("message", async (ev) => {
-  if (ev.source !== frame.contentWindow) return;
+  if (ev.source !== frame.contentWindow || ev.origin !== TARGET_ORIGIN) return;
   const msg = ev.data;
   if (!msg || msg.jsonrpc !== "2.0") return;
   if (msg.method === "ui/initialize") {
@@ -186,7 +193,7 @@ window.addEventListener("message", async (ev) => {
         hostCapabilities: { serverTools: {}, message: {} },
         hostContext: makeHostContext()
       }
-    }, "*");
+    }, TARGET_ORIGIN);
     return;
   }
   if (msg.method === "ui/notifications/initialized") { appInitialized = true; await loadScenario(currentScenarioKey); return; }
@@ -203,10 +210,10 @@ window.addEventListener("message", async (ev) => {
         if (matched && matched.key !== currentScenarioKey) { currentScenarioKey = matched.key; renderTabs(); }
       }
       const result = await rpcCallTool(msg.params.name, toolArgs);
-      frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result }, "*");
+      frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result }, TARGET_ORIGIN);
     } catch (err) {
       frame.contentWindow.postMessage(
-        { jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: String(err.message || err) } }, "*"
+        { jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: String(err.message || err) } }, TARGET_ORIGIN
       );
     }
     return;
@@ -219,11 +226,11 @@ window.addEventListener("message", async (ev) => {
     div.className = "chat-msg";
     div.textContent = txt || "(空消息)";
     chatEl.appendChild(div);
-    frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result: {} }, "*");
+    frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result: {} }, TARGET_ORIGIN);
     return;
   }
   if (msg.method === "ping") {
-    frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result: {} }, "*");
+    frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result: {} }, TARGET_ORIGIN);
   }
 });
 renderTabs();
@@ -371,10 +378,23 @@ def build_workbench_server(
             raise RuntimeError(f"Failed to open workbench session {key}: {res}")
         scenarios[key] = {"key": key, "label": label, "session_id": res["data"]["session_id"]}
 
+    def _safe_script_json(obj: Any) -> str:
+        return (
+            json.dumps(obj, ensure_ascii=False)
+            .replace("&", "\\u0026")
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
+
+    csrf_token = secrets.token_urlsafe(32)
     wb_title = f"{onto_label} · 业务工作台" if onto_label else "业务工作台"
+    safe_wb_title = html.escape(wb_title, quote=True)
     host_html = (
-        WORKBENCH_HOST_HTML.replace("__WORKBENCH_TITLE__", wb_title)
-        .replace("__SCENARIOS_JSON__", json.dumps(scenarios, ensure_ascii=False))
+        WORKBENCH_HOST_HTML.replace("__WORKBENCH_TITLE__", safe_wb_title)
+        .replace("__SCENARIOS_JSON__", _safe_script_json(scenarios))
+        .replace("__CSRF_TOKEN_JSON__", _safe_script_json(csrf_token))
     )
 
     class Handler(BaseHTTPRequestHandler):
@@ -388,6 +408,14 @@ def build_workbench_server(
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
+
+        def _is_same_origin(self, origin: str) -> bool:
+            try:
+                parsed = urlparse(origin)
+            except Exception:
+                return False
+            actual_port = self.server.server_address[1]
+            return parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost") and parsed.port == actual_port
 
         def do_GET(self) -> None:
             if self.path in ("/", "/index.html"):
@@ -405,14 +433,47 @@ def build_workbench_server(
             if self.path != "/rpc":
                 self._send(404, b"Not Found", "text/plain")
                 return
+            ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                self._send(415, b'{"error":{"code":-32600,"message":"Content-Type must be application/json"}}', "application/json; charset=utf-8")
+                return
+            origin = str(self.headers.get("Origin") or "").strip()
+            if origin and not self._is_same_origin(origin):
+                self._send(403, b'{"error":{"code":-32003,"message":"Cross-origin /rpc request forbidden"}}', "application/json; charset=utf-8")
+                return
+            supplied_tok = str(self.headers.get("X-OO-CSRF-Token") or "")
+            if not supplied_tok or not hmac.compare_digest(supplied_tok, csrf_token):
+                self._send(403, b'{"error":{"code":-32003,"message":"Missing or invalid CSRF token"}}', "application/json; charset=utf-8")
+                return
             length = int(self.headers.get("Content-Length") or "0")
             req = json.loads(self.rfile.read(length).decode("utf-8"))
+            # Tag browser-originated session tool calls as ui_initiated so multi-tab clicks never hijack peer tabs
+            if (
+                isinstance(req, dict)
+                and req.get("method") == "tools/call"
+                and isinstance(req.get("params"), dict)
+                and req["params"].get("name")
+                in (
+                    "open_session",
+                    "get_role_handbook",
+                    "query_objects",
+                    "invoke_action",
+                    "dry_run_action",
+                    "work_items",
+                    "call_readonly_service",
+                    "world_ops",
+                )
+            ):
+                targs = req["params"].get("arguments")
+                if isinstance(targs, dict):
+                    targs.setdefault("ui_initiated", True)
             with lock:
                 resp = srv.handle_rpc(req)
             out = json.dumps(resp or {}, ensure_ascii=False, default=str).encode("utf-8")
             self._send(200, out, "application/json; charset=utf-8")
 
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd.csrf_token = csrf_token  # type: ignore[attr-defined]
     return httpd, srv, scenarios, eff_db, sync_report
 
 

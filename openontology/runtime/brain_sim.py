@@ -472,6 +472,22 @@ class BrainSimulator:
                     unmasked=st.unmasked,
                 )
                 runtime.osdk(actor).actions.invoke(st.action, **st.params)
+            if scenario.seed_steps:
+                # Drain/mark pre-seeded PENDING async_outbox commands as historical so recovery
+                # branches do not re-dispatch stale pre-seed external calls during simulation rounds.
+                with runtime.engine.begin() as conn:
+                    conn.execute(
+                        runtime._outbox_tbl.update()
+                        .where(
+                            runtime._outbox_tbl.c.mode == "async_outbox",
+                            runtime._outbox_tbl.c.status == "PENDING",
+                        )
+                        .values(
+                            status="SEEDED",
+                            result_json=json.dumps({"seeded": True}, ensure_ascii=False),
+                            updated_at=runtime.clock.now,
+                        )
+                    )
 
             # 2. Bind enumerated ServiceInterfaces
             for sname, sspec in self.ontology.service_interfaces.items():

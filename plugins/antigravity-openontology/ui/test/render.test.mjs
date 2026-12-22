@@ -2721,3 +2721,245 @@ test("Track A UI fixes: sandbox sync_status clarity & Mailbox 1-click Quick Appr
   assert.equal(calls[1].arguments.op, "complete");
   assert.deepEqual(calls[1].arguments.result_payload, { approved: true });
 });
+
+test("Round v3 M2 UI ratchets: sandbox switcher world default, IME-safe search, setLoading dirty guard, qty*price+tax summary, quick-approve rollback, money limit commas & mailbox per-item labels", async () => {
+  const { formatValue } = await import("../src/renderer.js");
+  const { formatSandboxSyncDisplay } = await import("../src/focus_sync.js");
+
+  // 1. Money limit with '年度' in Chinese label still gets thousand separators, while pure fiscal_year stays unformatted
+  assert.equal(formatValue("5000000.00", "annual_credit_limit", "年度授信限额（元）"), "5,000,000.00");
+  assert.equal(formatValue("50000.00", "annual_budget_limit", "年度预算限额（元）"), "50,000.00");
+  assert.equal(formatValue(2026, "fiscal_year", "年度"), "2026");
+
+  // 2. formatSandboxSyncDisplay must NOT falsely label unsubmitted draft docs as sandbox-isolated
+  assert.equal(formatSandboxSyncDisplay("sandbox", "sync_status", "pending", "draft"), null);
+  assert.equal(formatSandboxSyncDisplay("sandbox", "sync_status", "pending", "approved")?.text, "🧪 沙盘隔离（未外发）");
+
+  // 3. Sandbox switcher defaults to current sandbox world (NOT live), keeps <input> intact during search (IME safe), resets search on select
+  const { doc, root } = createFakeDoc();
+  const swCalls = [];
+  const ctrl = createM0CardController({
+    root,
+    doc,
+    bridge: {
+      canSendMessage: () => false,
+      callServerTool: async (req) => {
+        swCalls.push(req);
+        if (req.name === "world_ops" && req.arguments.op === "identity_directory") {
+          return wrapToolResult({
+            switcher_mode: "directory",
+            roster: {
+              ontology: "lease_v3",
+              mode: "sandbox",
+              world_id: "sb_abc123",
+              internal_roles: [
+                {
+                  role: "RiskRole",
+                  role_label: "风控初审",
+                  surface: "role",
+                  pool_pending: 2,
+                  total_pending: 2,
+                  actors: [
+                    { actor_id: "ru:1", display_name: "周风控", role: "RiskRole", role_label: "风控初审", surface: "role", rls_tags: { region: "CN-EAST" }, personal_pending: 1 },
+                  ],
+                },
+              ],
+              external_organs: [],
+            },
+          });
+        }
+        return wrapToolResult({ ok: true });
+      },
+    },
+  });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        { session_id: "s_live_1", ontology: "lease_v3", ontology_label: "租赁业务", role: "MgrRole", role_label: "客户经理", surface: "role", actor_id: "lm:1", display_name: "林经理", mode: "live", world_id: "live", rls_tags: { region: "CN-EAST" } },
+        { session_id: "s_sb_1", ontology: "lease_v3", ontology_label: "租赁业务", role: "MgrRole", role_label: "客户经理", surface: "role", actor_id: "lm:1", display_name: "林经理", mode: "sandbox", world_id: "sb_abc123", rls_tags: { region: "CN-EAST" } },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "c_sb_role",
+        ontology: "lease_v3",
+        session_id: "s_sb_1",
+        mode: "sandbox",
+        clock_now: "2026-12-22T10:00:00Z",
+        actor: { actor_id: "lm:1", display_name: "林经理", role: "MgrRole", rls_tags: { region: "CN-EAST" } },
+        title: "客户经理 · 上岗工作台",
+        payload: { role: { name: "MgrRole", display_name: "客户经理", sops: [] }, inbox: { open_count: 0, in_progress_count: 0, items: [] }, shortcuts: { write_ops: [], readonly_ops: [], entities: [] } },
+        interactions: [],
+      },
+    })
+  );
+  const toggleBtn = root.querySelector('[data-oo-switcher-toggle="1"]');
+  await toggleBtn.dispatch("click");
+  // Selected world in sandbox session MUST default to sb_abc123 (NOT live!)
+  const wSel = root.querySelector('[data-oo-switcher-world="1"]');
+  assert.ok(wSel);
+  const selOpt = Array.from(wSel.children).find((o) => o.selected);
+  assert.equal(selOpt.value, "sb_abc123", "sandbox switcher must default to current sandbox world, never live");
+  // Typing in search input MUST NOT destroy/recreate the <input> element (IME composition safe!)
+  const searchInpBefore = root.querySelector('[data-oo-switcher-search="1"]');
+  assert.ok(searchInpBefore);
+  searchInpBefore.value = "周风控";
+  await searchInpBefore.dispatch("input");
+  const searchInpAfter = root.querySelector('[data-oo-switcher-search="1"]');
+  assert.strictEqual(searchInpBefore, searchInpAfter, "search input must not be destroyed on input event");
+  // Clicking lazy colleague inside sandbox passes sandbox_peer_session_id + mode='sandbox' + ui_initiated=true and clears search
+  const ruBtn = root.querySelector('[data-oo-switcher-item="ru:1"]');
+  assert.ok(ruBtn);
+  await ruBtn.dispatch("click");
+  // Let the async open_session mock finish settling before testing section 4
+  await new Promise((r) => setTimeout(r, 0));
+  const openAct = swCalls.find((c) => c.name === "open_session");
+  assert.ok(openAct);
+  assert.equal(openAct.arguments.mode, "sandbox");
+  assert.equal(openAct.arguments.sandbox_peer_session_id, "s_sb_1");
+  assert.equal(openAct.arguments.ui_initiated, true);
+  assert.equal(ctrl.state._switcherUi.query, "");
+
+  // 4. setLoading() preserves dirty form DOM, qty*unit_price+tax_rate computes tax-inclusive live total,
+  //    and optional nullable list[Value] starts with 0 rows
+  ctrl.applyToolResult(
+    wrapToolResult({
+      focus_seq: 10,
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "c_form_tax",
+        ontology: "lease_v3",
+        session_id: "s_sb_1",
+        mode: "sandbox",
+        clock_now: "2026-12-22T10:00:00Z",
+        actor: { actor_id: "lm:1", role: "MgrRole", rls_tags: {} },
+        title: "填写合同明细",
+        payload: {
+          phase: "form",
+          target: { name: "LeaseService.create", readonly: false, description: "创建合同" },
+          input_schema: {
+            type: "object",
+            properties: {
+              lines: {
+                type: "array",
+                description: "装备明细",
+                items: { $ref: "#/$defs/LineItem" },
+              },
+              deductions: {
+                anyOf: [{ type: "array", items: { $ref: "#/$defs/DedItem" } }, { type: "null" }],
+                default: null,
+                description: "核减装备明细列表",
+              },
+              remark: { type: "string", description: "备注" },
+            },
+            required: ["lines"],
+            $defs: {
+              LineItem: {
+                type: "object",
+                properties: {
+                  qty: { type: "integer", description: "数量" },
+                  unit_price_excl_tax: { type: "string", format: "decimal", description: "不含税单价" },
+                  tax_rate: { type: "string", format: "decimal", description: "税率" },
+                },
+                required: ["qty", "unit_price_excl_tax", "tax_rate"],
+              },
+              DedItem: {
+                type: "object",
+                properties: {
+                  reason: { type: "string", description: "核减原因" },
+                },
+                required: ["reason"],
+              },
+            },
+          },
+          params: {
+            lines: [
+              { qty: 1, unit_price_excl_tax: "1000.00", tax_rate: "0.06" },
+              { qty: 2, unit_price_excl_tax: "500.00", tax_rate: "0.13" },
+            ],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  // Optional nullable array starts with 0 rows!
+  const dedEditor = root.querySelector('[data-oo-line-editor="deductions"]');
+  assert.ok(dedEditor && dedEditor.textContent.includes("共 0 行明细"));
+  // qty * unit_price_excl_tax + tax_rate live summary shows excl-tax, tax, and grand total!
+  const linesEditor = root.querySelector('[data-oo-line-editor="lines"]');
+  assert.ok(linesEditor.textContent.includes("不含税合计：¥2,000.00"), linesEditor.textContent);
+  assert.ok(linesEditor.textContent.includes("预估税额：¥190.00"), linesEditor.textContent);
+  assert.ok(linesEditor.textContent.includes("价税合计：¥2,190.00"), linesEditor.textContent);
+
+  // Dirty form survives setLoading() intact (no DOM wipe!)
+  const remInp = root.querySelector('[data-oo-field="remark"]');
+  remInp.value = "用户未保存草稿";
+  await root.querySelector("form").dispatch("input");
+  ctrl.setLoading("后台正在同步...");
+  assert.strictEqual(root.querySelector('[data-oo-field="remark"]'), remInp);
+  assert.equal(root.querySelector('[data-oo-field="remark"]').value, "用户未保存草稿");
+
+  // 5. Quick Approve auto-releases back to OPEN if complete fails
+  const qaCalls = [];
+  const { doc: qaDoc, root: qaRoot } = createFakeDoc();
+  const qaCtrl = createM0CardController({
+    root: qaRoot,
+    doc: qaDoc,
+    bridge: {
+      canSendMessage: () => false,
+      callServerTool: async (req) => {
+        qaCalls.push(req);
+        if (req.arguments.op === "complete") {
+          return { isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: "SOD_VIOLATION", message: "利益冲突拦截" }) }] };
+        }
+        return wrapToolResult({ ok: true });
+      },
+    },
+  });
+  qaCtrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "mailbox",
+        card_id: "c_mb_qa_rb",
+        ontology: "lease_v3",
+        session_id: "s_mb_1",
+        mode: "live",
+        clock_now: "2026-12-22T10:00:00Z",
+        actor: { actor_id: "cc:1", role: "CreditCommittee", rls_tags: {} },
+        title: "授信评审委员会 · 任务收件箱",
+        payload: {
+          field_labels: { title: "集采事由" },
+          inbox: {
+            open_count: 1,
+            in_progress_count: 0,
+            items: [
+              {
+                item_id: "WI-QA-RB",
+                status: "OPEN",
+                summary: "审批租赁合同",
+                payload: { contract_id: "FLC-1", title: "跨海盾构项目" },
+                payload_field_labels: { title: "租赁项目名称" },
+                result_schema: { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
+                actions: [{ id: "st_1", label: "认领开始", style: "primary", execution: { tool: "work_items", params: { session_id: "s_mb_1", op: "start", item_id: "WI-QA-RB" } } }],
+              },
+            ],
+          },
+          history: { count: 0, items: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+  // Per-item payload_field_labels wins over global field_labels (租赁项目名称, NOT 集采事由)
+  const kvNode = qaRoot.querySelector(".oo-kv");
+  assert.ok(kvNode);
+  assert.match(kvNode.textContent, /租赁项目名称：跨海盾构项目/);
+  assert.doesNotMatch(kvNode.textContent, /集采事由/);
+  const qaBtn = qaRoot.querySelector('[data-oo-quick-approve="WI-QA-RB"]');
+  await qaBtn.dispatch("click");
+  assert.deepEqual(qaCalls.map((c) => c.arguments.op), ["start", "complete", "release"]);
+});

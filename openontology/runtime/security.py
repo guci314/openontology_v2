@@ -307,6 +307,11 @@ def redact_masked_data(
             return [_walk(item, active_entity) for item in node]
         if isinstance(node, str) and sens_vals:
             return sanitize_error_message(node, sensitive_values=sens_vals)
+        if not isinstance(node, bool) and isinstance(node, (int, float, Decimal)) and sens_vals:
+            s_raw = str(node)
+            s_norm = str(normalize_for_shadow(node))
+            if s_raw in sens_vals or s_norm in sens_vals:
+                return "***"
         return node
 
     return _walk(obj, entity_type)

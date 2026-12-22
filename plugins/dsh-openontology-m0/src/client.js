@@ -89,15 +89,38 @@ export function submitPromptToDshComposer(text) {
   return false;
 }
 
-export function createDshBridge({ fetchImpl, sendMessageImpl } = {}) {
+export function createDshBridge({ fetchImpl, sendMessageImpl, allowFocusSync = false, clientId = null } = {}) {
   const doFetch = fetchImpl || (typeof fetch === "function" ? fetch.bind(globalThis) : null);
   const doSend = sendMessageImpl || submitPromptToDshComposer;
+  const effClientId = String(clientId || `oo_tab_${Math.random().toString(36).slice(2, 10)}`);
+  let cachedToken = "";
+
+  async function ensureToken() {
+    if (cachedToken || !doFetch) return cachedToken;
+    try {
+      const hResp = await doFetch("/api/oo-m0/health", { method: "GET" });
+      if (hResp && hResp.ok) {
+        const hData = await hResp.json();
+        if (hData && typeof hData.bridgeToken === "string") {
+          cachedToken = hData.bridgeToken;
+        }
+      }
+    } catch {
+      // Ignore health probe failures in offline/mocked tests
+    }
+    return cachedToken;
+  }
+
   return {
+    clientId: effClientId,
     async callServerTool({ name: toolName, arguments: args }) {
       if (!doFetch) throw new Error("当前环境不支持直接调用后端工具");
+      const token = await ensureToken();
+      const headers = { "Content-Type": "application/json" };
+      if (token) headers["X-OO-M0-Token"] = token;
       const resp = await doFetch("/api/oo-m0/call-tool", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ name: toolName, arguments: args || {} }),
       });
       const data = await resp.json();
@@ -115,12 +138,16 @@ export function createDshBridge({ fetchImpl, sendMessageImpl } = {}) {
       return Promise.resolve({});
     },
     async updateModelContext(text) {
-      if (!doFetch) return;
+      // Only the active right-sidebar workbench controller may report Right -> Left focus context
+      if (!allowFocusSync || !doFetch) return;
       try {
+        const token = await ensureToken();
+        const headers = { "Content-Type": "application/json" };
+        if (token) headers["X-OO-M0-Token"] = token;
         await doFetch("/api/oo-m0/focus-context", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: String(text || "") }),
+          headers,
+          body: JSON.stringify({ text: String(text || ""), clientId: effClientId }),
         });
       } catch {
         // Best-effort silent Right -> Left context sync
@@ -148,7 +175,7 @@ export function renderCardElement(card, { doc = document, bridge = null, onOpenS
   wrap.className = WRAP_CLASS;
   const host = doc.createElement("div");
   wrap.appendChild(host);
-  const effBridge = bridge || createDshBridge();
+  const effBridge = bridge || createDshBridge({ allowFocusSync: false });
   const controller = createM0CardController({ root: host, doc, bridge: effBridge });
   controller.applyToolResult({ structuredContent: { ok: true, data: { card } } });
   if (typeof onOpenSidebar === "function") {
@@ -195,8 +222,10 @@ function registerRightSidebar(ctx, hostRequire) {
   if (!React || typeof React.createElement !== "function") return () => {};
 
   const h = React.createElement;
-  const bridge = createDshBridge();
+  const bridge = createDshBridge({ allowFocusSync: true });
   let activeSidebarRight = null;
+  let activeWorkbenchCtrl = null;
+  let pendingSidebarCard = null;
 
   function WorkbenchTabTitle() {
     return h("span", { style: { display: "inline-flex", alignItems: "center", gap: "5px" } }, "🧩 业务工作台");
@@ -209,13 +238,21 @@ function registerRightSidebar(ctx, hostRequire) {
       if (!el) return undefined;
       ensureStyles(document);
       const ctrl = createM0CardController({ root: el, doc: document, bridge });
+      activeWorkbenchCtrl = ctrl;
       ctrl.render();
-      bridge
-        .callServerTool({ name: "open_m0_workbench", arguments: {} })
-        .then((res) => ctrl.applyToolResult(res))
-        .catch(() => {});
+      if (pendingSidebarCard) {
+        const toOpen = pendingSidebarCard;
+        pendingSidebarCard = null;
+        ctrl.applyToolResult({ structuredContent: { ok: true, data: { card: toOpen } } });
+      } else {
+        bridge
+          .callServerTool({ name: "open_m0_workbench", arguments: {} })
+          .then((res) => ctrl.applyToolResult(res))
+          .catch(() => {});
+      }
       ctrl.startFocusPolling(window, document, 2500);
       return () => {
+        if (activeWorkbenchCtrl === ctrl) activeWorkbenchCtrl = null;
         ctrl.stopFocusPolling();
       };
     }, []);
@@ -270,7 +307,14 @@ function registerRightSidebar(ctx, hostRequire) {
     }
   });
 
-  return () => {
+  return (card) => {
+    if (card && typeof card === "object") {
+      if (activeWorkbenchCtrl) {
+        activeWorkbenchCtrl.applyToolResult({ structuredContent: { ok: true, data: { card } } });
+      } else {
+        pendingSidebarCard = card;
+      }
+    }
     try {
       if (activeSidebarRight && typeof activeSidebarRight.openTab === "function") {
         activeSidebarRight.openTab(WORKBENCH_TAB_KIND);
@@ -292,7 +336,7 @@ export function apply(ctx, hostRequire) {
       console.error("[dsh-openontology-m0] init sidebar failed:", err);
     }
   }
-  const bridge = createDshBridge();
+  const bridge = createDshBridge({ allowFocusSync: false });
 
   const scan = () => {
     for (const [pre, rec] of [...processed.entries()]) {
@@ -322,12 +366,21 @@ export function apply(ctx, hostRequire) {
       scan();
       const timer = setInterval(scan, 1500);
       let observer = null;
+      let debounceTimer = null;
+      const scheduleScan = () => {
+        if (debounceTimer !== null) return;
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          scan();
+        }, 250);
+      };
       if (typeof MutationObserver === "function" && document.body) {
-        observer = new MutationObserver(() => scan());
+        observer = new MutationObserver(() => scheduleScan());
         observer.observe(document.body, { childList: true, subtree: true, characterData: true });
       }
       return () => {
         clearInterval(timer);
+        if (debounceTimer !== null) clearTimeout(debounceTimer);
         if (observer) observer.disconnect();
         for (const rec of [...processed.values()]) rec.cleanup();
         if (styleEl && styleEl.isConnected && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);

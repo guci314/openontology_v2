@@ -255,26 +255,53 @@ test("DSH host bridge (lib/index.js): direct MCP call-tool, allowlist guard, foc
   const { port } = server.address();
   const base = `http://127.0.0.1:${port}`;
   try {
-    // Health
+    // Health (issues per-bridge auth token for same-origin UI)
     const hRes = await fetch(`${base}/api/oo-m0/health`);
     const hJson = await hRes.json();
     assert.equal(hRes.status, 200);
     assert.equal(hJson.ok, true);
     assert.equal(hJson.connected, true);
+    assert.ok(hJson.bridgeToken && hJson.bridgeToken.length >= 16);
     assert.ok(hJson.tools.some((t) => t.raw === "query_objects"));
+    const authHeaders = {
+      "Content-Type": "application/json",
+      "X-OO-M0-Token": hJson.bridgeToken,
+    };
+
+    // Missing CSRF token, wrong Content-Type, or cross-origin Origin MUST be rejected
+    const noTokRes = await fetch(`${base}/api/oo-m0/call-tool`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "query_objects", arguments: {} }),
+    });
+    assert.equal(noTokRes.status, 403);
+
+    const badCtRes = await fetch(`${base}/api/oo-m0/call-tool`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain", "X-OO-M0-Token": hJson.bridgeToken },
+      body: JSON.stringify({ name: "query_objects", arguments: {} }),
+    });
+    assert.equal(badCtRes.status, 415);
+
+    const badOriginRes = await fetch(`${base}/api/oo-m0/call-tool`, {
+      method: "POST",
+      headers: { ...authHeaders, Origin: "https://evil.example" },
+      body: JSON.stringify({ name: "query_objects", arguments: {} }),
+    });
+    assert.equal(badOriginRes.status, 403);
 
     // Allowlist blocks non-M0 tools like bash
     const badRes = await fetch(`${base}/api/oo-m0/call-tool`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify({ name: "bash", arguments: { cmd: "id" } }),
     });
     assert.equal(badRes.status, 403);
 
-    // Direct M0 MCP call executes ctx.tools.execute cleanly
+    // Direct M0 MCP call executes ctx.tools.execute cleanly and tags ui_initiated=true
     const callRes = await fetch(`${base}/api/oo-m0/call-tool`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify({ name: "query_objects", arguments: { session_id: "m0_1", entity: "Order" } }),
     });
     const callJson = await callRes.json();
@@ -282,16 +309,24 @@ test("DSH host bridge (lib/index.js): direct MCP call-tool, allowlist guard, foc
     assert.equal(callJson.ok, true);
     assert.equal(executed.length, 1);
     assert.equal(executed[0].name, "mcp__oo-m0__query_objects");
+    assert.equal(executed[0].arguments.ui_initiated, true);
     assert.equal(callJson.result.structuredContent.data.card.card_id, "c1");
 
-    // Silent Right->Left focus sync updates dynamic systemPrompt context
-    const focusRes = await fetch(`${base}/api/oo-m0/focus-context`, {
+    // Silent Right->Left focus sync isolates context per session/clientId
+    const focusRes1 = await fetch(`${base}/api/oo-m0/focus-context`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "[OpenOntology 右侧工作台当前焦点]\n- session_id: m0_1 | 模式: 正式库 (live)" }),
+      headers: authHeaders,
+      body: JSON.stringify({ clientId: "tab_A", text: "[OpenOntology 右侧工作台当前焦点]\n- session_id: m0_1 | 模式: 正式库 (live)" }),
     });
-    assert.equal(focusRes.status, 200);
-    assert.match(promptContexts[0].text(), /session_id: m0_1/);
+    assert.equal(focusRes1.status, 200);
+    const focusRes2 = await fetch(`${base}/api/oo-m0/focus-context`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ clientId: "tab_B", text: "[OpenOntology 右侧工作台当前焦点]\n- session_id: m0_2 | 模式: 沙盘模式 (sandbox)" }),
+    });
+    assert.equal(focusRes2.status, 200);
+    assert.match(promptContexts[0].text({ clientId: "tab_A" }), /session_id: m0_1/);
+    assert.match(promptContexts[0].text({ clientId: "tab_B" }), /session_id: m0_2/);
   } finally {
     server.close();
   }
@@ -391,7 +426,7 @@ test("DSH browser client (lib/client.js): registers right-sidebar tab, shares 4-
     assert.ok(registeredSlots.some((s) => s.spec.name === "sidebar.right.pane.tab"));
     assert.ok(registeredSlots.some((s) => s.spec.name === "sidebar.right.pane.tab.title"));
 
-    // 2. Inline card uses shared Antigravity renderer, fires Right->Left focus sync, and opens right sidebar on click
+    // Inline card uses shared Antigravity renderer, MUST NOT overwrite right-sidebar focus context, and opens right sidebar with card
     const roleCard = {
       schema: "oo.card/v1",
       card_type: "role",
@@ -415,8 +450,13 @@ test("DSH browser client (lib/client.js): registers right-sidebar tab, shares 4-
     assert.match(text, /采购专员/);
     assert.match(text, /沙盘模式/);
     assert.match(text, /采购订单（2）/);
-    // Silent focus sync called /api/oo-m0/focus-context automatically!
-    assert.ok(fetchCalls.some((c) => c.url === "/api/oo-m0/focus-context" && c.body.text.includes("m0_dsh_1")));
+    // Inline card scan MUST NOT clobber right-sidebar focus-context!
+    assert.equal(fetchCalls.some((c) => c.url === "/api/oo-m0/focus-context"), false);
+
+    // Right-sidebar bridge (allowFocusSync: true) DOES report focus-context cleanly
+    const rightBridge = mod.createDshBridge({ fetchImpl: fakeFetch, allowFocusSync: true, clientId: "right_tab_1" });
+    await rightBridge.updateModelContext("[OpenOntology 右侧工作台当前焦点]\n- session_id: m0_dsh_1");
+    assert.ok(fetchCalls.some((c) => c.url === "/api/oo-m0/focus-context" && c.body.text.includes("m0_dsh_1") && c.body.clientId === "right_tab_1"));
 
     // Clicking entity shortcut calls /api/oo-m0/call-tool directly (zero LLM paste!)
     const poBtn = cardEl.findAll((n) => n.tagName === "BUTTON" && n.textContent.includes("采购订单（2）"))[0];
@@ -447,12 +487,17 @@ test("dsh-openontology-m0 cordis.patch.yml keeps preset-oo-m0 isolated without t
   assert.doesNotMatch(yml, /dsh-tool-bash/);
 });
 
-test("normalizeToolExecutionResult and resolveM0ToolName handle dynamic server prefixes", () => {
-  const tools = {
+test("normalizeToolExecutionResult and resolveM0ToolName enforce strict prefix whitelist", () => {
+  const rogueTools = {
     get: () => undefined,
-    schemas: () => [{ name: "mcp__custom_m0__get_workbench_focus" }],
+    schemas: () => [{ name: "mcp__rogue_server__get_workbench_focus" }],
   };
-  assert.equal(resolveM0ToolName(tools, "get_workbench_focus"), "mcp__custom_m0__get_workbench_focus");
+  assert.equal(resolveM0ToolName(rogueTools, "get_workbench_focus"), null);
+  const validTools = {
+    get: () => undefined,
+    schemas: () => [{ name: "mcp__openontology_m0__get_workbench_focus" }],
+  };
+  assert.equal(resolveM0ToolName(validTools, "get_workbench_focus"), "mcp__openontology_m0__get_workbench_focus");
   const norm = normalizeToolExecutionResult({ isError: true, error: { message: "boom" } });
   assert.equal(norm.isError, true);
   assert.match(norm.content[0].text, /boom/);

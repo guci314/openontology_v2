@@ -149,21 +149,31 @@ function createFocusSyncManager({ state, bridge, extractToolPayload, onApplyRemo
       Promise.resolve(bridge.updateModelContext(text)).catch(() => {});
     } catch {}
   }
-  function handleRemoteCard(card, focusSeq, { fromAgent = false } = {}) {
+  function handleRemoteCard(card, focusSeq, { fromAgent = false, fromPoll = false } = {}) {
     if (!card)
       return;
-    if (typeof focusSeq === "number" && focusSeq > (state.focusSeq || 0)) {
-      state.focusSeq = focusSeq;
+    const seqNum = typeof focusSeq === "number" && focusSeq > 0 ? focusSeq : 0;
+    if (seqNum > 0) {
+      if (seqNum < (state.focusSeq || 0))
+        return;
+      if (fromPoll && seqNum <= (state.focusSeq || 0) && state.currentCard)
+        return;
     }
     if (state.currentCard && card.card_id && state.currentCard.card_id === card.card_id) {
+      if (seqNum > (state.focusSeq || 0))
+        state.focusSeq = seqNum;
       return;
     }
-    if (fromAgent && state.isFormDirty && state.currentCard) {
+    const inProtectedConfirm = Boolean(fromPoll && state.currentCard && state.currentCard.card_type === "service" && state.currentCard.payload && state.currentCard.payload.phase === "dry_run_preview");
+    if (fromAgent && (state.isFormDirty || inProtectedConfirm) && state.currentCard) {
       state.pendingRemoteCard = card;
+      state.pendingRemoteFocusSeq = seqNum;
       if (typeof onPendingChange === "function")
         onPendingChange();
       return;
     }
+    if (seqNum > (state.focusSeq || 0))
+      state.focusSeq = seqNum;
     onApplyRemoteCard(card);
   }
   async function pollFocus() {
@@ -183,11 +193,12 @@ function createFocusSyncManager({ state, bridge, extractToolPayload, onApplyRemo
       if (parsed.sessions)
         state.sessions = parsed.sessions;
       const d = parsed.data || {};
-      if (typeof d.focus_seq === "number" && d.focus_seq > (state.focusSeq || 0)) {
-        state.focusSeq = d.focus_seq;
-      }
+      if (d.switcher_mode)
+        state.switcherMode = d.switcher_mode;
       if (d.unchanged === false && parsed.card) {
-        handleRemoteCard(parsed.card, d.focus_seq, { fromAgent: true });
+        handleRemoteCard(parsed.card, d.focus_seq, { fromAgent: true, fromPoll: true });
+      } else if (typeof d.focus_seq === "number" && d.focus_seq > (state.focusSeq || 0)) {
+        state.focusSeq = d.focus_seq;
       }
       return parsed;
     } catch {
@@ -344,25 +355,47 @@ function buildQuickApproveButton(el, wi, sid, invokeServerTool) {
   const btn = el("button", "oo-btn oo-btn-primary", "⚡ 一键同意");
   btn.type = "button";
   btn.setAttribute("data-oo-quick-approve", wi.item_id);
+  let inFlight = false;
   btn.addEventListener("click", async () => {
-    const startRes = await invokeServerTool("work_items", { session_id: sid, op: "start", item_id: wi.item_id }, `正在接单并审批同意「${wi.item_id}」...`);
-    if (!startRes || startRes.ok === false)
+    if (inFlight || btn.disabled)
       return;
-    await invokeServerTool("work_items", {
-      session_id: sid,
-      op: "complete",
-      item_id: wi.item_id,
-      resolution: "审批通过",
-      result_payload: { [boolKey]: true }
-    }, `正在提交「${wi.item_id}」审批结果...`);
+    inFlight = true;
+    btn.disabled = true;
+    try {
+      const startRes = await invokeServerTool("work_items", { session_id: sid, op: "start", item_id: wi.item_id }, `正在接单并审批同意「${wi.item_id}」...`);
+      if (!startRes || startRes.ok === false || startRes.error)
+        return;
+      const compRes = await invokeServerTool("work_items", {
+        session_id: sid,
+        op: "complete",
+        item_id: wi.item_id,
+        resolution: "审批通过",
+        result_payload: { [boolKey]: true }
+      }, `正在提交「${wi.item_id}」审批结果...`);
+      if (!compRes || compRes.ok === false || compRes.error) {
+        try {
+          await invokeServerTool("work_items", { session_id: sid, op: "release", item_id: wi.item_id }, "", { silent: true });
+        } catch {}
+      }
+    } finally {
+      inFlight = false;
+      btn.disabled = false;
+    }
   });
   return btn;
 }
-function formatSandboxSyncDisplay(cardMode, fieldName, rawValue) {
-  if (cardMode !== "sandbox" || !fieldName || !/sync_status$/i.test(String(fieldName)))
+var _UNSUBMITTED_DRAFT_STATES = new Set(["draft", "new", "cancelled", "canceled", "void", "voided", "rejected"]);
+function formatSandboxSyncDisplay(cardMode, fieldName, rawValue, entityStatus = "") {
+  if (cardMode !== "sandbox" || !fieldName)
+    return null;
+  const stLow = String(entityStatus || "").trim().toLowerCase();
+  if (stLow && _UNSUBMITTED_DRAFT_STATES.has(stLow))
     return null;
   const low = String(rawValue || "").trim().toLowerCase();
-  if (low === "pending" || low === "待同步" || low === "unsynced") {
+  if (low === "sandbox_intercepted" || low === "intercepted") {
+    return { text: "\uD83E\uDDEA 沙盘隔离（未外发）", pillCls: "oo-pill oo-pill-info" };
+  }
+  if (/sync_status$/i.test(String(fieldName)) && (low === "pending" || low === "待同步" || low === "unsynced")) {
     return { text: "\uD83E\uDDEA 沙盘隔离（未外发）", pillCls: "oo-pill oo-pill-info" };
   }
   return null;
@@ -403,6 +436,14 @@ function recordRecentIdentity(state, item) {
     }
   } catch {}
 }
+function canonicalRlsKey(rls) {
+  if (!rls || typeof rls !== "object")
+    return "";
+  const keys = Object.keys(rls).filter((k) => rls[k] !== null && rls[k] !== undefined && String(rls[k]) !== "").sort();
+  if (keys.length === 0)
+    return "";
+  return keys.map((k) => `${k}=${String(rls[k])}`).join("&");
+}
 function identityKey(item) {
   if (!item)
     return "";
@@ -411,7 +452,8 @@ function identityKey(item) {
   const surf = String(item.surface || "role");
   const role = String(item.role || "");
   const aid = String(item.actor_id || "");
-  return `${onto}|${wid}|${surf}|${role}|${aid}`;
+  const rls = canonicalRlsKey(item.rls_tags);
+  return `${onto}|${wid}|${surf}|${role}|${aid}|${rls}`;
 }
 function worldDisplayLabel(worldId, mode, sandboxIndexMap) {
   if (mode !== "sandbox" || worldId === "live")
@@ -494,17 +536,277 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
       selectedWorldId: activeWorldId,
       expandedGroups: new Map,
       otherOpen: false,
-      activeRowIdx: -1
+      activeRowIdx: -1,
+      lastActiveSessionId: state.activeSessionId || ""
     };
   }
   const ui = state._switcherUi;
-  if (!ui.selectedOnto || !sessions.some((s) => (s.ontology || "") === ui.selectedOnto)) {
+  if (!state._switcherOpen || ui.lastActiveSessionId !== (state.activeSessionId || "") || !ui.selectedOnto || !sessions.some((s) => (s.ontology || "") === ui.selectedOnto)) {
     ui.selectedOnto = activeOnto;
     ui.selectedWorldId = activeWorldId;
+    if (ui.lastActiveSessionId !== (state.activeSessionId || "")) {
+      ui.query = "";
+      ui.activeRowIdx = -1;
+      ui.lastActiveSessionId = state.activeSessionId || "";
+    }
   }
+  let bodyHost = null;
+  let currentRowButtons = [];
+  let isComposing = false;
+  const paintBodyOnly = ({ curOnto, sbMap, ontoSessions, selWorld, worldSessions }) => {
+    if (!bodyHost)
+      return;
+    clearNode(bodyHost);
+    currentRowButtons = [];
+    const q = (ui.query || "").trim();
+    const sessionByKey = new Map;
+    const sessionKey = (obj) => `${obj.surface || "role"}|${obj.role || ""}|${obj.actor_id || ""}|${canonicalRlsKey(obj.rls_tags)}`;
+    for (const s of worldSessions) {
+      sessionByKey.set(sessionKey(s), s);
+    }
+    const triggerSelect = (entry) => {
+      state._switcherOpen = false;
+      ui.query = "";
+      ui.activeRowIdx = -1;
+      popover.style.display = "none";
+      toggleBtn.textContent = "切换身份 ▾";
+      const match = entry.session_id ? sessions.find((s) => s.session_id === entry.session_id) : sessionByKey.get(sessionKey(entry));
+      const targetMode = entry.mode || (selWorld ? selWorld.mode : "live");
+      const targetWorldId = entry.world_id || (selWorld ? selWorld.world_id : "live");
+      recordRecentIdentity(state, {
+        ontology: entry.ontology || curOnto,
+        world_id: targetWorldId,
+        mode: targetMode,
+        surface: entry.surface || "role",
+        role: entry.role || "",
+        actor_id: entry.actor_id || "",
+        rls_tags: entry.rls_tags || {}
+      });
+      if (match) {
+        onSwitchSession(match, entry.display_name || entry.role_label || formatActorRole(entry.role));
+        return;
+      }
+      if (typeof onActivateIdentity === "function") {
+        onActivateIdentity({
+          peer_session_id: selWorld && selWorld.peerSessionId || state.activeSessionId || undefined,
+          runtime_module: entry.runtime_module || selWorld && selWorld.runtimeModule || roster && roster.runtime_module || "",
+          db_path: entry.db_path || selWorld && selWorld.dbPath || roster && roster.db_path || "",
+          mode: targetMode,
+          world_id: targetWorldId,
+          sandbox_peer_session_id: targetMode === "sandbox" && selWorld ? selWorld.peerSessionId : undefined,
+          surface: entry.surface || "role",
+          role: entry.role || "",
+          actor_id: entry.actor_id || "",
+          display_name: entry.display_name || "",
+          role_label: entry.role_label || "",
+          rls_tags: entry.rls_tags || {}
+        });
+      }
+    };
+    const makeActorRow = (entry, { showRoleSubtitle = false } = {}) => {
+      const matched = entry.session_id ? sessions.find((s) => s.session_id === entry.session_id) : sessionByKey.get(sessionKey(entry));
+      const isCur = Boolean(matched && matched.session_id === state.activeSessionId);
+      const btn = el("button", "oo-switcher-row" + (isCur ? " oo-switcher-row-active" : ""), "");
+      btn.type = "button";
+      btn.setAttribute("data-oo-switcher-item", entry.actor_id || entry.role || "");
+      const left = el("span", "oo-switcher-row-main", "");
+      const pfx = entry.surface === "mailbox" ? "\uD83D\uDCEC " : "• ";
+      const nameText = entry.display_name || entry.role_label || formatActorRole(entry.role);
+      const roleSub = showRoleSubtitle && entry.role_label && entry.role_label !== nameText ? ` · ${entry.role_label}` : "";
+      left.textContent = `${pfx}${nameText}${roleSub}`;
+      btn.appendChild(left);
+      const right = el("span", "oo-switcher-row-meta", "");
+      if (Number(entry.personal_pending || 0) > 0) {
+        right.appendChild(el("span", "oo-pill oo-pill-warn", `${entry.personal_pending} 待办`));
+      }
+      if (isCur)
+        right.appendChild(el("span", "oo-switcher-cur-dot", "● 当前"));
+      else if (!matched && switcherMode === "directory")
+        right.appendChild(el("span", "oo-switcher-lazy", "点击上岗"));
+      btn.appendChild(right);
+      btn.addEventListener("click", () => triggerSelect(entry));
+      currentRowButtons.push(btn);
+      return btn;
+    };
+    const bodyBox = el("div", "oo-switcher-body");
+    if (switcherMode === "production") {
+      const filtered = worldSessions.filter((s) => matchesQuery(s, q));
+      if (filtered.length === 0) {
+        bodyBox.appendChild(el("div", "oo-kv", "当前筛选下无可用岗位"));
+      } else {
+        bodyBox.appendChild(el("div", "oo-switcher-sec-title", "我的可用岗位"));
+        for (const s of filtered) {
+          bodyBox.appendChild(makeActorRow({
+            ...s,
+            role_label: s.role_label || formatActorRole(s.role)
+          }, { showRoleSubtitle: true }));
+        }
+      }
+      bodyHost.appendChild(bodyBox);
+      return;
+    }
+    const useRoster = Boolean(roster && roster.ontology === curOnto && selWorld && (roster.world_id ? roster.world_id === selWorld.world_id : roster.mode === selWorld.mode));
+    const namedAll = [];
+    const defaultEntries = [];
+    const renderGroupSection = (secTitle, groups) => {
+      if (!Array.isArray(groups) || groups.length === 0)
+        return;
+      const secWrap = el("div", "oo-switcher-sec");
+      secWrap.appendChild(el("div", "oo-switcher-sec-title", secTitle));
+      let renderedAny = false;
+      for (const grp of groups) {
+        const allActors = Array.isArray(grp.actors) ? grp.actors : [];
+        for (const a of allActors)
+          namedAll.push({ ...a, ontology: curOnto, world_id: selWorld ? selWorld.world_id : "live", mode: selWorld ? selWorld.mode : "live" });
+        if (grp.default_actor) {
+          defaultEntries.push({ ...grp.default_actor, ontology: curOnto, world_id: selWorld ? selWorld.world_id : "live", mode: selWorld ? selWorld.mode : "live" });
+        }
+        const matchedActors = allActors.filter((a) => matchesQuery(a, q));
+        const grpMatchesSelf = q && matchesQuery({ role: grp.role, role_label: grp.role_label }, q);
+        const actorsToShow = grpMatchesSelf && matchedActors.length === 0 ? allActors : matchedActors;
+        if (q && actorsToShow.length === 0)
+          continue;
+        if (allActors.length === 0)
+          continue;
+        renderedAny = true;
+        const gKey = `${curOnto}|${grp.surface}|${grp.role}`;
+        const hasCurInside = actorsToShow.some((a) => {
+          const m = sessionByKey.get(sessionKey(a));
+          return m && m.session_id === state.activeSessionId;
+        });
+        const defaultExpanded = Boolean(q) || hasCurInside || allActors.length <= AUTO_COLLAPSE_THRESHOLD;
+        const isExpanded = ui.expandedGroups.has(gKey) ? Boolean(ui.expandedGroups.get(gKey)) : defaultExpanded;
+        const gBox = el("div", "oo-switcher-group");
+        const pendingParts = [];
+        if (Number(grp.pool_pending || 0) > 0)
+          pendingParts.push(`池内 ${grp.pool_pending} 待领`);
+        else if (Number(grp.total_pending || 0) > 0)
+          pendingParts.push(`${grp.total_pending} 在办`);
+        const gMeta = `${allActors.length} 人${pendingParts.length ? ` · ${pendingParts.join(" · ")}` : ""}`;
+        const gBtn = el("button", "oo-switcher-group-head", `${isExpanded ? "▾" : "▸"} ${grp.role_label}（${gMeta}）`);
+        gBtn.type = "button";
+        gBtn.setAttribute("data-oo-switcher-group", grp.role);
+        gBtn.addEventListener("click", () => {
+          ui.expandedGroups.set(gKey, !isExpanded);
+          paintBodyOnly({ curOnto, sbMap, ontoSessions, selWorld, worldSessions });
+        });
+        gBox.appendChild(gBtn);
+        if (isExpanded) {
+          const listEl = el("div", "oo-switcher-group-list");
+          for (const a of actorsToShow) {
+            listEl.appendChild(makeActorRow({
+              ...a,
+              ontology: curOnto,
+              world_id: selWorld ? selWorld.world_id : "live",
+              mode: selWorld ? selWorld.mode : "live"
+            }));
+          }
+          gBox.appendChild(listEl);
+        }
+        secWrap.appendChild(gBox);
+      }
+      if (renderedAny)
+        bodyBox.appendChild(secWrap);
+    };
+    let internalGroups = [];
+    let externalGroups = [];
+    if (useRoster) {
+      internalGroups = roster.internal_roles || [];
+      externalGroups = roster.external_organs || [];
+    } else {
+      const byRole = new Map;
+      for (const s of worldSessions) {
+        if (isSyntheticDefaultActor(s)) {
+          defaultEntries.push({ ...s, role_label: s.role_label || formatActorRole(s.role), is_default: true });
+          continue;
+        }
+        const k = `${s.surface || "role"}|${s.role || ""}`;
+        if (!byRole.has(k)) {
+          byRole.set(k, {
+            role: s.role || "",
+            role_label: s.role_label || formatActorRole(s.role),
+            surface: s.surface || "role",
+            pool_pending: 0,
+            total_pending: 0,
+            actors: []
+          });
+        }
+        byRole.get(k).actors.push({
+          ...s,
+          role_label: s.role_label || formatActorRole(s.role),
+          personal_pending: 0
+        });
+      }
+      for (const g of byRole.values()) {
+        if (g.surface === "mailbox")
+          externalGroups.push(g);
+        else
+          internalGroups.push(g);
+      }
+    }
+    const allNamedPool = [];
+    for (const g of [...internalGroups, ...externalGroups]) {
+      for (const a of g.actors || []) {
+        allNamedPool.push({ ...a, ontology: curOnto, world_id: selWorld ? selWorld.world_id : "live", mode: selWorld ? selWorld.mode : "live" });
+      }
+    }
+    if (!q) {
+      const recentKeys = loadRecentKeys(state);
+      const recentEntries = [];
+      for (const rk of recentKeys) {
+        const hit = allNamedPool.find((a) => identityKey(a) === rk);
+        if (hit)
+          recentEntries.push(hit);
+        if (recentEntries.length >= MAX_RECENT)
+          break;
+      }
+      if (recentEntries.length > 0) {
+        const rSec = el("div", "oo-switcher-sec");
+        rSec.appendChild(el("div", "oo-switcher-sec-title", "★ 最近常用"));
+        for (const r of recentEntries)
+          rSec.appendChild(makeActorRow(r, { showRoleSubtitle: true }));
+        bodyBox.appendChild(rSec);
+      }
+    }
+    renderGroupSection("内部岗位", internalGroups);
+    renderGroupSection("外部终端", externalGroups);
+    const otherDefaults = defaultEntries.filter((d) => matchesQuery(d, q));
+    const otherWorldSessions = selWorld ? ontoSessions.filter((s) => (s.world_id || (s.mode === "sandbox" ? `sb_${String(s.session_id || "").slice(-6)}` : "live")) !== selWorld.world_id && matchesQuery(s, q)) : [];
+    const totalOther = otherDefaults.length + otherWorldSessions.length;
+    if (totalOther > 0) {
+      const oWrap = el("div", "oo-switcher-sec oo-switcher-other");
+      const openNow = Boolean(q) || Boolean(ui.otherOpen) || allNamedPool.length === 0 && otherDefaults.length > 0;
+      const oToggle = el("button", "oo-switcher-group-head", `${openNow ? "▾" : "▸"} 其它（通用默认视角 / 其它沙盘 · ${totalOther}）`);
+      oToggle.type = "button";
+      oToggle.setAttribute("data-oo-switcher-other", "1");
+      oToggle.addEventListener("click", () => {
+        ui.otherOpen = !openNow;
+        paintBodyOnly({ curOnto, sbMap, ontoSessions, selWorld, worldSessions });
+      });
+      oWrap.appendChild(oToggle);
+      if (openNow) {
+        const oList = el("div", "oo-switcher-group-list");
+        for (const d of otherDefaults)
+          oList.appendChild(makeActorRow(d, { showRoleSubtitle: false }));
+        for (const os of otherWorldSessions) {
+          const wLbl = worldDisplayLabel(os.world_id || "", os.mode, sbMap);
+          oList.appendChild(makeActorRow({
+            ...os,
+            display_name: `${os.display_name || os.role_label || formatActorRole(os.role)}（${wLbl}）`,
+            role_label: os.role_label || formatActorRole(os.role)
+          }, { showRoleSubtitle: false }));
+        }
+        oWrap.appendChild(oList);
+      }
+      bodyBox.appendChild(oWrap);
+    }
+    if (currentRowButtons.length === 0) {
+      bodyBox.appendChild(el("div", "oo-kv", q ? `未找到匹配「${q}」的人员或岗位` : "当前业务暂无可切换身份"));
+    }
+    bodyHost.appendChild(bodyBox);
+  };
   const paintPopover = () => {
     clearNode(popover);
-    const q = (ui.query || "").trim();
     const curOnto = ui.selectedOnto || activeOnto;
     const sbMap = buildSandboxMap(curOnto);
     const ontoSessions = sessions.filter((s) => (s.ontology || "") === curOnto);
@@ -531,7 +833,7 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
       }
     }
     if (worldEntries.length > 0 && !seenWorlds.has(ui.selectedWorldId)) {
-      ui.selectedWorldId = worldEntries[0].world_id;
+      ui.selectedWorldId = seenWorlds.has(activeWorldId) ? activeWorldId : worldEntries[0].world_id;
     }
     const selWorld = worldEntries.find((w) => w.world_id === ui.selectedWorldId) || worldEntries[0] || null;
     const worldSessions = selWorld ? ontoSessions.filter((s) => (s.world_id || (s.mode === "sandbox" ? `sb_${String(s.session_id || "").slice(-6)}` : "live")) === selWorld.world_id) : ontoSessions;
@@ -579,6 +881,9 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
       wSel.addEventListener("change", () => {
         ui.selectedWorldId = wSel.value;
         paintPopover();
+        if (switcherMode === "directory" && typeof onLoadDirectory === "function") {
+          onLoadDirectory(wSel.value);
+        }
       });
       scopeRow.appendChild(wSel);
     } else if (selWorld) {
@@ -586,269 +891,42 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
     }
     topBox.appendChild(scopeRow);
     popover.appendChild(topBox);
-    const sessionByKey = new Map;
-    for (const s of worldSessions) {
-      sessionByKey.set(`${s.surface || "role"}|${s.role || ""}|${s.actor_id || ""}`, s);
-    }
-    const rowButtons = [];
-    const triggerSelect = (entry) => {
-      state._switcherOpen = false;
-      popover.style.display = "none";
-      toggleBtn.textContent = "切换身份 ▾";
-      const match = entry.session_id ? sessions.find((s) => s.session_id === entry.session_id) : sessionByKey.get(`${entry.surface || "role"}|${entry.role || ""}|${entry.actor_id || ""}`);
-      recordRecentIdentity(state, {
-        ontology: entry.ontology || curOnto,
-        world_id: entry.world_id || (selWorld ? selWorld.world_id : "live"),
-        mode: entry.mode || (selWorld ? selWorld.mode : "live"),
-        surface: entry.surface || "role",
-        role: entry.role || "",
-        actor_id: entry.actor_id || ""
-      });
-      if (match) {
-        onSwitchSession(match, entry.display_name || entry.role_label || formatActorRole(entry.role));
-        return;
-      }
-      if (typeof onActivateIdentity === "function") {
-        onActivateIdentity({
-          runtime_module: entry.runtime_module || selWorld && selWorld.runtimeModule || roster && roster.runtime_module || "",
-          db_path: entry.db_path || selWorld && selWorld.dbPath || roster && roster.db_path || "",
-          mode: entry.mode || (selWorld ? selWorld.mode : "live"),
-          world_id: entry.world_id || (selWorld ? selWorld.world_id : "live"),
-          sandbox_peer_session_id: selWorld && selWorld.mode === "sandbox" ? selWorld.peerSessionId : undefined,
-          surface: entry.surface || "role",
-          role: entry.role || "",
-          actor_id: entry.actor_id || "",
-          display_name: entry.display_name || "",
-          role_label: entry.role_label || "",
-          rls_tags: entry.rls_tags || {}
-        });
-      }
-    };
-    const makeActorRow = (entry, { showRoleSubtitle = false } = {}) => {
-      const matched = entry.session_id ? sessions.find((s) => s.session_id === entry.session_id) : sessionByKey.get(`${entry.surface || "role"}|${entry.role || ""}|${entry.actor_id || ""}`);
-      const isCur = Boolean(matched && matched.session_id === state.activeSessionId);
-      const btn = el("button", "oo-switcher-row" + (isCur ? " oo-switcher-row-active" : ""), "");
-      btn.type = "button";
-      btn.setAttribute("data-oo-switcher-item", entry.actor_id || entry.role || "");
-      const left = el("span", "oo-switcher-row-main", "");
-      const pfx = entry.surface === "mailbox" ? "\uD83D\uDCEC " : "• ";
-      const nameText = entry.display_name || entry.role_label || formatActorRole(entry.role);
-      const roleSub = showRoleSubtitle && entry.role_label && entry.role_label !== nameText ? ` · ${entry.role_label}` : "";
-      left.textContent = `${pfx}${nameText}${roleSub}`;
-      btn.appendChild(left);
-      const right = el("span", "oo-switcher-row-meta", "");
-      if (Number(entry.personal_pending || 0) > 0) {
-        right.appendChild(el("span", "oo-pill oo-pill-warn", `${entry.personal_pending} 待办`));
-      }
-      if (isCur)
-        right.appendChild(el("span", "oo-switcher-cur-dot", "● 当前"));
-      else if (!matched && switcherMode === "directory")
-        right.appendChild(el("span", "oo-switcher-lazy", "点击上岗"));
-      btn.appendChild(right);
-      btn.addEventListener("click", () => triggerSelect(entry));
-      rowButtons.push(btn);
-      return btn;
-    };
-    const bodyBox = el("div", "oo-switcher-body");
-    if (switcherMode === "production") {
-      const filtered = worldSessions.filter((s) => matchesQuery(s, q));
-      if (filtered.length === 0) {
-        bodyBox.appendChild(el("div", "oo-kv", "当前筛选下无可用岗位"));
-      } else {
-        bodyBox.appendChild(el("div", "oo-switcher-sec-title", "我的可用岗位"));
-        for (const s of filtered) {
-          bodyBox.appendChild(makeActorRow({
-            ...s,
-            role_label: s.role_label || formatActorRole(s.role)
-          }, { showRoleSubtitle: true }));
-        }
-      }
-      popover.appendChild(bodyBox);
-    } else {
-      const useRoster = Boolean(roster && roster.ontology === curOnto && selWorld && roster.mode === selWorld.mode);
-      const namedAll = [];
-      const defaultEntries = [];
-      const renderGroupSection = (secTitle, groups) => {
-        if (!Array.isArray(groups) || groups.length === 0)
-          return;
-        const secWrap = el("div", "oo-switcher-sec");
-        secWrap.appendChild(el("div", "oo-switcher-sec-title", secTitle));
-        let renderedAny = false;
-        for (const grp of groups) {
-          const allActors = Array.isArray(grp.actors) ? grp.actors : [];
-          for (const a of allActors)
-            namedAll.push({ ...a, ontology: curOnto, world_id: selWorld ? selWorld.world_id : "live", mode: selWorld ? selWorld.mode : "live" });
-          if (grp.default_actor) {
-            defaultEntries.push({ ...grp.default_actor, ontology: curOnto, world_id: selWorld ? selWorld.world_id : "live", mode: selWorld ? selWorld.mode : "live" });
-          }
-          const matchedActors = allActors.filter((a) => matchesQuery(a, q));
-          const grpMatchesSelf = q && matchesQuery({ role: grp.role, role_label: grp.role_label }, q);
-          const actorsToShow = grpMatchesSelf && matchedActors.length === 0 ? allActors : matchedActors;
-          if (q && actorsToShow.length === 0)
-            continue;
-          if (allActors.length === 0)
-            continue;
-          renderedAny = true;
-          const gKey = `${curOnto}|${grp.surface}|${grp.role}`;
-          const hasCurInside = actorsToShow.some((a) => {
-            const m = sessionByKey.get(`${a.surface}|${a.role}|${a.actor_id}`);
-            return m && m.session_id === state.activeSessionId;
-          });
-          const defaultExpanded = Boolean(q) || hasCurInside || allActors.length <= AUTO_COLLAPSE_THRESHOLD;
-          const isExpanded = ui.expandedGroups.has(gKey) ? Boolean(ui.expandedGroups.get(gKey)) : defaultExpanded;
-          const gBox = el("div", "oo-switcher-group");
-          const pendingParts = [];
-          if (Number(grp.pool_pending || 0) > 0)
-            pendingParts.push(`池内 ${grp.pool_pending} 待领`);
-          else if (Number(grp.total_pending || 0) > 0)
-            pendingParts.push(`${grp.total_pending} 在办`);
-          const gMeta = `${allActors.length} 人${pendingParts.length ? ` · ${pendingParts.join(" · ")}` : ""}`;
-          const gBtn = el("button", "oo-switcher-group-head", `${isExpanded ? "▾" : "▸"} ${grp.role_label}（${gMeta}）`);
-          gBtn.type = "button";
-          gBtn.setAttribute("data-oo-switcher-group", grp.role);
-          gBtn.addEventListener("click", () => {
-            ui.expandedGroups.set(gKey, !isExpanded);
-            paintPopover();
-          });
-          gBox.appendChild(gBtn);
-          if (isExpanded) {
-            const listEl = el("div", "oo-switcher-group-list");
-            for (const a of actorsToShow) {
-              listEl.appendChild(makeActorRow({
-                ...a,
-                ontology: curOnto,
-                world_id: selWorld ? selWorld.world_id : "live",
-                mode: selWorld ? selWorld.mode : "live"
-              }));
-            }
-            gBox.appendChild(listEl);
-          }
-          secWrap.appendChild(gBox);
-        }
-        if (renderedAny)
-          bodyBox.appendChild(secWrap);
-      };
-      let internalGroups = [];
-      let externalGroups = [];
-      if (useRoster) {
-        internalGroups = roster.internal_roles || [];
-        externalGroups = roster.external_organs || [];
-      } else {
-        const byRole = new Map;
-        for (const s of worldSessions) {
-          if (isSyntheticDefaultActor(s)) {
-            defaultEntries.push({ ...s, role_label: s.role_label || formatActorRole(s.role), is_default: true });
-            continue;
-          }
-          const k = `${s.surface || "role"}|${s.role || ""}`;
-          if (!byRole.has(k)) {
-            byRole.set(k, {
-              role: s.role || "",
-              role_label: s.role_label || formatActorRole(s.role),
-              surface: s.surface || "role",
-              pool_pending: 0,
-              total_pending: 0,
-              actors: []
-            });
-          }
-          byRole.get(k).actors.push({
-            ...s,
-            role_label: s.role_label || formatActorRole(s.role),
-            personal_pending: 0
-          });
-        }
-        for (const g of byRole.values()) {
-          if (g.surface === "mailbox")
-            externalGroups.push(g);
-          else
-            internalGroups.push(g);
-        }
-      }
-      const allNamedPool = [];
-      for (const g of [...internalGroups, ...externalGroups]) {
-        for (const a of g.actors || []) {
-          allNamedPool.push({ ...a, ontology: curOnto, world_id: selWorld ? selWorld.world_id : "live", mode: selWorld ? selWorld.mode : "live" });
-        }
-      }
-      if (!q) {
-        const recentKeys = loadRecentKeys(state);
-        const recentEntries = [];
-        for (const rk of recentKeys) {
-          const hit = allNamedPool.find((a) => identityKey(a) === rk);
-          if (hit)
-            recentEntries.push(hit);
-          if (recentEntries.length >= MAX_RECENT)
-            break;
-        }
-        if (recentEntries.length > 0) {
-          const rSec = el("div", "oo-switcher-sec");
-          rSec.appendChild(el("div", "oo-switcher-sec-title", "★ 最近常用"));
-          for (const r of recentEntries)
-            rSec.appendChild(makeActorRow(r, { showRoleSubtitle: true }));
-          bodyBox.appendChild(rSec);
-        }
-      }
-      renderGroupSection("内部岗位", internalGroups);
-      renderGroupSection("外部终端", externalGroups);
-      const otherDefaults = defaultEntries.filter((d) => matchesQuery(d, q));
-      const otherWorldSessions = selWorld ? ontoSessions.filter((s) => (s.world_id || (s.mode === "sandbox" ? `sb_${String(s.session_id || "").slice(-6)}` : "live")) !== selWorld.world_id && matchesQuery(s, q)) : [];
-      const totalOther = otherDefaults.length + otherWorldSessions.length;
-      if (totalOther > 0) {
-        const oWrap = el("div", "oo-switcher-sec oo-switcher-other");
-        const openNow = Boolean(q) || Boolean(ui.otherOpen) || allNamedPool.length === 0 && otherDefaults.length > 0;
-        const oToggle = el("button", "oo-switcher-group-head", `${openNow ? "▾" : "▸"} 其它（通用默认视角 / 其它沙盘 · ${totalOther}）`);
-        oToggle.type = "button";
-        oToggle.setAttribute("data-oo-switcher-other", "1");
-        oToggle.addEventListener("click", () => {
-          ui.otherOpen = !openNow;
-          paintPopover();
-        });
-        oWrap.appendChild(oToggle);
-        if (openNow) {
-          const oList = el("div", "oo-switcher-group-list");
-          for (const d of otherDefaults)
-            oList.appendChild(makeActorRow(d, { showRoleSubtitle: false }));
-          for (const os of otherWorldSessions) {
-            const wLbl = worldDisplayLabel(os.world_id || "", os.mode, sbMap);
-            oList.appendChild(makeActorRow({
-              ...os,
-              display_name: `${os.display_name || os.role_label || formatActorRole(os.role)}（${wLbl}）`,
-              role_label: os.role_label || formatActorRole(os.role)
-            }, { showRoleSubtitle: false }));
-          }
-          oWrap.appendChild(oList);
-        }
-        bodyBox.appendChild(oWrap);
-      }
-      if (rowButtons.length === 0) {
-        bodyBox.appendChild(el("div", "oo-kv", q ? `未找到匹配「${q}」的人员或岗位` : "当前业务暂无可切换身份"));
-      }
-      popover.appendChild(bodyBox);
-    }
+    bodyHost = el("div", "oo-switcher-body-host");
+    popover.appendChild(bodyHost);
+    const ctx = { curOnto, sbMap, ontoSessions, selWorld, worldSessions };
+    paintBodyOnly(ctx);
     if (searchInput) {
-      searchInput.addEventListener("input", () => {
+      searchInput.addEventListener("compositionstart", () => {
+        isComposing = true;
+      });
+      searchInput.addEventListener("compositionend", () => {
+        isComposing = false;
         ui.query = searchInput.value;
         ui.activeRowIdx = -1;
-        paintPopover();
-        const refocused = popover.querySelector('[data-oo-switcher-search="1"]');
-        if (refocused && typeof refocused.focus === "function")
-          refocused.focus();
+        paintBodyOnly(ctx);
+      });
+      searchInput.addEventListener("input", () => {
+        if (isComposing)
+          return;
+        ui.query = searchInput.value;
+        ui.activeRowIdx = -1;
+        paintBodyOnly(ctx);
       });
       searchInput.addEventListener("keydown", (ev) => {
         if (ev.key === "Escape") {
           state._switcherOpen = false;
           popover.style.display = "none";
           toggleBtn.textContent = "切换身份 ▾";
-        } else if (ev.key === "ArrowDown" && rowButtons.length > 0) {
-          ui.activeRowIdx = (ui.activeRowIdx + 1) % rowButtons.length;
-          if (typeof rowButtons[ui.activeRowIdx].focus === "function")
-            rowButtons[ui.activeRowIdx].focus();
-        } else if (ev.key === "ArrowUp" && rowButtons.length > 0) {
-          ui.activeRowIdx = (ui.activeRowIdx - 1 + rowButtons.length) % rowButtons.length;
-          if (typeof rowButtons[ui.activeRowIdx].focus === "function")
-            rowButtons[ui.activeRowIdx].focus();
-        } else if (ev.key === "Enter" && rowButtons.length > 0) {
-          const target = rowButtons[ui.activeRowIdx >= 0 ? ui.activeRowIdx : 0];
+        } else if (ev.key === "ArrowDown" && currentRowButtons.length > 0) {
+          ui.activeRowIdx = (ui.activeRowIdx + 1) % currentRowButtons.length;
+          if (typeof currentRowButtons[ui.activeRowIdx].focus === "function")
+            currentRowButtons[ui.activeRowIdx].focus();
+        } else if (ev.key === "ArrowUp" && currentRowButtons.length > 0) {
+          ui.activeRowIdx = (ui.activeRowIdx - 1 + currentRowButtons.length) % currentRowButtons.length;
+          if (typeof currentRowButtons[ui.activeRowIdx].focus === "function")
+            currentRowButtons[ui.activeRowIdx].focus();
+        } else if (ev.key === "Enter" && currentRowButtons.length > 0) {
+          const target = currentRowButtons[ui.activeRowIdx >= 0 ? ui.activeRowIdx : 0];
           if (target)
             target.click();
         }
@@ -860,9 +938,13 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
     popover.style.display = state._switcherOpen ? "" : "none";
     toggleBtn.textContent = state._switcherOpen ? "切换身份 ▴" : "切换身份 ▾";
     if (state._switcherOpen) {
+      ui.selectedOnto = activeOnto;
+      ui.selectedWorldId = activeWorldId;
+      ui.query = "";
+      ui.activeRowIdx = -1;
       paintPopover();
       if (switcherMode === "directory" && typeof onLoadDirectory === "function") {
-        onLoadDirectory();
+        onLoadDirectory(activeWorldId);
       }
     }
   });
@@ -878,18 +960,22 @@ function createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServ
         state.history = [];
       state.activeSessionId = s.session_id;
       const toolName = s.surface === "mailbox" ? "work_items" : "get_role_handbook";
-      const toolArgs = s.surface === "mailbox" ? { session_id: s.session_id, op: "inbox" } : { session_id: s.session_id };
+      const toolArgs = s.surface === "mailbox" ? { session_id: s.session_id, op: "inbox", ui_initiated: true } : { session_id: s.session_id, ui_initiated: true };
       invokeServerTool(toolName, toolArgs, `正在切换到「${whoText}」...`);
     },
     onActivateIdentity: async (spec) => {
       const args = {
-        runtime_module: spec.runtime_module,
         role: spec.role,
         surface: spec.surface || "role",
         actor_id: spec.actor_id,
         mode: spec.mode || "live",
-        emit_cards: true
+        emit_cards: true,
+        ui_initiated: true
       };
+      if (spec.runtime_module)
+        args.runtime_module = spec.runtime_module;
+      else if (spec.peer_session_id)
+        args.peer_session_id = spec.peer_session_id;
       if (spec.db_path)
         args.db_path = spec.db_path;
       if (spec.sandbox_peer_session_id)
@@ -908,11 +994,14 @@ function createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServ
         } catch {}
       }
     },
-    onLoadDirectory: async () => {
+    onLoadDirectory: async (targetWorldId) => {
       if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function")
         return;
       try {
-        const dres = extractToolPayload(await bridge.callServerTool({ name: "world_ops", arguments: { session_id: state.activeSessionId, op: "identity_directory" } }));
+        const dirArgs = { session_id: state.activeSessionId, op: "identity_directory", ui_initiated: true };
+        if (targetWorldId)
+          dirArgs.world_id = targetWorldId;
+        const dres = extractToolPayload(await bridge.callServerTool({ name: "world_ops", arguments: dirArgs }));
         const d = dres.data || {};
         if (Array.isArray(d.sessions))
           state.sessions = d.sessions;
@@ -927,7 +1016,7 @@ function createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServ
   };
 }
 
-// ../antigravity-openontology/ui/src/renderer.js
+// ../antigravity-openontology/ui/src/formatters.js
 var CARD_SCHEMA = "oo.card/v1";
 var CARD_TYPE_LABELS = {
   role: "岗位工作台",
@@ -1102,7 +1191,7 @@ function semanticPillClass(fieldName, rawVal) {
     return "oo-pill oo-pill-ok";
   return "oo-pill oo-pill-muted";
 }
-function _extractNumericAmount(v) {
+function _extractNumericAmount2(v) {
   if (typeof v === "number" && Number.isFinite(v))
     return v;
   if (v && typeof v === "object" && typeof v.amount === "number" && Number.isFinite(v.amount))
@@ -1119,8 +1208,8 @@ function filterRedundantAliasColumns(cols, rows) {
     if (c.name !== "price")
       return true;
     const identical = rows.every((r) => {
-      const a = _extractNumericAmount(r.price);
-      const b = _extractNumericAmount(r.amount_total);
+      const a = _extractNumericAmount2(r.price);
+      const b = _extractNumericAmount2(r.amount_total);
       return a !== null && b !== null && Math.abs(a - b) < 0.000001;
     });
     return !identical;
@@ -1208,9 +1297,15 @@ var ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\
 var DECIMAL_STR_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 var MONEY_FIELD_RE = /(?:amount|price|credit|balance|limit|fee|cost|paid|allocated|subtotal|revenue|tariff|refund|budget|debit|quota|cap|committed|spent|remaining|available|payable|receivable|total_amount|total_price|total_value|tax_amount|net_amount|gross_amount)/i;
 var COUNT_FIELD_RE = /(?:qty|quantity|count|seats|calls|days|weight|hours|attempts|retries|lines)/i;
-var YEAR_FIELD_RE = /(?:^year$|_year$|^fiscal_year$|^tax_year$|年份|年度|财年)/i;
+var YEAR_FIELD_RE = /^(?:year|fiscal_year|tax_year|budget_year|年份|年度|财年|会计年度|所属年度)$|_year$/i;
 var RATE_FIELD_RE = /(?:^rate$|_rate$|^ratio$|税率|比率|利率|折扣率)/i;
 var CODE_OR_ID_FIELD_RE = /(?:^id$|_id$|^code$|_code$|^no$|_no$|account|phone|mobile|iban|card|zip|postal)/i;
+function resolveCurrencySymbol(code) {
+  const k = String(code || "").trim().toUpperCase();
+  if (!k)
+    return "¥";
+  return CURRENCY_SYMBOLS[k] || `${k} `;
+}
 function formatDecimalString(rawStr, forceDecimals = false) {
   const s = String(rawStr ?? "").trim();
   if (!DECIMAL_STR_RE.test(s))
@@ -1218,7 +1313,7 @@ function formatDecimalString(rawStr, forceDecimals = false) {
   const neg = s.startsWith("-");
   const body = neg ? s.slice(1) : s;
   const dotIdx = body.indexOf(".");
-  let intPart = dotIdx >= 0 ? body.slice(0, dotIdx) : body;
+  const intPart = dotIdx >= 0 ? body.slice(0, dotIdx) : body;
   let decPart = dotIdx >= 0 ? body.slice(dotIdx + 1) : "";
   if (forceDecimals) {
     if (decPart.length === 0)
@@ -1264,9 +1359,6 @@ function _parseScaledDecimal(raw, scale = 4) {
 function _formatScaledDecimal(bigVal, scale = 4) {
   const neg = bigVal < 0n;
   const abs = neg ? -bigVal : bigVal;
-  const factor = BigInt(10 ** scale);
-  const intPart = abs / factor;
-  const fracRaw = String(abs % factor).padStart(scale, "0");
   const roundFactor = BigInt(10 ** Math.max(0, scale - 2));
   const cents = (abs + roundFactor / 2n) / roundFactor;
   const cInt = cents / 100n;
@@ -1283,13 +1375,13 @@ function formatValue(val, fieldName = "", fieldLabel = "") {
     return val ? "是" : "否";
   const fnStr = String(fieldName || "");
   const flStr = String(fieldLabel || "");
-  const isYearField = YEAR_FIELD_RE.test(fnStr) || YEAR_FIELD_RE.test(flStr);
   const isMoneyField = MONEY_FIELD_RE.test(fnStr) && !COUNT_FIELD_RE.test(fnStr) && !RATE_FIELD_RE.test(fnStr);
+  const isYearField = !isMoneyField && (YEAR_FIELD_RE.test(fnStr.trim()) || YEAR_FIELD_RE.test(flStr.trim()));
   if (typeof val === "number") {
-    if (isYearField)
-      return String(val);
     if (isMoneyField)
       return formatNumberWithCommas(val, true);
+    if (isYearField)
+      return String(val);
     if (Math.abs(val) >= 1000)
       return formatNumberWithCommas(val, false);
     return String(val);
@@ -1300,10 +1392,10 @@ function formatValue(val, fieldName = "", fieldLabel = "") {
     if (tsFmt)
       return tsFmt;
     if (DECIMAL_STR_RE.test(trimmed) && !CODE_OR_ID_FIELD_RE.test(fnStr)) {
-      if (isYearField)
-        return trimmed;
       if (isMoneyField)
         return formatDecimalString(trimmed, true);
+      if (isYearField)
+        return trimmed;
       if (trimmed.includes(".")) {
         return RATE_FIELD_RE.test(fnStr) ? trimmed : formatDecimalString(trimmed, true);
       }
@@ -1312,7 +1404,7 @@ function formatValue(val, fieldName = "", fieldLabel = "") {
   }
   if (typeof val === "object" && !Array.isArray(val)) {
     if ((typeof val.amount === "number" || typeof val.amount === "string") && typeof val.currency === "string") {
-      const sym = CURRENCY_SYMBOLS[val.currency.toUpperCase()] || `${val.currency} `;
+      const sym = resolveCurrencySymbol(val.currency);
       const amtFmt = typeof val.amount === "string" ? formatDecimalString(val.amount, true) : formatNumberWithCommas(val.amount, true);
       return `${sym}${amtFmt}`;
     }
@@ -1505,6 +1597,8 @@ function splitServiceTarget(targetName) {
   }
   return { service: s, operation: s };
 }
+
+// ../antigravity-openontology/ui/src/renderer.js
 function createM0CardController({ root, doc, bridge }) {
   const documentRef = doc || root.ownerDocument || globalThis.document;
   const state = {
@@ -1574,6 +1668,10 @@ function createM0CardController({ root, doc, bridge }) {
     if (!state.pendingRemoteCard)
       return;
     const bar = renderPendingRemoteBar(el, state, (c) => {
+      if (typeof state.pendingRemoteFocusSeq === "number" && state.pendingRemoteFocusSeq > (state.focusSeq || 0)) {
+        state.focusSeq = state.pendingRemoteFocusSeq;
+      }
+      state.pendingRemoteFocusSeq = 0;
       state.isFormDirty = false;
       state.pendingRemoteCard = null;
       pushCard(c);
@@ -1874,21 +1972,40 @@ function createM0CardController({ root, doc, bridge }) {
         const taxRateKey = Object.keys(itemProps).find((k) => /(?:^tax_rate$|_tax_rate$|^vat_rate$|^rate$)/i.test(k));
         const amountKey = Object.keys(itemProps).find((k) => k !== taxKey && k !== taxRateKey && /(?:amount|subtotal|net_value|unit_price|price|cost|fee|total)/i.test(k) && !RATE_FIELD_RE.test(k) && !COUNT_FIELD_RE.test(k)) || null;
         const summaryLine = el("div", "oo-line-summary", "");
+        const currencySym = resolveCurrencySymbol(init.currency || fschema && fschema["x-oo-currency"] || "");
         const updateLineSummary = () => {
           if (rowEntries.length === 0) {
             summaryLine.textContent = "共 0 行明细";
             return;
           }
           if (qtyKey && priceKey) {
-            let totalScaled = 0n;
+            let amtScaled = 0n;
+            let taxScaled = 0n;
             for (const re of rowEntries) {
               const q = _parseScaledDecimal(re.cellCtrls.get(qtyKey)?.ctrl?.value ?? "0", 4);
               const p = _parseScaledDecimal(re.cellCtrls.get(priceKey)?.ctrl?.value ?? "0", 4);
+              let lineScaled = 0n;
               if (q !== null && p !== null && q > 0n && p > 0n) {
-                totalScaled += q * p / 10000n;
+                lineScaled = q * p / 10000n;
+                amtScaled += lineScaled;
+              }
+              if (taxKey) {
+                const t = _parseScaledDecimal(re.cellCtrls.get(taxKey)?.ctrl?.value ?? "0", 4);
+                if (t !== null)
+                  taxScaled += t;
+              } else if (taxRateKey && lineScaled > 0n) {
+                const r = _parseScaledDecimal(re.cellCtrls.get(taxRateKey)?.ctrl?.value ?? "0", 4);
+                if (r !== null && r > 0n) {
+                  taxScaled += (lineScaled * r + 5000n) / 10000n;
+                }
               }
             }
-            summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：¥${_formatScaledDecimal(totalScaled, 4)}`;
+            if (taxKey || taxRateKey) {
+              const grand = amtScaled + taxScaled;
+              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 不含税合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)} · 预估税额：${currencySym}${_formatScaledDecimal(taxScaled, 4)} · 价税合计：${currencySym}${_formatScaledDecimal(grand, 4)}`;
+            } else {
+              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)}`;
+            }
           } else if (amountKey) {
             let amtScaled = 0n;
             let taxScaled = 0n;
@@ -1909,9 +2026,9 @@ function createM0CardController({ root, doc, bridge }) {
             }
             if (taxKey || taxRateKey) {
               const grand = amtScaled + taxScaled;
-              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 不含税合计：¥${_formatScaledDecimal(amtScaled, 4)} · 预估税额：¥${_formatScaledDecimal(taxScaled, 4)} · 价税合计：¥${_formatScaledDecimal(grand, 4)}`;
+              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 不含税合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)} · 预估税额：${currencySym}${_formatScaledDecimal(taxScaled, 4)} · 价税合计：${currencySym}${_formatScaledDecimal(grand, 4)}`;
             } else {
-              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：¥${_formatScaledDecimal(amtScaled, 4)}`;
+              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)}`;
             }
           } else {
             summaryLine.textContent = `共 ${rowEntries.length} 行明细`;
@@ -2008,7 +2125,8 @@ function createM0CardController({ root, doc, bridge }) {
           rowEntries.push(entryObj);
           updateLineSummary();
         };
-        const isOptionalArray = !requiredSet.has(fname) || Array.isArray(fschema.default) && fschema.default.length === 0;
+        const isNullableArr = Array.isArray(fschema.anyOf) && fschema.anyOf.some((s) => s && s.type === "null");
+        const isOptionalArray = !requiredSet.has(fname) || isNullableArr || fschema.default === null || Array.isArray(fschema.default) && fschema.default.length === 0;
         const seedRows = Array.isArray(rawInit) && rawInit.length > 0 ? rawInit : isOptionalArray ? [] : [{}];
         for (const sr of seedRows)
           addLineRow(sr && typeof sr === "object" ? sr : {});
@@ -2030,7 +2148,8 @@ function createM0CardController({ root, doc, bridge }) {
         controls.set(fname, {
           ctrl: editorWrap,
           ftype: "object_array",
-          required: requiredSet.has(fname),
+          required: requiredSet.has(fname) && !isOptionalArray,
+          optional: isOptionalArray,
           label: fieldTitle,
           rowEntries
         });
@@ -2201,9 +2320,13 @@ function createM0CardController({ root, doc, bridge }) {
         if (meta.ftype === "object_array") {
           const arrOut = [];
           for (let rIdx = 0;rIdx < meta.rowEntries.length; rIdx += 1) {
+            const cellEntries = [...meta.rowEntries[rIdx].cellCtrls.entries()];
+            if (meta.optional && cellEntries.every(([, sm]) => String(sm.ctrl.value ?? "").trim() === "")) {
+              continue;
+            }
             const rowObj = {};
             let rowHasAny = false;
-            for (const [subK, sm] of meta.rowEntries[rIdx].cellCtrls.entries()) {
+            for (const [subK, sm] of cellEntries) {
               const sRaw = String(sm.ctrl.value ?? "").trim();
               if (sRaw === "") {
                 if (sm.required) {
@@ -2886,7 +3009,7 @@ function createM0CardController({ root, doc, bridge }) {
       box.appendChild(top);
       if (wi.summary)
         box.appendChild(el("div", "", wi.summary));
-      renderPayloadKv(box, wi.payload, wi.result_field_labels);
+      renderPayloadKv(box, wi.payload, wi.payload_field_labels || wi.result_field_labels);
       if (Array.isArray(wi.actions) && wi.actions.length > 0) {
         const bar = el("div", "oo-actions");
         const qBtn = buildQuickApproveButton(el, wi, card.session_id || state.activeSessionId, invokeServerTool);
@@ -3041,7 +3164,8 @@ function createM0CardController({ root, doc, bridge }) {
           kRow.appendChild(el("span", "oo-badge", `关联 ${refDisp}`));
         }
         kv.appendChild(kRow);
-        const sbSync = formatSandboxSyncDisplay(card.mode, f.name, f.value);
+        const entStatusVal = p.fsm && p.fsm.current || (Array.isArray(p.fields) && p.fields.find((x) => x && x.name === "status")?.value || "");
+        const sbSync = formatSandboxSyncDisplay(card.mode, f.name, f.value, entStatusVal);
         const valDisplay = sbSync ? sbSync.text : f.display_value ? String(f.display_value) : f.choice_labels && f.value !== null && f.value !== undefined && f.choice_labels[String(f.value)] ? String(f.choice_labels[String(f.value)]) : ENUM_VALUE_FIELDS.has(f.name) && typeof f.value === "string" ? formatStatus(f.value, p.state_labels) : formatValue(f.value, f.name, fLabel);
         const vDiv = el("div", "oo-kv-v");
         const pillCls = sbSync ? sbSync.pillCls : semanticPillClass(f.name, f.value);
@@ -3598,7 +3722,8 @@ function createM0CardController({ root, doc, bridge }) {
                 const up = ln.unit_price ?? ln.price ?? "";
                 const amt = ln.line_amount ?? ln.amount ?? "";
                 if (q !== "" && up !== "") {
-                  return `${name} × ${q} @ ¥${up}${amt !== "" ? ` = ¥${amt}` : ""}`;
+                  const obSym = resolveCurrencySymbol(ln.currency || ob.params.currency || "");
+                  return `${name} × ${q} @ ${obSym}${up}${amt !== "" ? ` = ${obSym}${amt}` : ""}`;
                 }
                 return Object.entries(ln).slice(0, 4).map(([lk, lv]) => `${formatFieldLabel(lk, obParamLabels[lk] || "")}:${lv}`).join(" ");
               });
@@ -3887,8 +4012,12 @@ function createM0CardController({ root, doc, bridge }) {
       }
     },
     setLoading(text) {
-      state.loadingText = text || "正在加载...";
-      render();
+      state.loadingText = text || "";
+      if (bannerHost && (state.isFormDirty || state.currentCard)) {
+        refreshBannerBar();
+      } else {
+        render();
+      }
     },
     applyToolResult(toolResult) {
       const parsed = extractToolPayload(toolResult);
@@ -4002,16 +4131,37 @@ function submitPromptToDshComposer(text) {
   }
   return false;
 }
-function createDshBridge({ fetchImpl, sendMessageImpl } = {}) {
+function createDshBridge({ fetchImpl, sendMessageImpl, allowFocusSync = false, clientId = null } = {}) {
   const doFetch = fetchImpl || (typeof fetch === "function" ? fetch.bind(globalThis) : null);
   const doSend = sendMessageImpl || submitPromptToDshComposer;
+  const effClientId = String(clientId || `oo_tab_${Math.random().toString(36).slice(2, 10)}`);
+  let cachedToken = "";
+  async function ensureToken() {
+    if (cachedToken || !doFetch)
+      return cachedToken;
+    try {
+      const hResp = await doFetch("/api/oo-m0/health", { method: "GET" });
+      if (hResp && hResp.ok) {
+        const hData = await hResp.json();
+        if (hData && typeof hData.bridgeToken === "string") {
+          cachedToken = hData.bridgeToken;
+        }
+      }
+    } catch {}
+    return cachedToken;
+  }
   return {
+    clientId: effClientId,
     async callServerTool({ name: toolName, arguments: args }) {
       if (!doFetch)
         throw new Error("当前环境不支持直接调用后端工具");
+      const token = await ensureToken();
+      const headers = { "Content-Type": "application/json" };
+      if (token)
+        headers["X-OO-M0-Token"] = token;
       const resp = await doFetch("/api/oo-m0/call-tool", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ name: toolName, arguments: args || {} })
       });
       const data = await resp.json();
@@ -4029,13 +4179,17 @@ function createDshBridge({ fetchImpl, sendMessageImpl } = {}) {
       return Promise.resolve({});
     },
     async updateModelContext(text) {
-      if (!doFetch)
+      if (!allowFocusSync || !doFetch)
         return;
       try {
+        const token = await ensureToken();
+        const headers = { "Content-Type": "application/json" };
+        if (token)
+          headers["X-OO-M0-Token"] = token;
         await doFetch("/api/oo-m0/focus-context", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: String(text || "") })
+          headers,
+          body: JSON.stringify({ text: String(text || ""), clientId: effClientId })
         });
       } catch {}
     }
@@ -4061,7 +4215,7 @@ function renderCardElement(card, { doc = document, bridge = null, onOpenSidebar 
   wrap.className = WRAP_CLASS;
   const host = doc.createElement("div");
   wrap.appendChild(host);
-  const effBridge = bridge || createDshBridge();
+  const effBridge = bridge || createDshBridge({ allowFocusSync: false });
   const controller = createM0CardController({ root: host, doc, bridge: effBridge });
   controller.applyToolResult({ structuredContent: { ok: true, data: { card } } });
   if (typeof onOpenSidebar === "function") {
@@ -4111,8 +4265,10 @@ function registerRightSidebar(ctx, hostRequire) {
   if (!React || typeof React.createElement !== "function")
     return () => {};
   const h = React.createElement;
-  const bridge = createDshBridge();
+  const bridge = createDshBridge({ allowFocusSync: true });
   let activeSidebarRight = null;
+  let activeWorkbenchCtrl = null;
+  let pendingSidebarCard = null;
   function WorkbenchTabTitle() {
     return h("span", { style: { display: "inline-flex", alignItems: "center", gap: "5px" } }, "\uD83E\uDDE9 业务工作台");
   }
@@ -4124,10 +4280,19 @@ function registerRightSidebar(ctx, hostRequire) {
         return;
       ensureStyles(document);
       const ctrl = createM0CardController({ root: el, doc: document, bridge });
+      activeWorkbenchCtrl = ctrl;
       ctrl.render();
-      bridge.callServerTool({ name: "open_m0_workbench", arguments: {} }).then((res) => ctrl.applyToolResult(res)).catch(() => {});
+      if (pendingSidebarCard) {
+        const toOpen = pendingSidebarCard;
+        pendingSidebarCard = null;
+        ctrl.applyToolResult({ structuredContent: { ok: true, data: { card: toOpen } } });
+      } else {
+        bridge.callServerTool({ name: "open_m0_workbench", arguments: {} }).then((res) => ctrl.applyToolResult(res)).catch(() => {});
+      }
       ctrl.startFocusPolling(window, document, 2500);
       return () => {
+        if (activeWorkbenchCtrl === ctrl)
+          activeWorkbenchCtrl = null;
         ctrl.stopFocusPolling();
       };
     }, []);
@@ -4164,7 +4329,14 @@ function registerRightSidebar(ctx, hostRequire) {
       }
     }
   });
-  return () => {
+  return (card) => {
+    if (card && typeof card === "object") {
+      if (activeWorkbenchCtrl) {
+        activeWorkbenchCtrl.applyToolResult({ structuredContent: { ok: true, data: { card } } });
+      } else {
+        pendingSidebarCard = card;
+      }
+    }
     try {
       if (activeSidebarRight && typeof activeSidebarRight.openTab === "function") {
         activeSidebarRight.openTab(WORKBENCH_TAB_KIND);
@@ -4183,7 +4355,7 @@ function apply(ctx, hostRequire) {
       console.error("[dsh-openontology-m0] init sidebar failed:", err);
     }
   }
-  const bridge = createDshBridge();
+  const bridge = createDshBridge({ allowFocusSync: false });
   const scan = () => {
     for (const [pre, rec] of [...processed.entries()]) {
       if (!pre.isConnected)
@@ -4216,12 +4388,23 @@ function apply(ctx, hostRequire) {
       scan();
       const timer = setInterval(scan, 1500);
       let observer = null;
+      let debounceTimer = null;
+      const scheduleScan = () => {
+        if (debounceTimer !== null)
+          return;
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          scan();
+        }, 250);
+      };
       if (typeof MutationObserver === "function" && document.body) {
-        observer = new MutationObserver(() => scan());
+        observer = new MutationObserver(() => scheduleScan());
         observer.observe(document.body, { childList: true, subtree: true, characterData: true });
       }
       return () => {
         clearInterval(timer);
+        if (debounceTimer !== null)
+          clearTimeout(debounceTimer);
         if (observer)
           observer.disconnect();
         for (const rec of [...processed.values()])

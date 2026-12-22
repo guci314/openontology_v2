@@ -263,6 +263,11 @@ class Value(BaseModel, metaclass=_ValueMeta):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    @classmethod
+    def model_json_schema(cls, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        schema = super().model_json_schema(*args, **kwargs)
+        return _annotate_ref_schema(cls, schema)
+
 
 @dataclass(frozen=True)
 class _RefMeta:
@@ -278,6 +283,20 @@ class _RefMeta:
             js["x-oo-ref-where"] = dict(self.where)
         if self.price_field is not None:
             js["x-oo-price-field"] = self.price_field
+        if isinstance(js.get("anyOf"), list):
+            new_branches = []
+            for br in js["anyOf"]:
+                if isinstance(br, dict) and br.get("type") != "null":
+                    br_copy = dict(br)
+                    br_copy.setdefault("x-oo-ref-entity", tname)
+                    if self.where:
+                        br_copy.setdefault("x-oo-ref-where", dict(self.where))
+                    if self.price_field is not None:
+                        br_copy.setdefault("x-oo-price-field", self.price_field)
+                    new_branches.append(br_copy)
+                else:
+                    new_branches.append(br)
+            js["anyOf"] = new_branches
         return js
 
 
@@ -316,6 +335,8 @@ class FieldMeta:
     id_prefix: str = ""
     choices: tuple[str, ...] = ()
     choice_labels: Mapping[str, str] = _dc_field(default_factory=dict)
+    ref_where: Mapping[str, Any] = _dc_field(default_factory=dict)
+    price_field: str | None = None
 
 
 def field(
@@ -355,12 +376,81 @@ def field(
 # ---------------------------------------------------------------------------
 # Annotation helpers (pure Python, zero ORM)
 # ---------------------------------------------------------------------------
+def _parse_ref_annotation_ast(node: ast.AST) -> Any:
+    """Fallback AST resolver for forward-referenced ``Ref[...]`` / ``Ref.where(...)`` / ``Ref.with_price(...)``."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        left_none = isinstance(node.left, ast.Constant) and node.left.value is None
+        right_none = isinstance(node.right, ast.Constant) and node.right.value is None
+        if left_none:
+            inner = _parse_ref_annotation_ast(node.right)
+            return (inner | None) if inner is not None else None
+        if right_none:
+            inner = _parse_ref_annotation_ast(node.left)
+            return (inner | None) if inner is not None else None
+        return None
+    if isinstance(node, ast.Subscript):
+        base_name = (
+            node.value.id
+            if isinstance(node.value, ast.Name)
+            else (node.value.attr if isinstance(node.value, ast.Attribute) else "")
+        )
+        if base_name == "Optional":
+            inner = _parse_ref_annotation_ast(node.slice)
+            return (inner | None) if inner is not None else None
+        if base_name == "Ref":
+            sl = node.slice
+            if isinstance(sl, ast.Name):
+                return Annotated[str, _RefMeta(target=sl.id)]
+            if isinstance(sl, ast.Constant) and isinstance(sl.value, str):
+                return Annotated[str, _RefMeta(target=sl.value)]
+        return None
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        owner = node.func.value
+        owner_name = owner.id if isinstance(owner, ast.Name) else (owner.attr if isinstance(owner, ast.Attribute) else "")
+        if owner_name == "Ref" and node.func.attr in ("where", "with_price") and node.args:
+            arg0 = node.args[0]
+            if isinstance(arg0, ast.Name):
+                tgt = arg0.id
+            elif isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
+                tgt = arg0.value
+            else:
+                return None
+            price_field: str | None = None
+            if node.func.attr == "with_price" and len(node.args) >= 2:
+                try:
+                    pf_val = ast.literal_eval(node.args[1])
+                    price_field = None if pf_val is None else str(pf_val)
+                except Exception:
+                    return None
+            filters: dict[str, Any] = {}
+            for kw in node.keywords:
+                if not kw.arg:
+                    continue
+                try:
+                    val = ast.literal_eval(kw.value)
+                except Exception:
+                    continue
+                if kw.arg == "price_field":
+                    price_field = None if val is None else str(val)
+                else:
+                    filters[kw.arg] = val
+            return Annotated[str, _RefMeta(target=tgt, where=tuple(sorted(filters.items())), price_field=price_field)]
+    return None
+
+
 def _eval_annotation(raw: Any, ns: dict[str, Any]) -> Any:
     if not isinstance(raw, str):
         return raw
     try:
         return eval(raw, ns)  # noqa: S307 - resolving Python type annotations in module scope
     except Exception:
+        try:
+            parsed_ast = ast.parse(raw.strip(), mode="eval")
+            resolved_ref = _parse_ref_annotation_ast(parsed_ast.body)
+            if resolved_ref is not None:
+                return resolved_ref
+        except SyntaxError:
+            pass
         m = re.fullmatch(r"\s*Ref\[\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*\]\s*", raw)
         if m:
             return Annotated[str, _RefMeta(target=m.group(1))]
@@ -415,17 +505,62 @@ def _unwrap_optional(tp: Any) -> tuple[Any, bool]:
     return tp, False
 
 
-def _extract_ref_target(tp: Any) -> tuple[Any, str | None]:
-    if get_origin(tp) is Annotated:
+def _extract_ref_meta(tp: Any) -> tuple[Any, _RefMeta | None]:
+    """Recursively unwrap ``Optional`` / ``Union`` / ``Annotated`` to extract ``(base_tp, _RefMeta)``."""
+    origin = get_origin(tp)
+    if origin is Annotated:
         args = get_args(tp)
-        base_tp = args[0]
+        found: _RefMeta | None = None
         for meta in args[1:]:
             if isinstance(meta, _RefMeta):
-                tgt = meta.target
-                tgt_name = tgt.__name__ if isinstance(tgt, type) else str(tgt)
-                return base_tp, tgt_name
-        return base_tp, None
+                found = meta
+                break
+        inner_base, nested = _extract_ref_meta(args[0])
+        return inner_base, found or nested
+    if origin in (Union, getattr(typing, "UnionType", type(int | str))):
+        args = [a for a in get_args(tp) if a is not type(None)]
+        if len(args) == 1:
+            return _extract_ref_meta(args[0])
+        for a in args:
+            b, meta = _extract_ref_meta(a)
+            if meta is not None:
+                return b, meta
     return tp, None
+
+
+def _extract_field_spec_from_type(tp: Any) -> FieldSpec | None:
+    origin = get_origin(tp)
+    if origin is Annotated:
+        args = get_args(tp)
+        for meta in args[1:]:
+            if isinstance(meta, FieldSpec):
+                return meta
+        return _extract_field_spec_from_type(args[0])
+    if origin in (Union, getattr(typing, "UnionType", type(int | str))):
+        for a in get_args(tp):
+            if a is type(None):
+                continue
+            fs = _extract_field_spec_from_type(a)
+            if fs is not None:
+                return fs
+    return None
+
+
+def _find_ref_meta_in_field(finfo: Any) -> _RefMeta | None:
+    for meta in getattr(finfo, "metadata", ()) or ():
+        if isinstance(meta, _RefMeta):
+            return meta
+    _, meta = _extract_ref_meta(getattr(finfo, "annotation", None))
+    return meta
+
+
+def _extract_ref_target(tp: Any) -> tuple[Any, str | None]:
+    base_tp, meta = _extract_ref_meta(tp)
+    if meta is not None:
+        tgt = meta.target
+        tgt_name = tgt.__name__ if isinstance(tgt, type) else str(tgt)
+        return base_tp, tgt_name
+    return base_tp, None
 
 
 def _find_concrete_parent(bases: tuple[type, ...]) -> type["Entity"] | None:
@@ -535,7 +670,12 @@ class _EntityMeta(type):
         own_fields: dict[str, FieldMeta] = {}
         for fname, (resolved_tp, fspec) in declared_raw.items():
             inner_tp, is_opt = _unwrap_optional(resolved_tp)
-            base_tp, ref_target = _extract_ref_target(inner_tp)
+            base_tp, ref_meta = _extract_ref_meta(inner_tp)
+            ref_target = (
+                (ref_meta.target.__name__ if isinstance(ref_meta.target, type) else str(ref_meta.target))
+                if ref_meta is not None
+                else None
+            )
             is_pk = parent_entity is None and fname == pk_name
             nullable = (fspec.nullable or is_opt) and not is_pk
             if ref_target is not None:
@@ -563,6 +703,8 @@ class _EntityMeta(type):
                 id_prefix=fspec.id_prefix,
                 choices=fspec.choices,
                 choice_labels=dict(fspec.choice_labels),
+                ref_where=dict(ref_meta.where) if ref_meta and ref_meta.where else {},
+                price_field=ref_meta.price_field if ref_meta is not None else None,
             )
             own_fields[fname] = fmeta
             all_fields[fname] = fmeta
@@ -669,40 +811,70 @@ class Entity(metaclass=_EntityMeta):
 # ---------------------------------------------------------------------------
 # Action, SOP, Skill, Readonly & Invariant decorators
 # ---------------------------------------------------------------------------
-def _annotate_ref_schema(params_model: type[BaseModel], schema: dict[str, Any]) -> dict[str, Any]:
+def _annotate_ref_schema(
+    params_model: type[BaseModel],
+    schema: dict[str, Any],
+    *,
+    _root_defs: dict[str, Any] | None = None,
+    _seen_models: set[int] | None = None,
+) -> dict[str, Any]:
+    seen = _seen_models if _seen_models is not None else set()
+    if id(params_model) in seen:
+        return schema
+    seen.add(id(params_model))
     props = schema.get("properties")
     if isinstance(props, dict):
         for fname, finfo in params_model.model_fields.items():
             if fname not in props or not isinstance(props[fname], dict):
                 continue
+            ref_meta = _find_ref_meta_in_field(finfo)
+            if ref_meta is not None:
+                tgt = ref_meta.target.__name__ if isinstance(ref_meta.target, type) else str(ref_meta.target)
+                props[fname]["x-oo-ref-entity"] = tgt
+                if ref_meta.where:
+                    props[fname]["x-oo-ref-where"] = dict(ref_meta.where)
+                if ref_meta.price_field is not None:
+                    props[fname]["x-oo-price-field"] = ref_meta.price_field
+            fspec_found: FieldSpec | None = None
             for meta in getattr(finfo, "metadata", ()) or ():
-                if isinstance(meta, _RefMeta):
-                    tgt = meta.target.__name__ if isinstance(meta.target, type) else str(meta.target)
-                    props[fname]["x-oo-ref-entity"] = tgt
-                    break
                 if isinstance(meta, FieldSpec):
-                    if meta.choices and "enum" not in props[fname]:
-                        props[fname]["enum"] = list(meta.choices)
-                    if meta.choice_labels:
-                        props[fname]["x-oo-choice-labels"] = dict(meta.choice_labels)
-                    if meta.masked:
-                        props[fname]["x-oo-masked"] = True
-    # Also annotate Ref[T] on nested Value / BaseModel definitions inside $defs
-    defs = schema.get("$defs")
+                    fspec_found = meta
+                    break
+            if fspec_found is None:
+                fspec_found = _extract_field_spec_from_type(getattr(finfo, "annotation", None))
+            if fspec_found is not None:
+                if fspec_found.choices and "enum" not in props[fname]:
+                    props[fname]["enum"] = list(fspec_found.choices)
+                if fspec_found.choice_labels:
+                    props[fname]["x-oo-choice-labels"] = dict(fspec_found.choice_labels)
+                if fspec_found.masked:
+                    props[fname]["x-oo-masked"] = True
+    # Also annotate Ref[T] / Ref.where / Ref.with_price on nested Value / BaseModel definitions inside $defs
+    defs = _root_defs if _root_defs is not None else schema.get("$defs")
     if isinstance(defs, dict):
-        for finfo in params_model.model_fields.values():
-            ann = finfo.annotation
-            candidates: list[Any] = [ann]
-            candidates.extend(get_args(ann) or ())
-            for c in candidates:
-                inner, _ = _unwrap_optional(c)
-                if get_origin(inner) in (list, tuple):
-                    for a in get_args(inner) or ():
-                        candidates.append(a)
-                if isinstance(inner, type) and issubclass(inner, BaseModel) and inner.__name__ in defs:
-                    sub_schema = defs[inner.__name__]
-                    if isinstance(sub_schema, dict):
-                        _annotate_ref_schema(inner, sub_schema)
+        queue: list[Any] = [finfo.annotation for finfo in params_model.model_fields.values()]
+        visited_types: set[int] = set()
+        while queue:
+            cand = queue.pop(0)
+            if cand is None or id(cand) in visited_types:
+                continue
+            visited_types.add(id(cand))
+            inner, _ = _unwrap_optional(cand)
+            if get_origin(inner) is Annotated:
+                ann_args = get_args(inner)
+                if ann_args:
+                    queue.append(ann_args[0])
+                continue
+            origin = get_origin(inner)
+            if origin is not None:
+                for a in get_args(inner) or ():
+                    if a is not type(None):
+                        queue.append(a)
+                continue
+            if isinstance(inner, type) and issubclass(inner, BaseModel) and inner.__name__ in defs:
+                sub_schema = defs[inner.__name__]
+                if isinstance(sub_schema, dict):
+                    _annotate_ref_schema(inner, sub_schema, _root_defs=defs, _seen_models=seen)
     return schema
 
 
@@ -1029,8 +1201,10 @@ def _contains_entity_or_ref(
     """Recursively check whether a type annotation (including nested Value/BaseModel fields) exposes an internal Entity or Ref[T]."""
     if tp is None or tp is Any:
         return False
+    if isinstance(tp, typing.ForwardRef):
+        return _contains_entity_or_ref(tp.__forward_arg__, known_entities, _seen=_seen)
     if isinstance(tp, str):
-        if re.search(r"\bRef\s*\[", tp):
+        if re.search(r"\bRef\s*(?:\[|\.(?:where|with_price)\s*\()", tp):
             return True
         if known_entities:
             for ename in known_entities:
@@ -1057,9 +1231,8 @@ def _contains_entity_or_ref(
                     return False
                 seen.add(id(tp))
                 for _fn, finfo in tp.model_fields.items():
-                    for meta in getattr(finfo, "metadata", ()) or ():
-                        if isinstance(meta, _RefMeta):
-                            return True
+                    if _find_ref_meta_in_field(finfo) is not None:
+                        return True
                     if _contains_entity_or_ref(finfo.annotation, known_entities, _seen=seen):
                         return True
         except TypeError:
@@ -1118,29 +1291,40 @@ def _compile_params_model(
         else:
             evaluated = _eval_annotation(raw_ann, eval_ns)
             raw_evaluated_params[pname] = evaluated
-            ann_inner, is_opt = _unwrap_optional(evaluated)
+            ann_inner = evaluated
+            is_opt = False
             # Preserve Annotated[..., _RefMeta / pydantic.Field(title=..., description=...) / openontology.field(...)]
+            # even when Optional[...] and Annotated[...] are arbitrarily nested (e.g. Annotated[Optional[Ref[T]], field(...)]).
             preserved_ref_meta: _RefMeta | None = None
-            if get_origin(ann_inner) is Annotated:
-                ann_args = get_args(ann_inner)
-                for meta_item in ann_args[1:]:
-                    if isinstance(meta_item, _RefMeta):
-                        preserved_ref_meta = meta_item
-                    elif isinstance(meta_item, FieldSpec):
-                        if meta_item.description:
-                            field_meta_kwargs.setdefault("description", meta_item.description)
-                    else:
-                        t_val = getattr(meta_item, "title", None)
-                        d_val = getattr(meta_item, "description", None)
-                        if t_val:
-                            field_meta_kwargs.setdefault("title", str(t_val))
-                        if d_val:
-                            field_meta_kwargs.setdefault("description", str(d_val))
-                ann_inner = ann_args[0]
-            ann_base, _ = _extract_ref_target(ann_inner)
-            if preserved_ref_meta is not None:
-                ann_base = Annotated[ann_base, preserved_ref_meta]
-            ann = (ann_base | None) if is_opt else ann_base
+            while True:
+                unwrapped, opt_flag = _unwrap_optional(ann_inner)
+                if opt_flag:
+                    is_opt = True
+                    ann_inner = unwrapped
+                    continue
+                if get_origin(ann_inner) is Annotated:
+                    ann_args = get_args(ann_inner)
+                    for meta_item in ann_args[1:]:
+                        if isinstance(meta_item, _RefMeta):
+                            preserved_ref_meta = meta_item
+                        elif isinstance(meta_item, FieldSpec):
+                            if meta_item.description:
+                                field_meta_kwargs.setdefault("description", meta_item.description)
+                        else:
+                            t_val = getattr(meta_item, "title", None)
+                            d_val = getattr(meta_item, "description", None)
+                            if t_val:
+                                field_meta_kwargs.setdefault("title", str(t_val))
+                            if d_val:
+                                field_meta_kwargs.setdefault("description", str(d_val))
+                    ann_inner = ann_args[0]
+                    continue
+                break
+            ann_base, nested_ref_meta = _extract_ref_meta(ann_inner)
+            if preserved_ref_meta is None:
+                preserved_ref_meta = nested_ref_meta
+            eff_type = (ann_base | None) if is_opt else ann_base
+            ann = Annotated[eff_type, preserved_ref_meta] if preserved_ref_meta is not None else eff_type
         default_val = ... if param.default is inspect.Parameter.empty else param.default
         if field_meta_kwargs:
             from pydantic import Field as _PydanticField
@@ -2993,18 +3177,21 @@ class Ontology:
         for pname, finfo in aspec.params_model.model_fields.items():
             h: dict[str, Any] = {}
 
-            # 1. Explicit Ref[T] on parameter (including optional where filter & price_field)
+            # 1. Explicit Ref[T] on parameter (including Optional[Ref.where(...)] & price_field)
             explicit_ref: str | None = None
             explicit_ref_where: dict[str, Any] | None = None
             explicit_price_field: str | None = None
-            for meta in getattr(finfo, "metadata", ()) or ():
-                if isinstance(meta, _RefMeta):
-                    explicit_ref = meta.target.__name__ if isinstance(meta.target, type) else str(meta.target)
-                    if meta.where:
-                        explicit_ref_where = dict(meta.where)
-                    if meta.price_field is not None:
-                        explicit_price_field = meta.price_field
-                    break
+            found_ref_meta = _find_ref_meta_in_field(finfo)
+            if found_ref_meta is not None:
+                explicit_ref = (
+                    found_ref_meta.target.__name__
+                    if isinstance(found_ref_meta.target, type)
+                    else str(found_ref_meta.target)
+                )
+                if found_ref_meta.where:
+                    explicit_ref_where = dict(found_ref_meta.where)
+                if found_ref_meta.price_field is not None:
+                    explicit_price_field = found_ref_meta.price_field
 
             # 2. Check if this param is the primary key of a created entity (auto-generated ID)
             auto_id_info: dict[str, str] | None = None
@@ -3293,6 +3480,11 @@ class Ontology:
                     "primary_key": ecls.primary_key_name(),
                     "parent": ecls.__oo_parent_entity__.__name__ if ecls.__oo_parent_entity__ else None,
                     "refs": dict(ecls.__oo_refs__),
+                    "ref_where": {
+                        fname: dict(fm.ref_where)
+                        for fname, fm in ecls.__oo_fields__.items()
+                        if fm.ref_where
+                    },
                     "transitions": dict(ecls.__oo_transitions__),
                     "masked_fields": sorted(ecls.__oo_masked__),
                     "indexed_fields": sorted(ecls.__oo_indexed__),

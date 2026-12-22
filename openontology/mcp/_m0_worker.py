@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import os
 import sys
 import textwrap
 from datetime import datetime, timedelta, timezone
@@ -37,12 +38,31 @@ from ..runtime import (
 from ..runtime.loader import build_persistent_runtime as _build_persistent_runtime
 from ..runtime.security import (
     RESERVED_SYSTEM_ROLES,
+    collect_masked_fields,
     json_safe as _json_safe,
     redact_masked_data,
     restore_masked_placeholders,
     sanitize_error_message,
 )
 from ._identity_roster import build_identity_roster, select_ref_option_price
+from ._m0_worker_helpers import (
+    _CREATION_METHOD_PREFIXES,
+    _DESTRUCTIVE_METHOD_PREFIXES,
+    _REASSIGN_METHOD_PREFIXES,
+    available_entity_actions as _available_entity_actions_helper,
+    enrich_action_schema as _enrich_action_schema_helper,
+    extract_return_field_labels as _extract_return_field_labels,
+    format_object_label as _format_object_label_helper,
+    format_staged_outbox as _format_staged_outbox_helper,
+    friendly_error as _friendly_error_helper,
+    infer_action_target_states as _infer_action_target_states,
+    infer_allowed_guard_states as _infer_allowed_guard_states,
+    is_creation_method as _is_creation_method,
+    is_destructive_method as _is_destructive_method,
+    query_ref_options as _query_ref_options_helper,
+    redact_masked as _redact_masked,
+    resolve_workitem_payload_field_labels as _resolve_wi_payload_labels,
+)
 from .cards import (
     CardActionIntent,
     CardActor,
@@ -57,172 +77,18 @@ from .cards import (
 )
 
 
-def _infer_allowed_guard_states(
-    fn: Any,
-    status_field: str,
-    *,
-    target_var: str | None = None,
-    entity_name: str | None = None,
-) -> set[str] | None:
-    """Statically detect guard clauses like ``if self.status != 'draft': raise ...`` on the TARGET entity only.
-
-    For Entity ``@action``s, pass ``target_var='self'`` so checks on unrelated linked entities
-    (e.g. ``if inv.status != 'paid': raise ...`` inside ``CreditAdjustment.approve``) NEVER hide the action!
-    For Service ``@op``s, pass ``entity_name`` to bind only variables loaded via ``tx.require(EntityName, ...)``.
-    """
-    try:
-        src = textwrap.dedent(inspect.getsource(fn))
-        tree = ast.parse(src)
-    except Exception:
-        return None
-    fn_globals = getattr(fn, "__globals__", {}) or {}
-    allowed_vars: set[str] | None = None
-    if target_var:
-        allowed_vars = {target_var}
-    elif entity_name:
-        matched_vars: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
-                call = node.value
-                if (
-                    isinstance(call.func, ast.Attribute)
-                    and call.func.attr in ("require", "get")
-                    and call.args
-                    and isinstance(call.args[0], ast.Name)
-                    and call.args[0].id == entity_name
-                ):
-                    for t in node.targets:
-                        if isinstance(t, ast.Name):
-                            matched_vars.add(t.id)
-        if not matched_vars:
-            return None
-        allowed_vars = matched_vars
-
-    allowed: set[str] | None = None
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)):
-            continue
-        if not any(isinstance(st, ast.Raise) for st in node.body):
-            continue
-        if len(node.test.ops) != 1 or len(node.test.comparators) != 1:
-            continue
-        left = node.test.left
-        if not (isinstance(left, ast.Attribute) and left.attr == status_field):
-            continue
-        if allowed_vars is not None:
-            if not (isinstance(left.value, ast.Name) and left.value.id in allowed_vars):
-                continue
-        op_node = node.test.ops[0]
-        comp = node.test.comparators[0]
-        vals: set[str] = set()
-        if isinstance(op_node, ast.NotEq) and isinstance(comp, ast.Constant) and isinstance(comp.value, str):
-            vals.add(comp.value)
-        elif isinstance(op_node, ast.NotIn):
-            if isinstance(comp, (ast.Tuple, ast.List, ast.Set)):
-                for elt in comp.elts:
-                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                        vals.add(elt.value)
-            elif isinstance(comp, ast.Name) and comp.id in fn_globals:
-                gv = fn_globals[comp.id]
-                if isinstance(gv, (tuple, list, set, frozenset)):
-                    vals.update(str(x) for x in gv if isinstance(x, str))
-        if vals:
-            allowed = vals if allowed is None else (allowed & vals)
-    return allowed
-
-
-def _infer_action_target_states(fn: Any, status_field: str) -> set[str] | None:
-    """Statically infer literal target states assigned to ``self.<status_field>``.
-
-    Returns a non-empty set of string literals only when every assignment to
-    ``self.<status_field>`` in ``fn`` is a constant string; otherwise returns ``None``
-    so non-transitioning or dynamic actions are conservatively kept available.
-    """
-    try:
-        src = textwrap.dedent(inspect.getsource(fn))
-        tree = ast.parse(src)
-    except Exception:
-        return None
-    targets: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            for t in node.targets:
-                if (
-                    isinstance(t, ast.Attribute)
-                    and isinstance(t.value, ast.Name)
-                    and t.value.id == "self"
-                    and t.attr == status_field
-                ):
-                    if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-                        targets.add(node.value.value)
-                    else:
-                        return None
-    return targets or None
-
-
-_DESTRUCTIVE_METHOD_PREFIXES = ("cancel", "delete", "reject", "void", "revoke", "abort", "terminate", "suspend", "blacklist", "freeze")
-_CREATION_METHOD_PREFIXES = ("create", "submit", "new", "register", "open", "init", "seed")
-_REASSIGN_METHOD_PREFIXES = ("reassign", "transfer", "delegate", "handover", "reroute")
-
-
-def _is_destructive_method(method_name: str | None) -> bool:
-    if not method_name:
-        return False
-    low = method_name.lower()
-    return any(low == p or low.startswith(f"{p}_") for p in _DESTRUCTIVE_METHOD_PREFIXES)
-
-
-def _is_creation_method(method_name: str | None) -> bool:
-    if not method_name:
-        return False
-    low = method_name.lower()
-    return any(low == p or low.startswith(f"{p}_") for p in _CREATION_METHOD_PREFIXES)
-
-
-def _extract_return_field_labels(return_type: Any, *, _seen: set[int] | None = None) -> dict[str, str]:
-    """Recursively extract Chinese field descriptions from Value / list[Value] return annotations."""
-    tp = return_type
-    if tp is None or tp is Any:
-        return {}
-    origin = get_origin(tp)
-    if origin in (list, tuple, set, Sequence):
-        args = get_args(tp)
-        tp = args[0] if args else None
-    elif origin is not None:
-        labels: dict[str, str] = {}
-        for arg in get_args(tp):
-            labels.update(_extract_return_field_labels(arg, _seen=_seen))
-        return labels
-    if isinstance(tp, type) and issubclass(tp, BaseModel):
-        seen = _seen if _seen is not None else set()
-        if id(tp) in seen:
-            return {}
-        seen.add(id(tp))
-        labels = {}
-        for fname, finfo in tp.model_fields.items():
-            desc = (finfo.description or finfo.title or "").strip()
-            if desc:
-                labels[fname] = desc
-            for sub_k, sub_v in _extract_return_field_labels(finfo.annotation, _seen=seen).items():
-                labels.setdefault(sub_k, sub_v)
-        return labels
-    return {}
-
-
-def _redact_masked(obj: Any, masked_keys: set[str]) -> Any:
-    """Recursively redact any masked field keys inside params/diffs/results."""
-    return redact_masked_data(obj, masked_keys=masked_keys)
-
-
 class M0SessionWorker:
     """Executes Actor-bound OSDK operations against a single loaded ``OntologyRuntime``."""
 
     def __init__(self, init_cfg: Mapping[str, Any]) -> None:
         self.mode: str = str(init_cfg["mode"])
+        self.world_id: str = str(init_cfg.get("world_id") or ("live" if self.mode == "live" else "sandbox"))
         self.session_id: str = str(init_cfg.get("session_id") or "m0_session")
         self.emit_cards: bool = bool(init_cfg.get("emit_cards", True))
         self.allow_admin: bool = bool(init_cfg.get("allow_admin", False))
         self.surface: str = str(init_cfg.get("surface") or "role")
+        self._sandbox_intercepts_file: Path | None = None
+        self._synced_intercept_count: int = 0
         self.runtime, self.resolved_factory, self.ephemeral_in_memory = _build_persistent_runtime(
             str(init_cfg["runtime_module"]),
             factory=init_cfg.get("factory"),
@@ -234,6 +100,12 @@ class M0SessionWorker:
         # even if the runtime module did not define a custom build_sandbox_runtime().
         if self.mode == "sandbox":
             self.runtime.enable_sandbox_isolation(allow_readonly=True)
+            sb_dir = str(init_cfg.get("adapter_state_dir") or "").strip()
+            if sb_dir:
+                p_sb = Path(sb_dir)
+                if p_sb.is_dir():
+                    self._sandbox_intercepts_file = p_sb / "sandbox_intercepts.jsonl"
+                    self._load_sandbox_intercepts()
 
         raw_role = str(init_cfg.get("role") or "")
         if raw_role == "__public__":
@@ -451,28 +323,58 @@ class M0SessionWorker:
                 return True
         return False
 
+    def _load_sandbox_intercepts(self) -> None:
+        if self._sandbox_intercepts_file is None or not self._sandbox_intercepts_file.is_file():
+            return
+        try:
+            loaded: list[dict[str, Any]] = []
+            for raw_ln in self._sandbox_intercepts_file.read_text(encoding="utf-8").splitlines():
+                raw_ln = raw_ln.strip()
+                if not raw_ln:
+                    continue
+                obj = json.loads(raw_ln)
+                if isinstance(obj, dict):
+                    loaded.append(obj)
+            if loaded:
+                self.runtime.sandbox_intercepted_calls[:] = loaded
+                self._synced_intercept_count = len(loaded)
+        except Exception:
+            pass
+
+    def _sync_sandbox_intercepts(self) -> None:
+        if self._sandbox_intercepts_file is None:
+            return
+        cur = self.runtime.sandbox_intercepted_calls
+        if len(cur) > self._synced_intercept_count:
+            new_items = cur[self._synced_intercept_count:]
+            try:
+                by_ent, all_masked = collect_masked_fields(self.runtime.ontology)
+                sens_vals = self.runtime._collect_stored_masked_values()
+                with self._sandbox_intercepts_file.open("a", encoding="utf-8") as fh:
+                    for it in new_items:
+                        safe_it = redact_masked_data(
+                            _json_safe(it),
+                            masked_keys=all_masked,
+                            by_entity=by_ent,
+                            sensitive_values=sens_vals,
+                            match_sensitive_tokens=True,
+                        )
+                        fh.write(json.dumps(safe_it, ensure_ascii=False, default=str) + "\n")
+                try:
+                    os.chmod(self._sandbox_intercepts_file, 0o600)
+                except OSError:
+                    pass
+                self._synced_intercept_count = len(cur)
+            except OSError:
+                pass
+
     def _format_staged_outbox(self, staged: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-        flat_lbls = self._all_flat_field_labels()
-        out: list[dict[str, Any]] = []
-        for item in staged:
-            rec = dict(item)
-            sname = str(rec.get("target") or rec.get("service_name") or "")
-            oname = str(rec.get("operation") or "")
-            rec["service_name"] = sname
-            sspec = self.runtime.ontology.service_interfaces.get(sname)
-            param_labels = dict(flat_lbls)
-            if sspec is not None:
-                rec["service_label"] = self._display_label_from_doc(sspec.description, sname)
-                ospec = sspec.operations.get(oname)
-                if ospec is not None:
-                    rec["operation_label"] = self._display_label_from_doc(ospec.description, oname)
-                    for fk, finfo in ospec.input_model.model_fields.items():
-                        desc = (finfo.description or finfo.title or "").strip()
-                        if desc:
-                            param_labels[fk] = desc
-            rec["param_labels"] = param_labels
-            out.append(rec)
-        return out
+        return _format_staged_outbox_helper(
+            self.runtime.ontology,
+            staged,
+            self._all_flat_field_labels(),
+            self._display_label_from_doc,
+        )
 
     def _ontology_display_label(self) -> str:
         raw = str(self.runtime.ontology.name or "").strip()
@@ -625,11 +527,24 @@ class M0SessionWorker:
         active_items = [wi.to_dict() for wi in self.sdk.work_items.active(to_target=target_name)]
         my_aid = self.actor.actor_id
         name_to_id = self._actor_name_to_id_map()
+        all_fmap = self._all_field_labels_map()
+        flat_labels: dict[str, str] = {}
+        for fld_map in all_fmap.values():
+            for k, v in fld_map.items():
+                if k not in flat_labels and v != k:
+                    flat_labels[k] = v
+        pk_to_ent = self._domain_pk_to_entity()
         for wi in active_items:
             rschema = self._work_item_result_schema(wi)
             if rschema:
                 wi["_result_schema"] = rschema
                 wi["_result_field_labels"] = self._work_item_result_field_labels(wi)
+            wi["_payload_field_labels"] = _resolve_wi_payload_labels(
+                wi.get("payload") if isinstance(wi.get("payload"), Mapping) else None,
+                flat_labels=flat_labels,
+                all_field_labels_map=all_fmap,
+                pk_to_entity=pk_to_ent,
+            )
             claimed = str(wi.get("claimed_by") or "")
             assignee = self._infer_workitem_assignee_id(wi, name_to_id)
             if assignee and not wi.get("assignee_actor_id"):
@@ -657,6 +572,12 @@ class M0SessionWorker:
         history_items = [wi.to_dict() for wi in self.sdk.work_items.completed(to_target=target_name, only_mine=True)]
         for h in history_items:
             h["_result_field_labels"] = self._work_item_result_field_labels(h)
+            h["_payload_field_labels"] = _resolve_wi_payload_labels(
+                h.get("payload") if isinstance(h.get("payload"), Mapping) else None,
+                flat_labels=flat_labels,
+                all_field_labels_map=all_fmap,
+                pk_to_entity=pk_to_ent,
+            )
         history_items.sort(key=lambda w: str(w.get("created_at") or ""), reverse=True)
         disp = self._display_label_from_doc(aspec.description if aspec else "", target_name)
         target_info = {
@@ -666,12 +587,6 @@ class M0SessionWorker:
             "trust": aspec.trust if aspec else "organ",
             "protocol": aspec.protocol if aspec else "a2a/v1",
         }
-        # Flat Chinese field labels across payload keys (never exposing internal Entity schemas)
-        flat_labels: dict[str, str] = {}
-        for fld_map in self._all_field_labels_map().values():
-            for k, v in fld_map.items():
-                if k not in flat_labels and v != k:
-                    flat_labels[k] = v
         return build_mailbox_card(
             ontology=self.runtime.ontology.name,
             ontology_label=self._ontology_display_label(),
@@ -798,12 +713,14 @@ class M0SessionWorker:
                             continue
             kind = "service_op" if (aspec is not None and aspec.service_cls is not None) else "entity_action"
             in_schema = self._enrich_action_schema(tool["inputSchema"], aspec) if aspec is not None else tool["inputSchema"]
+            req_conf = self._action_requires_confirm(aspec)
             write_ops.append(
                 {
                     "name": tool["name"],
                     "kind": kind,
                     "description": tool["description"],
-                    "requires_confirm": self._action_requires_confirm(aspec),
+                    "requires_confirm": req_conf,
+                    "style": "danger" if (req_conf or _is_destructive_method(aspec.method_name if aspec else None)) else "primary",
                     "input_schema": in_schema,
                 }
             )
@@ -1055,60 +972,7 @@ class M0SessionWorker:
         return enriched
 
     def _format_object_label(self, ecls: type[Any], row: Mapping[str, Any]) -> str:
-        pk_name = ecls.primary_key_name()
-        pk_str = str(row.get(pk_name) or "")
-        masked = ecls.__oo_masked__
-        rls_cols = ecls.__oo_rls__
-        skip_names = {
-            pk_name,
-            "status",
-            "rls_scope",
-            "org",
-            "created_at",
-            "updated_at",
-            "payload",
-            "result_payload",
-            "description",
-            "reason",
-            "cancel_reason",
-            "resolution",
-        }
-        _NAME_HINTS = ("name", "title", "label", "company", "department", "plan_name", "item_name", "material_name")
-        _NOISY_LABEL_SUFFIXES = ("_note", "_notes", "_reason", "_remark", "_remarks", "_comment")
-
-        def _is_preferred_name(fn: str) -> bool:
-            fl = fn.lower()
-            return any(tok in fl for tok in _NAME_HINTS)
-
-        ordered_fields = sorted(
-            ecls.__oo_fields__.items(),
-            key=lambda kv: (0 if _is_preferred_name(kv[0]) else 1),
-        )
-        parts: list[str] = []
-        for fname, fmeta in ordered_fields:
-            if (
-                fname in skip_names
-                or fname in masked
-                or fname in rls_cols
-                or fmeta.ref_target
-                or fname.lower().endswith(_NOISY_LABEL_SUFFIXES)
-            ):
-                continue
-            val = row.get(fname)
-            if val is None or val == "" or isinstance(val, (dict, list, bool, int, float, Decimal)):
-                continue
-            sval = str(val).strip()
-            if not sval or sval == pk_str:
-                continue
-            sval = self._COMMON_ENUM_ZH.get(sval, self._COMMON_ENUM_ZH.get(sval.lower(), sval))
-            if sval in parts:
-                continue
-            parts.append(sval[:24])
-            if len(parts) >= 2:
-                break
-        if parts and pk_str:
-            return f"{' · '.join(parts)} ({pk_str})"
-        return pk_str
+        return _format_object_label_helper(ecls, row, self._COMMON_ENUM_ZH)
 
     def _resolve_ref_labels_for_rows(
         self,
@@ -1406,183 +1270,23 @@ class M0SessionWorker:
         field_labels: Mapping[str, str] | None = None,
         state_labels: Mapping[str, str] | None = None,
     ) -> tuple[str, str]:
-        import re
-
-        raw_code = str(getattr(exc, "code", type(exc).__name__))
-        raw_msg = str(exc)
-        low = raw_msg.lower()
-        if raw_code == "STATE_DRIFT_SINCE_DRY_RUN" or "state drifted since dry_run" in low:
-            return ("STATE_DRIFT_SINCE_DRY_RUN", "单据数据在您预演后已被他人更新，为防止并发覆盖，本次提交已自动拦截。请核对最新单据状态后重新预演并提交。")
-        if raw_code == "PARAMS_HASH_MISMATCH":
-            return ("PARAMS_HASH_MISMATCH", "提交参数与预演快照不一致，请重新预演核对后再提交。")
-        if "unique constraint failed" in low or "integrityerror" in low:
-            return ("DUPLICATE_KEY", "编号或唯一字段已存在，无法重复创建（请更换编号，或留空由系统自动生成）。")
-        if "not null constraint failed" in low:
-            return ("MISSING_REQUIRED_FIELD", "缺少必填字段，请补全后重试。")
-        flat_fld_labels = dict(field_labels or {})
-        _val_zh = {
-            "low": "低", "normal": "普通", "urgent": "紧急", "high": "高",
-            "open": "待处理", "in_progress": "处理中", "completed": "已完成",
-            "rejected": "已驳回", "cancelled": "已取消", "draft": "草稿",
-            "confirmed": "已确认", "approved": "已批准",
-            **{str(k): str(v) for k, v in (state_labels or {}).items() if v},
-        }
-        m_inv = re.search(r"Invalid\s+([a-zA-Z0-9_]+)\s+['\"]([^'\"]*)['\"];\s*expected one of\s*\(([^)]+)\)", raw_msg)
-        if m_inv:
-            fname, bad_val, opts_raw = m_inv.group(1), m_inv.group(2), m_inv.group(3)
-            opts_zh = " / ".join(_val_zh.get(o.strip().strip("'\""), o.strip().strip("'\"")) for o in opts_raw.split(",") if o.strip())
-            return raw_code, f"「{flat_fld_labels.get(fname, fname)}」填写了不支持的值「{bad_val}」，请从有效选项中选择：{opts_zh}。"
-        m_req = re.search(r"requires a non-empty\s+([a-zA-Z0-9_]+)", raw_msg)
-        if m_req:
-            return raw_code, f"请填写必填项「{flat_fld_labels.get(m_req.group(1), m_req.group(1))}」后再提交。"
-        m_blank = re.search(r"([a-zA-Z0-9_]+)\s+must not be blank", raw_msg)
-        if m_blank:
-            return raw_code, f"「{flat_fld_labels.get(m_blank.group(1), m_blank.group(1))}」不能为空，请补充填写后再提交。"
-        if "validation error" in low:
-            cleaned = re.sub(r"\s*For further information visit https?://\S+", "", raw_msg)
-            m_fld = re.search(r"(?:Params\s+|\n)([a-zA-Z0-9_.\-]+)[\s\n]+([^\[\n]+?)(?:\s*\[|$)", cleaned)
-            if m_fld:
-                parts = m_fld.group(1).strip().split(".")
-                row_pfx = f"第 {int(parts[1]) + 1} 行" if len(parts) >= 3 and parts[1].isdigit() else ""
-                flbl = flat_fld_labels.get(parts[-1], parts[-1])
-                r_zh = m_fld.group(2).strip()
-                for en, zh in (("Input should be greater than or equal to ", "不能小于 "), ("Input should be greater than ", "必须大于 "), ("Input should be a valid decimal", "请输入有效数字"), ("Input should be a valid number", "请输入有效数字"), ("Input should be a valid integer", "请输入整数"), ("Field required", "不能为空")):
-                    r_zh = r_zh.replace(en, zh)
-                return raw_code, f"参数校验未通过：{row_pfx}「{flbl}」{r_zh}。"
-        if any("\u4e00" <= ch <= "\u9fff" for ch in raw_msg):
-            st_map = {str(k): str(v) for k, v in (state_labels or {}).items() if v and str(k) != str(v)}
-            if st_map:
-                pat = "|".join(re.escape(k) for k in sorted(st_map, key=len, reverse=True))
-                raw_msg = re.sub(rf"(?<![a-zA-Z0-9_])({pat})(?![a-zA-Z0-9_])", lambda m: st_map[m.group(1)], raw_msg)
-        return raw_code, raw_msg
+        return _friendly_error_helper(exc, field_labels=field_labels, state_labels=state_labels)
 
     def _query_ref_options(
         self, entity_name: str, limit: int = 100, *, ref_where: Mapping[str, Any] | None = None,
         price_field: str | None = None, action_context: str = "",
     ) -> list[dict[str, Any]]:
-        """Query RLS-governed, masked-safe dropdown options for a Ref[TargetEntity] parameter."""
-        ecls = None if self.surface == "public" else self.runtime.ontology.entities.get(entity_name)
-        if ecls is None:
-            return []
-        pk_name, masked = ecls.primary_key_name(), set(ecls.__oo_masked__)
-        try:
-            q = self.sdk.objects(ecls)
-            proxies = (q.where(**dict(ref_where)) if ref_where else q).limit(limit).all()
-        except Exception:
-            return []
-        options: list[dict[str, Any]] = []
-        st_field, st_labels = getattr(ecls, "__oo_status_field__", "status"), getattr(ecls, "__oo_state_labels__", {}) or {}
-        for proxy in proxies:
-            row = proxy.to_dict()
-            pk_val = row.get(pk_name)
-            if pk_val is None:
-                continue
-            pk_str, friendly = str(pk_val), self._format_object_label(ecls, row)
-            cur_st = str(row.get(st_field) or "").strip()
-            if cur_st in ("suspended", "archived", "blacklisted", "inactive", "disabled", "cancelled", "voided"):
-                st_zh = str(st_labels.get(cur_st) or cur_st)
-                if f"[{st_zh}]" not in friendly:
-                    friendly = f"{friendly} [{st_zh}]"
-            price_val = select_ref_option_price(row, masked, explicit_price_field=price_field, action_context=action_context)
-            opt: dict[str, Any] = {"value": pk_str, "label": friendly}
-            if price_val is not None:
-                p_str = str(price_val)
-                if f"¥{p_str}" not in friendly:
-                    opt["label"] = f"{friendly} · ¥{p_str}"
-                opt["meta"] = {"unit_price": p_str}
-            options.append(opt)
-        return options
+        return _query_ref_options_helper(
+            self,
+            entity_name,
+            limit=limit,
+            ref_where=ref_where,
+            price_field=price_field,
+            action_context=action_context,
+        )
 
     def _enrich_action_schema(self, raw_schema: Mapping[str, Any] | None, aspec: Any) -> dict[str, Any]:
-        """Enrich an action JSON Schema with M2 Ref dropdown options, choices, auto-ID, and Chinese labels."""
-        schema: dict[str, Any] = json.loads(json.dumps(raw_schema or {}))
-        if aspec is None:
-            return schema
-        props = schema.get("properties")
-        if not isinstance(props, dict):
-            return schema
-        req_list = list(schema.get("required") or [])
-        hints = self.runtime.ontology.infer_action_param_hints(aspec)
-        act_ctx = f"{getattr(aspec, 'name', '')} {getattr(aspec, 'description', '')}"
-        for pname, h in hints.items():
-            prop = props.get(pname)
-            if not isinstance(prop, dict):
-                continue
-            if h.get("description") and not prop.get("description"):
-                prop["description"] = str(h["description"])
-            if h.get("choices") and "enum" not in prop:
-                prop["enum"] = list(h["choices"])
-            if h.get("choice_labels") and "x-oo-choice-labels" not in prop:
-                prop["x-oo-choice-labels"] = dict(h["choice_labels"])
-            if h.get("auto_id"):
-                prop["x-oo-auto-generated"] = True
-                prop["x-oo-auto-prefix"] = str(h["auto_id"].get("prefix") or "")
-                if pname in req_list:
-                    req_list.remove(pname)
-            ref_ent = h.get("ref_entity")
-            if ref_ent and self.surface != "public":
-                prop["x-oo-ref-entity"] = str(ref_ent)
-                r_where = h.get("ref_where") or prop.get("x-oo-ref-where")
-                p_fld = h.get("price_field") if "price_field" in h else prop.get("x-oo-price-field")
-                prop["x-oo-options"] = self._query_ref_options(str(ref_ent), ref_where=r_where, price_field=p_fld, action_context=f"{act_ctx} {pname}")
-            if h.get("advanced"):
-                prop["x-oo-advanced"] = True
-            if pname in self._all_masked:
-                prop["x-oo-masked"] = True
-
-        # Enrich nested $defs Value schemas with x-oo-options for Ref[T] subfields
-        defs = schema.get("$defs")
-        if isinstance(defs, dict) and self.surface != "public":
-            for def_schema in defs.values():
-                dprops = def_schema.get("properties") if isinstance(def_schema, dict) else None
-                if not isinstance(dprops, dict):
-                    continue
-                for spk, sub_prop in dprops.items():
-                    if isinstance(sub_prop, dict) and sub_prop.get("x-oo-ref-entity") and "x-oo-options" not in sub_prop:
-                        sub_prop["x-oo-options"] = self._query_ref_options(str(sub_prop["x-oo-ref-entity"]), ref_where=sub_prop.get("x-oo-ref-where"), price_field=sub_prop.get("x-oo-price-field"), action_context=f"{act_ctx} {spk}")
-
-        # Enrich personnel / assignee parameters from Runtime ActorDirectory (dropdown options)
-        if self.surface == "role":
-            dispatched_targets = [
-                tgt
-                for tgt, _ in self.runtime.ontology._extract_workitem_dispatches(aspec.fn)
-                if tgt in self.runtime.ontology.roles or tgt in self.runtime.ontology.agent_interfaces
-            ]
-            for pname, prop in props.items():
-                if not isinstance(prop, dict) or "x-oo-options" in prop or "enum" in prop:
-                    continue
-                low = pname.lower()
-                is_actor_id_param = low == "assignee_actor_id" or low.endswith("_actor_id")
-                is_person_name_param = self._is_person_name_key(low)
-                if not (is_actor_id_param or (is_person_name_param and dispatched_targets)):
-                    continue
-                cand_actors = []
-                if dispatched_targets:
-                    for tgt in dispatched_targets:
-                        cand_actors.extend(self.runtime.actors.list(target_name=tgt, by_actor=self.actor))
-                if not cand_actors and is_actor_id_param:
-                    cand_actors = self.runtime.actors.list(by_actor=self.actor)
-                if cand_actors:
-                    workloads = self._active_actor_workloads()
-                    prop["x-oo-ref-entity"] = "__actor__"
-
-                    def _fmt_actor_opt(a: Any) -> str:
-                        cnt = workloads.get(a.actor_id, 0)
-                        return f"{a.display_name}（当前在办 {cnt} 单）" if cnt > 0 else f"{a.display_name}（空闲）"
-
-                    if is_actor_id_param:
-                        prop["x-oo-options"] = [
-                            {"value": a.actor_id, "label": _fmt_actor_opt(a)}
-                            for a in cand_actors
-                        ]
-                    else:
-                        prop["x-oo-options"] = [
-                            {"value": a.display_name, "label": _fmt_actor_opt(a)}
-                            for a in cand_actors
-                        ]
-        if "required" in schema:
-            schema["required"] = req_list
-        return schema
+        return _enrich_action_schema_helper(self, raw_schema, aspec)
 
     def _fill_auto_id_params(self, action_name: str, action_params: dict[str, Any]) -> dict[str, Any]:
         """Auto-generate omitted/blank creation primary keys declared or inferred by M2."""
@@ -1610,180 +1314,14 @@ class M0SessionWorker:
         work_item_receipts: Sequence[Mapping[str, Any]] = (),
         related_tables: Sequence[Mapping[str, Any]] = (),
     ) -> list[dict[str, Any]]:
-        pk_name = ecls.primary_key_name()
-        role_spec = self.runtime.ontology.roles.get(self.actor.role)
-        transitions = ecls.__oo_transitions__
-        status_field = ecls.__oo_status_field__
-        cur_status = str(item.get(status_field) or "") if item is not None else ""
-        legal_next = set(transitions.get(cur_status, ())) if (transitions and cur_status) else None
-        is_terminal = bool(transitions and cur_status and not legal_next)
-        is_work_item = issubclass(ecls, WorkItem)
-        wi_to_target = str(item.get("to_target") or "") if (is_work_item and item is not None) else ""
-        wi_from_role = str(item.get("from_role") or "") if (is_work_item and item is not None) else ""
-        wi_assignee = str(item.get("assignee_actor_id") or "") if (is_work_item and item is not None) else ""
-        wi_claimed_by = str(item.get("claimed_by") or "") if (is_work_item and item is not None) else ""
-        out: list[dict[str, Any]] = []
-        seen_names: set[str] = set()
-        target_mro_names = {
-            cls.__name__
-            for cls in ecls.__mro__
-            if isinstance(cls, type) and cls.__name__ in self.runtime.ontology.entities
-        }
-        for aspec in self.runtime.ontology.actions.values():
-            if not self.runtime.ontology.is_role_allowed(self.actor.role, aspec, role_spec=role_spec):
-                continue
-            prefill_map: dict[str, Any] = {pk_name: pk_val}
-            if aspec.entity_cls is ecls:
-                if is_work_item and self.actor.role != "admin":
-                    if aspec.method_name in ("start", "release", "complete", "reject") and wi_to_target and self.actor.role != wi_to_target:
-                        continue
-                    if aspec.method_name in ("start", "release", "complete", "reject") and wi_assignee and self.actor.actor_id != wi_assignee:
-                        continue
-                    if (
-                        aspec.method_name in ("release", "complete", "reject")
-                        and cur_status == "IN_PROGRESS"
-                        and wi_claimed_by
-                        and self.actor.actor_id != wi_claimed_by
-                    ):
-                        continue
-                    if aspec.method_name == "cancel" and self.actor.role not in (wi_from_role, wi_to_target):
-                        continue
-                if legal_next is not None:
-                    target_states = _infer_action_target_states(aspec.fn, status_field)
-                    if target_states is not None and not (target_states & legal_next):
-                        continue
-                if cur_status:
-                    guarded_states = _infer_allowed_guard_states(aspec.fn, status_field, target_var="self")
-                    if guarded_states is not None and cur_status not in guarded_states:
-                        continue
-            elif aspec.entity_cls is None and not is_terminal:
-                if aspec.service_cls is not None:
-                    svc_s = self.runtime.ontology.services.get(aspec.service_cls.__name__)
-                    op_s = svc_s.operations.get(aspec.method_name or "") if svc_s else None
-                    if op_s is not None and (
-                        op_s.ui_hidden
-                        or (
-                            op_s.public
-                            and self.actor.role != "admin"
-                            and (role_spec is None or aspec.name not in role_spec.allowed_actions)
-                        )
-                    ):
-                        continue
-                if _is_creation_method(aspec.method_name or aspec.name):
-                    # Surface child-creation Service.@op on parent Entity detail cards when an input param references Ref[ThisEntity]
-                    # (never surface an op that creates ThisEntity itself!)
-                    if is_work_item:
-                        continue
-                    hints = self.runtime.ontology.infer_action_param_hints(aspec)
-                    if any(
-                        str((h.get("auto_id") or {}).get("entity") or "") in target_mro_names
-                        for h in hints.values()
-                    ):
-                        continue
-                    sem = self.runtime.ontology._extract_action_semantics(
-                        aspec, {k: v for k, v in self.runtime.ontology.entities.items() if k != "WorkItem"}
-                    )
-                    if any(c_ent in target_mro_names for c_ent, _ in sem.get("creates", ())):
-                        continue
-                    matched_ref_param = next(
-                        (
-                            pname
-                            for pname, h in hints.items()
-                            if str(h.get("ref_entity") or "") in target_mro_names
-                        ),
-                        None,
-                    )
-                    if not matched_ref_param:
-                        continue
-                    prefill_map = {matched_ref_param: pk_val}
-                    for rls_k in ecls.__oo_rls__:
-                        if rls_k in aspec.params_model.model_fields and item is not None and item.get(rls_k) is not None:
-                            prefill_map[rls_k] = item.get(rls_k)
-                else:
-                    if pk_name not in aspec.params_model.model_fields:
-                        continue
-                    if cur_status:
-                        guarded_states = _infer_allowed_guard_states(
-                            aspec.fn, status_field, entity_name=ecls.__name__
-                        )
-                        if guarded_states is not None and cur_status not in guarded_states:
-                            continue
-            else:
-                continue
-            if aspec.name in seen_names:
-                continue
-            seen_names.add(aspec.name)
-            destructive = _is_destructive_method(aspec.method_name)
-            req_confirm = self._action_requires_confirm(aspec, ecls)
-            desc = aspec.description
-            if is_work_item and aspec.method_name in ("start", "release", "complete", "reject", "cancel"):
-                _wi_descs = {
-                    "start": "开始处理待办",
-                    "release": "释放待办",
-                    "complete": "标记待办完成",
-                    "reject": "驳回待办",
-                    "cancel": "取消待办",
-                }
-                if not desc or not any("\u4e00" <= ch <= "\u9fff" for ch in desc):
-                    desc = _wi_descs[aspec.method_name]
-            enriched_schema = self._enrich_action_schema(aspec.json_schema(), aspec)
-            suggested_params: dict[str, Any] = {}
-            is_edit_op = (aspec.entity_cls is ecls) or (aspec.entity_cls is None and pk_name in prefill_map)
-            mlow = (aspec.method_name or "").lower()
-            is_reassign = any(mlow == p or mlow.startswith(f"{p}_") for p in _REASSIGN_METHOD_PREFIXES)
-            if is_edit_op and item is not None and not destructive:
-                schema_props = (enriched_schema or {}).get("properties") or {}
-                defs_map = (enriched_schema or {}).get("$defs") or {}
-                for pname, pschema in schema_props.items():
-                    if pname in prefill_map or pname in ecls.__oo_masked__:
-                        continue
-                    if pname in item and isinstance(item.get(pname), (str, int, float, bool)) and item.get(pname) not in ("", None):
-                        if is_reassign and isinstance(pschema, dict):
-                            pschema["x-oo-current-value"] = str(item.get(pname))
-                        else:
-                            suggested_params[pname] = item.get(pname)
-                    elif isinstance(pschema, Mapping) and pschema.get("type") == "array" and related_tables:
-                        it_ref = str((pschema.get("items") or {}).get("$ref") or "")
-                        it_def = defs_map.get(it_ref.split("/")[-1]) if it_ref.startswith("#/$defs/") else pschema.get("items")
-                        it_props = (it_def or {}).get("properties") if isinstance(it_def, Mapping) else None
-                        it_req = set((it_def or {}).get("required") or ()) if isinstance(it_def, Mapping) else set()
-                        if isinstance(it_props, Mapping) and it_props:
-                            for rt in related_tables:
-                                rows = rt.get("rows") or []
-                                if rows and (it_req or set(it_props)) <= set(rows[0].keys()):
-                                    suggested_params[pname] = [{k: r[k] for k in it_props if r.get(k) not in (None, "")} for r in rows]
-                                    break
-            latest_ok_receipt = next((r for r in work_item_receipts if r.get("status") == "COMPLETED"), None)
-            if latest_ok_receipt and aspec.entity_cls is ecls:
-                raw_rp = latest_ok_receipt.get("raw_result_payload") or {}
-                r_fields = latest_ok_receipt.get("fields") or []
-                schema_props = (enriched_schema or {}).get("properties") or {}
-                for pname in schema_props:
-                    if pname in prefill_map:
-                        continue
-                    if pname in raw_rp and raw_rp[pname] not in (None, ""):
-                        val_str = str(raw_rp[pname]).strip()
-                        # If the receipt also carries extra non-empty fields not present as separate params, append cleanly
-                        extra_parts = [
-                            f"{rf['label']}：{rf['value']}"
-                            for rf in r_fields
-                            if rf["key"] != pname and rf["key"] not in schema_props and rf["value"] not in (None, "")
-                        ]
-                        if extra_parts and isinstance(raw_rp[pname], str):
-                            val_str = f"{val_str}（{'；'.join(extra_parts)}）"
-                        suggested_params[pname] = val_str
-            action_entry: dict[str, Any] = {
-                "action": aspec.name,
-                "description": desc,
-                "style": "danger" if destructive else "primary",
-                "requires_confirm": req_confirm,
-                "prefill": prefill_map,
-                "input_schema": enriched_schema,
-            }
-            if suggested_params:
-                action_entry["suggested_params"] = suggested_params
-            out.append(action_entry)
-        return out
+        return _available_entity_actions_helper(
+            self,
+            ecls,
+            pk_val,
+            item=item,
+            work_item_receipts=work_item_receipts,
+            related_tables=related_tables,
+        )
 
     def _work_item_card_extras(
         self,
@@ -2980,6 +2518,8 @@ class M0SessionWorker:
             return {"count": len(pending), "pending": pending}
 
         if op == "sandbox_intercepts":
+            self._sync_sandbox_intercepts()
+            self._load_sandbox_intercepts()
             items = _json_safe(self.runtime.sandbox_intercepts(actor=self.actor))
             return {
                 "sandbox_isolated": self.runtime._sandbox_isolated,
@@ -3064,16 +2604,31 @@ def _main() -> int:
             elif cmd == "world_ops":
                 data = worker.world_ops(args)
             elif cmd == "identity_roster":
+                viewer_role = str(args.get("viewer_role") or worker.actor.role)
+                viewer_aid = str(args.get("viewer_actor_id") or worker.actor.actor_id)
+                viewer_rls = (
+                    {str(k): str(v) for k, v in dict(args.get("viewer_rls_tags") or {}).items()}
+                    if "viewer_rls_tags" in args
+                    else dict(worker.actor.rls_tags)
+                )
+                viewer_actor = Actor(
+                    actor_id=viewer_aid,
+                    role=viewer_role,
+                    rls_tags=viewer_rls,
+                    unmasked=False,
+                )
                 data = build_identity_roster(
                     worker.runtime,
                     ontology_label=worker._ontology_display_label(),
                     mode=worker.mode,
-                    runtime_module=str(args.get("runtime_module") or ""),
-                    db_path=str(args.get("db_path") or ""),
+                    world_id=str(args.get("world_id") or worker.world_id),
+                    viewer_actor=viewer_actor,
+                    allow_admin=bool(args.get("allow_admin", worker.allow_admin)),
                 )
             else:
                 raise ValueError(f"Unknown worker command {cmd!r}")
 
+            worker._sync_sandbox_intercepts()
             _emit({"ok": True, "data": data})
         except Exception as exc:
             err_code = getattr(exc, "code", type(exc).__name__)

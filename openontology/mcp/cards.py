@@ -483,6 +483,7 @@ def build_mailbox_card(
                 "status": st,
                 "created_at": str(wi.get("created_at") or ""),
                 "payload": dict(wi.get("payload") or {}),
+                "payload_field_labels": dict(wi.get("_payload_field_labels") or {}),
                 "result_schema": wi.get("_result_schema"),
                 "result_field_labels": dict(wi.get("_result_field_labels") or {}),
                 "actions": wi_actions,
@@ -503,6 +504,7 @@ def build_mailbox_card(
             "result_payload": dict(h.get("result_payload") or {}),
             "result_field_labels": dict(h.get("_result_field_labels") or {}),
             "payload": dict(h.get("payload") or {}),
+            "payload_field_labels": dict(h.get("_payload_field_labels") or {}),
             "created_at": str(h.get("created_at") or ""),
         }
         for h in history_items

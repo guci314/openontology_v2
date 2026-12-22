@@ -8,8 +8,10 @@
 
 ## 2. 每次交付的硬性验收门禁（全部全绿方可报 `[done]`）
 - [ ] **软件层棘轮**：本轮修复的每一项 `P0 / P1`（及纳入范围的 `P2`）均已补写最小确定性 TDD 回归测试；
-- [ ] **前端产物同步**：凡改动四卡片前端源码，必须执行 `cd /Users/guci/work/openontology_v2/plugins/antigravity-openontology/ui && npm run build` 重建单文件产物并跑通 `node --test test/render.test.mjs`；
-- [ ] **架构边界门禁全绿**：`/Users/guci/miniforge3/bin/python3.13 -m pytest tests/test_architecture_boundaries.py -q`（含纯 PIM、单向依赖、零行业词、防膨胀行数红线与 Git 卫生）；
+- [ ] **双前端产物同步（Antigravity + DSH）**：凡改动四卡片前端源码或 DSH 插件，必须执行：
+  1. `cd /Users/guci/work/openontology_v2/plugins/antigravity-openontology/ui && npm run build && node --test test/render.test.mjs`
+  2. `cd /Users/guci/work/openontology_v2/plugins/dsh-openontology-m0 && bun build.mjs && cp lib/client.js /Users/guci/.dsh/profiles/web/node_modules/dsh-openontology-m0/lib/client.js && node --test test/render.test.mjs`
+- [ ] **架构边界与防膨胀门禁全绿**：`/Users/guci/miniforge3/bin/python3.13 -m pytest tests/test_architecture_boundaries.py -q`（含纯 PIM、单向依赖、零行业词、防膨胀行数红线 `_m0_worker.py <= 3100` / `renderer.js <= 3300` 与 Git 卫生）；
 - [ ] **全量测试与三支柱硬门禁全绿**：
   1. `/Users/guci/miniforge3/bin/python3.13 -m pytest -q`
   2. `/Users/guci/miniforge3/bin/python3.13 -m pytest examples/facility/tests -q`

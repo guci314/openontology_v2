@@ -907,7 +907,14 @@ class OntologyRuntime:
                 if not actor.unmasked:
                     by_ent, all_masked = collect_masked_fields(self.ontology)
                     if all_masked and isinstance(ret_val, (dict, list)):
-                        ret_val = redact_masked_data(ret_val, masked_keys=all_masked, by_entity=by_ent)
+                        stored_sens = self._collect_stored_masked_values()
+                        ret_val = redact_masked_data(
+                            ret_val,
+                            masked_keys=all_masked,
+                            by_entity=by_ent,
+                            sensitive_values=stored_sens,
+                            match_sensitive_tokens=True,
+                        )
                 return ret_val
             finally:
                 session.rollback()
@@ -993,7 +1000,6 @@ class OntologyRuntime:
         replied_work_items: list[dict[str, Any]] = []
         staged_outbox: list[dict[str, Any]] = []
         result: ActionResult
-        webhook_deduped = False
 
         # Pure local DB transaction — NEVER holds a DB lock across external network calls!
         depth_token = _IN_TX_DEPTH_VAR.set(_IN_TX_DEPTH_VAR.get() + 1)
@@ -1020,7 +1026,6 @@ class OntologyRuntime:
                                         cached_val = redact_masked_data(
                                             cached_val, masked_keys=all_masked_fields, by_entity=by_entity_masked
                                         )
-                                    webhook_deduped = True
                                     return ActionResult(
                                         run_id=str(existing_wh["run_id"]),
                                         action=action_name,
@@ -1395,7 +1400,7 @@ class OntologyRuntime:
                 }
 
         by_ent, all_masked = collect_masked_fields(self.ontology)
-        sens_vals = collect_sensitive_values(params, all_masked)
+        sens_vals = collect_sensitive_values(params, all_masked) | self._collect_stored_masked_values()
         try:
             from .adapters import SandboxAdapterGuard
 
@@ -1431,7 +1436,13 @@ class OntologyRuntime:
                 "operation": operation,
                 "status": "ACKNOWLEDGED",
                 "attempts": attempts,
-                "result": redact_masked_data(serialized, masked_keys=all_masked, by_entity=by_ent),
+                "result": redact_masked_data(
+                    serialized,
+                    masked_keys=all_masked,
+                    by_entity=by_ent,
+                    sensitive_values=sens_vals,
+                    match_sensitive_tokens=True,
+                ),
                 "timestamp": self.clock.now.isoformat(),
             }
             self.outbox_log.append(entry)
@@ -1522,6 +1533,7 @@ class OntologyRuntime:
 
         eff_unmasked = bool(unmasked or (actor is not None and actor.unmasked))
         by_ent, all_masked = collect_masked_fields(self.ontology)
+        stored_sens = self._collect_stored_masked_values() if (not eff_unmasked and rows and all_masked) else set()
         out: list[dict[str, Any]] = []
         for r in rows:
             rls_t = json.loads(r["rls_tags_json"]) if r.get("rls_tags_json") else {}
@@ -1531,7 +1543,7 @@ class OntologyRuntime:
             res_val = json.loads(r["result_json"]) if r["result_json"] else {}
             err_msg = r["error_message"]
             if not eff_unmasked:
-                sens = collect_sensitive_values(p_val, all_masked)
+                sens = collect_sensitive_values(p_val, all_masked) | stored_sens
                 p_val = redact_masked_data(p_val, masked_keys=all_masked, by_entity=by_ent, sensitive_values=sens, match_sensitive_tokens=True)
                 res_val = redact_masked_data(res_val, masked_keys=all_masked, by_entity=by_ent, sensitive_values=sens, match_sensitive_tokens=True)
                 if err_msg:
@@ -1875,10 +1887,80 @@ class OntologyRuntime:
             return name, "agent", self.ontology.agent_interfaces[name]
         raise NotFoundError(f"Unknown external interface {name!r}", code="UNKNOWN_SERVICE")
 
+    def _collect_stored_masked_values(self) -> set[str]:
+        """Harvest non-empty persisted values of ``masked=True`` columns for full-chain redaction."""
+        by_ent, _ = collect_masked_fields(self.ontology)
+        if not by_ent:
+            return set()
+        found: set[str] = set()
+        try:
+            with self._session_factory() as sess:
+                for ename, mcols in by_ent.items():
+                    ecls = self.ontology.entities.get(ename)
+                    if ecls is None or not mcols:
+                        continue
+                    cols = [getattr(ecls, c, None) for c in sorted(mcols)]
+                    cols = [c for c in cols if c is not None]
+                    if not cols:
+                        continue
+                    for row in sess.execute(select(*cols)).all():
+                        for val in row:
+                            if val is None or isinstance(val, (Mapping, list, tuple, bool)):
+                                continue
+                            s_raw = str(val).strip()
+                            if len(s_raw) >= 4 and s_raw != "***":
+                                found.add(s_raw)
+                            if isinstance(val, Decimal):
+                                s_norm = format(val.normalize(), "f") if val != 0 else "0"
+                                if len(s_norm) >= 4:
+                                    found.add(s_norm)
+        except Exception:
+            pass
+        return found
+
+    def _redact_external_output(self, actor: Actor | None, raw_out: Any, *, extra_sens: set[str] | None = None) -> Any:
+        if actor is None or actor.unmasked:
+            return raw_out
+        by_ent, all_masked = collect_masked_fields(self.ontology)
+        sens_vals = set(extra_sens or ()) | self._collect_stored_masked_values()
+        if not all_masked and not sens_vals:
+            return raw_out
+        if isinstance(raw_out, BaseModel):
+            dumped = raw_out.model_dump(mode="python")
+            redacted = redact_masked_data(
+                dumped,
+                masked_keys=all_masked,
+                by_entity=by_ent,
+                sensitive_values=sens_vals,
+                match_sensitive_tokens=True,
+            )
+            if redacted == dumped:
+                return raw_out
+            if isinstance(redacted, dict):
+                try:
+                    return type(raw_out).model_validate(redacted)
+                except Exception:
+                    try:
+                        return type(raw_out).model_construct(**redacted)
+                    except Exception:
+                        return redacted
+            return redacted
+        if isinstance(raw_out, list) and raw_out and all(isinstance(x, BaseModel) for x in raw_out):
+            return [self._redact_external_output(actor, item, extra_sens=extra_sens) for item in raw_out]
+        return redact_masked_data(
+            raw_out,
+            masked_keys=all_masked,
+            by_entity=by_ent,
+            sensitive_values=sens_vals,
+            match_sensitive_tokens=True,
+        )
+
     def _call_readonly(
         self,
         target_ref: type[ServiceInterface] | type[AgentInterface] | str,
         operation: str,
+        *,
+        _actor: Actor | None = None,
         **kwargs: Any,
     ) -> Any:
         name, kind, contract = self._resolve_external_contract(target_ref)
@@ -1909,15 +1991,18 @@ class OntologyRuntime:
         adapter = self._bindings.get(name)
         if adapter is None:
             raise NotFoundError(f"External interface {name!r} has no bound adapter", code="UNBOUND_SERVICE")
-        return adapter.invoke_readonly(operation, **kwargs)
+        raw_out = adapter.invoke_readonly(operation, **kwargs)
+        return self._redact_external_output(_actor, raw_out)
 
     def _call_readonly_service(
         self,
         service: type[ServiceInterface] | str,
         operation: str,
+        *,
+        _actor: Actor | None = None,
         **kwargs: Any,
     ) -> Any:
-        return self._call_readonly(service, operation, **kwargs)
+        return self._call_readonly(service, operation, _actor=_actor, **kwargs)
 
     # -- Runtime-managed short outbox (internal ontology_outbox table) -----
     def invoke_external(
@@ -2003,12 +2088,13 @@ class OntologyRuntime:
                             raw_res = TypeAdapter(out_type).validate_python(raw_res)
                         except Exception:
                             pass
+                    safe_res = self._redact_external_output(actor, raw_res)
                     return ExternalCallResult(
                         call_id=call_id,
                         target=name,
                         operation=operation,
                         status="COMPLETED",
-                        result=raw_res,
+                        result=safe_res,
                     )
                 raise InvariantError(
                     f"Idempotency key {call_id!r} already exists in state {existing['status']!r}; reconcile before retrying",
@@ -2052,7 +2138,7 @@ class OntologyRuntime:
             )
 
         _, all_masked_ext = collect_masked_fields(self.ontology)
-        ext_sens_vals = collect_sensitive_values(clean_payload, all_masked_ext)
+        ext_sens_vals = collect_sensitive_values(clean_payload, all_masked_ext) | self._collect_stored_masked_values()
 
         # Phase 2: Outside DB transaction — synchronous external call with idempotency_key
         try:
@@ -2157,12 +2243,13 @@ class OntologyRuntime:
                 conn=conn,
             )
 
+        safe_out = self._redact_external_output(actor, raw_out, extra_sens=ext_sens_vals)
         return ExternalCallResult(
             call_id=call_id,
             target=name,
             operation=operation,
             status="COMPLETED",
-            result=raw_out,
+            result=safe_out,
         )
 
     # -- Helper used by RuntimeGateway to enqueue inbound WorkItem ---------

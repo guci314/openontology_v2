@@ -12,8 +12,8 @@
 - [ ] 探测离线渲染工具 `mmdc` 与 `playwright`（Python）是否可用。
 
 ## 3. 硬性必检清单（全部完成并附实证，缺一项不得报 `[done]`）
-- [ ] **纯 PIM 真实建模**：在指定一次性 `scratch/` 试验场写出完整纯 PIM 领域模型，完整落地 `SPEC.md` 要求的实体、值对象、多行 `Decimal`、FSM、跨实体 `@invariant`、时钟规则、`rls_tag`/`masked=True`、外部接口与岗位 `@sop`。
-- [ ] **静态门禁与投影验收**：实跑 `openontology_builder` 的 `check_pim_gates` 与 `inspect_ontology`，确认 0 violation（或记录真实报错缺陷）。
+- [ ] **纯 PIM 真实建模**：在指定一次性 `scratch/` 试验场写出完整纯 PIM 领域模型，完整落地 `SPEC.md` 要求的实体、值对象、多行 `Decimal`、FSM、`Ref.where` 条件外键（含 `choice_labels` 与含成本/底价/标价的商品或标的模型）、跨实体 `@invariant`、时钟规则、`rls_tag`/`masked=True`、外部接口与岗位 `@sop`。
+- [ ] **静态门禁与投影验收**：实跑 `openontology_builder` 的 `check_pim_gates` 与 `inspect_ontology`，确认 0 violation（或记录真实报错缺陷）；对 `Optional[Ref.where(...)]` 与嵌套 `list[Value]`，不得仅搜索 JSON 字符串是否出现键名，必须严格断言**属性顶层字典直接暴露 `x-oo-ref-entity` / `x-oo-ref-where` / `x-oo-price-field`**（防止被 Pydantic `anyOf[0]` 埋藏导致运行态消费失效）。
 - [ ] **确定性仿真（`simulate_scenario`）与复杂类型/发号探针**：实跑覆盖主路径 + 全部业务红线拦截 + 虚拟时钟超时升级的完整剧本，并检验错误码清晰度与状态守恒；同时必须抽测：**同一事务内连续调用 ≥2 次 `tx.generate_id()`**（防主键碰撞）、**`Decimal` 范围比较/排序/聚合数值语义**，以及 **`Entity` 嵌套 `list[Value]` 字段持久化与读回**。
 - [ ] **大模型脑内真 Agent 自主仿真（`run_brain_simulation`）**：只要环境自检确认密钥就绪，**必须实跑** `run_brain_simulation`，检验岗位 `@sop` 清晰度、内部 Role 自主调动作以及对外部拒单/报错/超时的自主异常恢复能力；如实记录失败原因与模型卡点。
 - [ ] **Mermaid 真实渲染 + DOM 几何溢出/碰撞硬检 + 视觉看图审查（禁止只看源码文本！）**：

@@ -43,7 +43,9 @@ from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, Field
 
+from ..dsl import Actor
 from ..errors import GovernanceViolationError, NotFoundError, OpenOntologyError, PermissionDeniedError
+from ..runtime.security import rls_scope_matches
 from ._isolated import build_pythonpath, infer_project_root
 from .m0_app import (
     APP_ONLY_META,
@@ -145,10 +147,19 @@ class OpenSessionParams(BaseModel):
         default=None,
         description="Optional existing sandbox session_id whose isolated sandbox DB this sandbox session should share (for end-to-end Role + Mailbox rehearsal without touching live DB)",
     )
+    peer_session_id: str | None = Field(
+        default=None,
+        description="Optional existing session_id to inherit runtime_module/db_path from without exposing host paths",
+    )
+    ui_initiated: bool = Field(
+        default=False,
+        description="Internal UI origin flag (prevents cross-tab focus hijacking)",
+    )
 
 
 class SessionOnlyParams(BaseModel):
     session_id: str = Field(description="Active M0 session_id returned by open_session")
+    ui_initiated: bool = Field(default=False, description="Internal UI origin flag")
 
 
 class TraverseStep(BaseModel):
@@ -180,6 +191,7 @@ class QueryObjectsParams(BaseModel):
         default=None,
         description="Optional aggregations as {output_name: [field_or_star, sum|avg|min|max|count]}",
     )
+    ui_initiated: bool = Field(default=False, description="Internal UI origin flag")
 
 
 class ActionCallParams(BaseModel):
@@ -198,6 +210,7 @@ class ActionCallParams(BaseModel):
         default=False,
         description="On dry_run_action: when True, emit an editable oo.card/v1 parameter form card (phase='form') without executing",
     )
+    ui_initiated: bool = Field(default=False, description="Internal UI origin flag")
 
 
 class WorkItemsParams(BaseModel):
@@ -219,6 +232,7 @@ class WorkItemsParams(BaseModel):
     resolution: str = Field(default="", description="Resolution summary for op='complete'")
     reason: str = Field(default="", description="Reason for op='reject' or op='cancel'")
     result_payload: dict[str, Any] | None = Field(default=None, description="Optional structured payload for complete/reject")
+    ui_initiated: bool = Field(default=False, description="Internal UI origin flag")
 
 
 class CallReadonlyServiceParams(BaseModel):
@@ -230,6 +244,7 @@ class CallReadonlyServiceParams(BaseModel):
         default=False,
         description="When True, emit an editable oo.card/v1 parameter form card (phase='form') without invoking the service",
     )
+    ui_initiated: bool = Field(default=False, description="Internal UI origin flag")
 
 
 class WorldOpsParams(BaseModel):
@@ -269,6 +284,8 @@ class WorldOpsParams(BaseModel):
     external_identity: str | None = Field(default=None, description="Optional external IAM/Feishu identity ID")
     status: Literal["active", "disabled"] | None = Field(default=None, description="Optional status for update_actor")
     include_disabled: bool = Field(default=False, description="Include disabled actors in op='list_actors'")
+    world_id: str | None = Field(default=None, description="Optional target world_id for op='identity_directory'")
+    ui_initiated: bool = Field(default=False, description="Internal UI origin flag")
 
 
 class WorkbenchParams(BaseModel):
@@ -361,8 +378,11 @@ class M0SessionManager:
             self._store_path = None
         self._sessions: dict[str, _SessionRecord] = {}
         self._evicted: dict[str, dict[str, Any]] = {}
+        self._production_bound_lock: dict[str, Any] | None = None
         self._focus_seq: int = 0
         self._last_focused_session_id: str | None = None
+        self._last_agent_focus_sid: str | None = None
+        self._last_agent_focus_seq: int = 0
         if self._store_path is not None:
             atexit.register(self.detach_all)
         else:
@@ -401,21 +421,28 @@ class M0SessionManager:
             pass
 
     @staticmethod
-    def _session_dedup_key(cfg: Mapping[str, Any]) -> tuple[str, str, str, str, str, str]:
+    def _norm_rls_key(rls: Mapping[str, Any] | None) -> str:
+        clean = {str(k): str(v) for k, v in dict(rls or {}).items() if v is not None and str(v) != ""}
+        return json.dumps(clean, ensure_ascii=False, sort_keys=True)
+
+    @classmethod
+    def _session_dedup_key(cls, cfg: Mapping[str, Any]) -> tuple[str, str, str, str, str, str, str, str]:
         return (
             str(cfg.get("runtime_module") or ""),
+            str(cfg.get("world_id") or ("live" if cfg.get("mode", "live") == "live" else "")),
             str(cfg.get("surface") or "role"),
             str(cfg.get("role") or ""),
             str(cfg.get("actor_id") or ""),
             str(cfg.get("mode") or "live"),
-            str(cfg.get("db_url") or "") if cfg.get("mode") == "live" else "",
+            str(cfg.get("db_url") or ""),
+            cls._norm_rls_key(cfg.get("rls_tags")),
         )
 
     def _persist_session(self, rec: _SessionRecord) -> None:
         if self._store_path is None:
             return
         store = self._load_persisted_store()
-        # Deduplicate live sessions for the exact same (runtime, surface, role, actor_id, db) so stale pills never pile up
+        # Deduplicate live sessions for the exact same (runtime, world, surface, role, actor_id, db, rls_tags)
         if rec.init_cfg.get("mode") == "live":
             my_key = self._session_dedup_key(rec.init_cfg)
             for old_sid in list(store.keys()):
@@ -429,6 +456,10 @@ class M0SessionManager:
             "init_cfg": dict(rec.init_cfg),
             "project_root": str(rec.project_root) if rec.project_root is not None else None,
             "sandbox_dir": str(rec.sandbox_dir) if rec.sandbox_dir is not None else None,
+            "world_id": rec.world_id,
+            "owns_sandbox_dir": bool(rec.owns_sandbox_dir),
+            "focus_seq": int(rec.focus_seq),
+            "focus_card_id": str(rec.focus_card_id or ""),
             "ontology": rec.ontology,
             "ontology_label": rec.ontology_label,
             "display_name": rec.display_name,
@@ -454,17 +485,18 @@ class M0SessionManager:
             return False
         if init_cfg.get("unmasked") and not self.allow_admin:
             return False
-        if self.locked_actor is not None:
+        effective_lock = self.locked_actor or self._production_bound_lock
+        if effective_lock is not None:
             for k in ("runtime_module", "role", "actor_id", "mode", "surface", "factory"):
-                if k in self.locked_actor and init_cfg.get(k) != self.locked_actor[k]:
+                if k in effective_lock and init_cfg.get(k) != effective_lock[k]:
                     return False
-            if "rls_tags" in self.locked_actor:
-                expected_rls = {str(k): str(v) for k, v in dict(self.locked_actor["rls_tags"] or {}).items()}
+            if "rls_tags" in effective_lock:
+                expected_rls = {str(k): str(v) for k, v in dict(effective_lock["rls_tags"] or {}).items()}
                 actual_rls = {str(k): str(v) for k, v in dict(init_cfg.get("rls_tags") or {}).items()}
                 if actual_rls != expected_rls:
                     return False
-            if "db_path" in self.locked_actor and self.locked_actor["db_path"]:
-                expected_db = f"sqlite:///{Path(str(self.locked_actor['db_path'])).expanduser().resolve()}"
+            if "db_path" in effective_lock and effective_lock["db_path"]:
+                expected_db = f"sqlite:///{Path(str(effective_lock['db_path'])).expanduser().resolve()}"
                 if str(init_cfg.get("db_url") or "") != expected_db:
                     return False
         if init_cfg.get("mode") == "sandbox":
@@ -524,6 +556,13 @@ class M0SessionManager:
             or entry.get("ontology_label")
             or ""
         )
+        eff_world_id = str(
+            entry.get("world_id")
+            or init_cfg.get("world_id")
+            or ("live" if init_cfg.get("mode", "live") == "live" else f"sb_{session_id[-6:]}")
+        )
+        init_cfg["world_id"] = eff_world_id
+        owns_sb = bool(entry.get("owns_sandbox_dir", init_cfg.get("mode") == "sandbox"))
         rec = _SessionRecord(
             session_id=session_id,
             init_cfg=init_cfg,
@@ -536,13 +575,18 @@ class M0SessionManager:
             display_name=disp_name,
             role_label=role_lbl,
             last_card=card if isinstance(card, dict) else None,
+            focus_seq=int(entry.get("focus_seq") or 0),
+            focus_card_id=str(entry.get("focus_card_id") or ""),
+            world_id=eff_world_id,
+            owns_sandbox_dir=owns_sb,
         )
         self._sessions[session_id] = rec
         self._persist_session(rec)
         return rec
 
     def _apply_lock_policy(self, params: OpenSessionParams) -> dict[str, Any]:
-        if self.locked_actor is None:
+        effective_lock = self.locked_actor if self.locked_actor is not None else self._production_bound_lock
+        if effective_lock is None:
             if not params.runtime_module:
                 raise ValueError("open_session requires 'runtime_module'")
             if params.surface == "mailbox":
@@ -573,12 +617,13 @@ class M0SessionManager:
                 "unmasked": params.unmasked,
             }
 
-        locked = self.locked_actor
+        locked = effective_lock
         l_mod = locked.get("runtime_module")
         l_role = locked.get("role")
         l_actor_id = locked.get("actor_id") or (f"m0:{l_role}" if l_role else None)
         l_rls = {str(k): str(v) for k, v in dict(locked.get("rls_tags") or {}).items()}
         l_mode = str(locked.get("mode") or "live")
+        l_surface = str(locked.get("surface") or ("public" if str(l_role or "") == "__public__" else "role"))
         l_db = locked.get("db_path")
         l_factory = locked.get("factory")
         l_unmasked = bool(locked.get("unmasked", False))
@@ -596,14 +641,29 @@ class M0SessionManager:
             raise PermissionDeniedError(
                 f"actor_id is locked to {l_actor_id!r}", code="ACTOR_LOCKED_MISMATCH"
             )
+        if params.surface != l_surface:
+            raise PermissionDeniedError(
+                f"surface is locked to {l_surface!r}; cannot switch to {params.surface!r}",
+                code="ACTOR_LOCKED_MISMATCH",
+            )
+        if params.mode != l_mode:
+            raise PermissionDeniedError(
+                f"mode is locked to {l_mode!r}; cannot switch to {params.mode!r}",
+                code="ACTOR_LOCKED_MISMATCH",
+            )
         if params.rls_tags and params.rls_tags != l_rls:
             raise PermissionDeniedError(
                 f"rls_tags are locked to {l_rls!r}", code="ACTOR_LOCKED_MISMATCH"
             )
         if params.db_path is not None and l_db is not None and str(Path(params.db_path).resolve()) != str(Path(l_db).resolve()):
-            raise PermissionDeniedError("db_path is locked by OO_M0_LOCKED_ACTOR", code="ACTOR_LOCKED_MISMATCH")
+            raise PermissionDeniedError("db_path is locked by production actor policy", code="ACTOR_LOCKED_MISMATCH")
         if params.unmasked and not l_unmasked:
             raise PermissionDeniedError("unmasked=True is forbidden by locked actor policy", code="ACTOR_LOCKED_MISMATCH")
+        if params.sandbox_peer_session_id and l_mode != "sandbox":
+            raise PermissionDeniedError(
+                "sandbox_peer_session_id is forbidden when actor is locked to live mode",
+                code="ACTOR_LOCKED_MISMATCH",
+            )
 
         resolved_mod = l_mod or params.runtime_module
         resolved_role = l_role or params.role
@@ -613,10 +673,10 @@ class M0SessionManager:
         return {
             "runtime_module": str(resolved_mod),
             "role": str(resolved_role),
-            "surface": str(locked.get("surface") or ("public" if str(resolved_role) == "__public__" else params.surface)),
+            "surface": l_surface,
             "actor_id": str(l_actor_id or f"m0:{resolved_role}"),
             "rls_tags": l_rls,
-            "mode": l_mode if "mode" in locked else params.mode,
+            "mode": l_mode,
             "db_path": l_db or params.db_path,
             "factory": l_factory or params.factory,
             "unmasked": l_unmasked,
@@ -790,6 +850,8 @@ class M0SessionManager:
                 display_name=str(ev.get("display_name") or ""),
                 role_label=str(ev.get("role_label") or ""),
                 last_card=card if isinstance(card, dict) else ev.get("last_card"),
+                focus_seq=int(ev.get("focus_seq") or 0),
+                focus_card_id=str(ev.get("focus_card_id") or ""),
                 world_id=str(ev.get("world_id") or "live"),
                 owns_sandbox_dir=bool(ev.get("owns_sandbox_dir", False)),
             )
@@ -830,6 +892,8 @@ class M0SessionManager:
                 "display_name": victim.display_name,
                 "role_label": victim.role_label,
                 "last_card": victim.last_card,
+                "focus_seq": int(victim.focus_seq),
+                "focus_card_id": str(victim.focus_card_id or ""),
                 "world_id": victim.world_id,
                 "owns_sandbox_dir": victim.owns_sandbox_dir,
             }
@@ -874,6 +938,24 @@ class M0SessionManager:
         return None
 
     def open_session(self, params: OpenSessionParams) -> dict[str, Any]:
+        # Allow lazy identity activation from UI directory without exposing host paths on the wire
+        if not params.runtime_module:
+            ref_sid = params.peer_session_id or params.sandbox_peer_session_id
+            if ref_sid:
+                ref_rec = self._get_session(ref_sid)
+                ref_surface = str(ref_rec.init_cfg.get("surface") or "role")
+                if ref_surface == "public":
+                    raise PermissionDeniedError(
+                        "Cannot inherit runtime configuration from a public session",
+                        code="PEER_SESSION_FORBIDDEN",
+                    )
+                params = params.model_copy(
+                    update={
+                        "runtime_module": str(ref_rec.init_cfg.get("runtime_module") or ""),
+                        "db_path": params.db_path or (str(ref_rec.init_cfg.get("db_path") or "") or None),
+                        "factory": params.factory or ref_rec.init_cfg.get("factory"),
+                    }
+                )
         resolved = self._apply_lock_policy(params)
 
         # Fail fast on privilege escalation before spawning any worker
@@ -908,10 +990,35 @@ class M0SessionManager:
             if params.sandbox_peer_session_id:
                 try:
                     cand = self._get_session(params.sandbox_peer_session_id)
-                    if cand.init_cfg.get("mode") == "sandbox" and cand.sandbox_dir is not None:
-                        peer_rec = cand
-                except Exception:
-                    peer_rec = None
+                except NotFoundError as exc:
+                    raise NotFoundError(
+                        f"sandbox_peer_session_id {params.sandbox_peer_session_id!r} not found",
+                        code="SANDBOX_PEER_NOT_FOUND",
+                    ) from exc
+                if cand.init_cfg.get("mode") != "sandbox" or cand.sandbox_dir is None or not cand.sandbox_dir.exists():
+                    raise GovernanceViolationError(
+                        f"sandbox_peer_session_id {params.sandbox_peer_session_id!r} is not an active sandbox session",
+                        code="INVALID_SANDBOX_PEER",
+                    )
+                if str(cand.init_cfg.get("runtime_module") or "") != rt_module:
+                    raise PermissionDeniedError(
+                        "sandbox_peer_session_id belongs to a different runtime_module",
+                        code="SANDBOX_PEER_MISMATCH",
+                    )
+                cand_rls = {str(k): str(v) for k, v in dict(cand.init_cfg.get("rls_tags") or {}).items() if v}
+                req_rls = {str(k): str(v) for k, v in dict(resolved.get("rls_tags") or {}).items() if v}
+                is_admin_req = self.allow_admin and resolved["role"] == "admin"
+                if (
+                    not is_admin_req
+                    and resolved.get("surface", "role") == "role"
+                    and cand_rls
+                    and req_rls != cand_rls
+                ):
+                    raise PermissionDeniedError(
+                        "Cannot join sandbox peer belonging to a different tenant rls_tags scope",
+                        code="SANDBOX_PEER_TENANT_MISMATCH",
+                    )
+                peer_rec = cand
             if peer_rec is not None and peer_rec.sandbox_dir is not None and peer_rec.sandbox_dir.exists():
                 sandbox_dir = peer_rec.sandbox_dir
                 owns_sandbox_dir = False
@@ -936,7 +1043,7 @@ class M0SessionManager:
             effective_db_url = f"sqlite:///{live_db_path}"
             effective_adapter_dir = str(live_adapter_dir)
 
-        # Deduplicate & reuse existing session for the exact same (runtime, world, surface, role, actor)
+        # Deduplicate & reuse existing session for the exact same (runtime, world, surface, role, actor, rls)
         if mode == "live" or (mode == "sandbox" and not owns_sandbox_dir):
             existing = self._find_reusable_session(
                 runtime_module=rt_module,
@@ -949,7 +1056,7 @@ class M0SessionManager:
             )
             if existing is not None:
                 try:
-                    fresh = self.call(existing.session_id, "get_role_handbook", {})
+                    fresh = self.call(existing.session_id, "get_role_handbook", {}, ui_initiated=params.ui_initiated)
                     card = fresh.get("card") if isinstance(fresh, dict) else existing.last_card
                 except Exception:
                     card = existing.last_card
@@ -958,6 +1065,7 @@ class M0SessionManager:
                     "reused": True,
                     "world_id": existing.world_id,
                     "focus_seq": existing.focus_seq,
+                    "switcher_mode": self.switcher_mode,
                     "ontology": existing.ontology,
                     "ontology_label": existing.ontology_label,
                     "mode": mode,
@@ -1002,6 +1110,8 @@ class M0SessionManager:
         actor_meta = summary.get("actor") if isinstance(summary, dict) and isinstance(summary.get("actor"), dict) else {}
         if actor_meta.get("actor_id"):
             init_cfg["actor_id"] = str(actor_meta["actor_id"])
+        if isinstance(actor_meta.get("rls_tags"), dict):
+            init_cfg["rls_tags"] = {str(k): str(v) for k, v in actor_meta["rls_tags"].items() if v is not None and str(v) != ""}
         disp_name = str(actor_meta.get("display_name") or "")
         role_lbl = str(
             (card.get("payload", {}).get("role", {}).get("display_name") if isinstance(card, dict) else "")
@@ -1059,14 +1169,36 @@ class M0SessionManager:
                 self._unpersist_session(dup_sid)
         self._sessions[session_id] = rec
         self._last_focused_session_id = session_id
+        if not params.ui_initiated:
+            self._last_agent_focus_sid = session_id
+            self._last_agent_focus_seq = rec.focus_seq
+        # Hard-bind first session in production mode even when OO_M0_LOCKED_ACTOR was not explicitly configured
+        if self.switcher_mode == "production" and self.locked_actor is None and self._production_bound_lock is None:
+            self._production_bound_lock = {
+                "runtime_module": rt_module,
+                "role": init_cfg["role"],
+                "actor_id": init_cfg["actor_id"],
+                "surface": init_cfg["surface"],
+                "mode": init_cfg["mode"],
+                "rls_tags": dict(init_cfg.get("rls_tags") or {}),
+                "db_path": str(live_db_path) if mode == "live" else None,
+                "factory": resolved["factory"],
+                "unmasked": bool(init_cfg.get("unmasked", False)),
+            }
         self._persist_session(rec)
         self._evict_lru_workers(keep_sid=session_id)
-        return {"session_id": session_id, "world_id": world_id, "focus_seq": rec.focus_seq, **summary}
+        return {
+            "session_id": session_id,
+            "world_id": world_id,
+            "focus_seq": rec.focus_seq,
+            "switcher_mode": self.switcher_mode,
+            **summary,
+        }
 
-    def list_sessions(self) -> list[dict[str, Any]]:
+    def list_sessions(self, *, include_host_paths: bool = False) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         seen_sids: set[str] = set()
-        seen_identities: set[tuple[str, str, str, str, str]] = set()
+        seen_identities: set[tuple[str, str, str, str, str, str, str]] = set()
 
         def _append_entry(
             sid: str,
@@ -1081,34 +1213,37 @@ class M0SessionManager:
                 return
             mode_val = str(cfg.get("mode") or "live")
             eff_wid = wid or str(cfg.get("world_id") or ("live" if mode_val == "live" else f"sb_{sid[-6:]}"))
+            rls_dict = {str(k): str(v) for k, v in dict(cfg.get("rls_tags") or {}).items() if v is not None and str(v) != ""}
             ident_key = (
                 onto or str(cfg.get("runtime_module") or ""),
                 eff_wid,
                 str(cfg.get("surface") or "role"),
                 str(cfg.get("role") or ""),
                 str(cfg.get("actor_id") or ""),
+                str(cfg.get("db_url") or ""),
+                self._norm_rls_key(rls_dict),
             )
             if ident_key in seen_identities:
                 return
             seen_sids.add(sid)
             seen_identities.add(ident_key)
-            out.append(
-                {
-                    "session_id": sid,
-                    "ontology": onto,
-                    "ontology_label": onto_lbl,
-                    "role": cfg.get("role", ""),
-                    "role_label": rlbl,
-                    "surface": cfg.get("surface", "role"),
-                    "actor_id": cfg.get("actor_id", ""),
-                    "display_name": disp,
-                    "rls_tags": dict(cfg.get("rls_tags") or {}),
-                    "mode": mode_val,
-                    "world_id": eff_wid,
-                    "runtime_module": str(cfg.get("runtime_module") or ""),
-                    "db_path": str(cfg.get("db_path") or ""),
-                }
-            )
+            entry: dict[str, Any] = {
+                "session_id": sid,
+                "ontology": onto,
+                "ontology_label": onto_lbl,
+                "role": cfg.get("role", ""),
+                "role_label": rlbl,
+                "surface": cfg.get("surface", "role"),
+                "actor_id": cfg.get("actor_id", ""),
+                "display_name": disp,
+                "rls_tags": rls_dict,
+                "mode": mode_val,
+                "world_id": eff_wid,
+            }
+            if include_host_paths:
+                entry["runtime_module"] = str(cfg.get("runtime_module") or "")
+                entry["db_path"] = str(cfg.get("db_path") or "")
+            out.append(entry)
 
         for rec in self._sessions.values():
             _append_entry(rec.session_id, rec.ontology, rec.ontology_label, rec.init_cfg, rec.display_name, rec.role_label, rec.world_id)
@@ -1120,56 +1255,130 @@ class M0SessionManager:
                 if not self._persisted_entry_allowed(entry):
                     continue
                 cfg = entry.get("init_cfg") or {}
-                _append_entry(sid, str(entry.get("ontology") or ""), str(entry.get("ontology_label") or ""), cfg, str(entry.get("display_name") or ""), str(entry.get("role_label") or ""), str(cfg.get("world_id") or ""))
+                _append_entry(sid, str(entry.get("ontology") or ""), str(entry.get("ontology_label") or ""), cfg, str(entry.get("display_name") or ""), str(entry.get("role_label") or ""), str(entry.get("world_id") or cfg.get("world_id") or ""))
         return out
 
-    def get_identity_directory(self, session_id: str | None = None) -> dict[str, Any]:
-        """Return switcher policy, deduplicated sessions/worlds, and (in directory mode) lightweight ActorDirectory roster."""
-        sessions = self.list_sessions()
-        active_sid = session_id or self._last_focused_session_id or (sessions[0]["session_id"] if sessions else None)
-        active_meta = next((s for s in sessions if s["session_id"] == active_sid), sessions[0] if sessions else None)
+    def get_identity_directory(self, session_id: str | None = None, *, world_id: str | None = None) -> dict[str, Any]:
+        """Return switcher policy, tenant-scoped sessions/worlds, and (in directory mode) lightweight ActorDirectory roster."""
+        all_sessions = self.list_sessions(include_host_paths=True)
+        active_sid = session_id or self._last_focused_session_id or (all_sessions[0]["session_id"] if all_sessions else None)
+        if not active_sid:
+            return {
+                "switcher_mode": self.switcher_mode,
+                "active_session_id": None,
+                "sessions": [],
+                "roster": None,
+            }
+        caller_rec = self._get_session(active_sid)
+        caller_cfg = caller_rec.init_cfg
+        caller_surface = str(caller_cfg.get("surface") or "role")
+        if caller_surface != "role":
+            raise PermissionDeniedError(
+                f"identity_directory is only permitted for internal role sessions (forbidden for surface={caller_surface!r})",
+                code="IDENTITY_DIRECTORY_FORBIDDEN",
+            )
+        caller_role = str(caller_cfg.get("role") or "")
+        caller_aid = str(caller_cfg.get("actor_id") or "")
+        caller_rls = {str(k): str(v) for k, v in dict(caller_cfg.get("rls_tags") or {}).items() if v is not None and str(v) != ""}
+        caller_rt_mod = str(caller_cfg.get("runtime_module") or "")
+        is_admin = bool(self.allow_admin and caller_role == "admin")
+        caller_actor = Actor(actor_id=caller_aid, role=caller_role, rls_tags=caller_rls, unmasked=False)
+
+        def _strip_paths(sess: Mapping[str, Any]) -> dict[str, Any]:
+            d = dict(sess)
+            d.pop("runtime_module", None)
+            d.pop("db_path", None)
+            return d
+
+        # Strict production lock: expose ONLY caller's own session, zero directory enumeration
+        if self.switcher_mode == "production" or self.locked_actor is not None or self._production_bound_lock is not None:
+            own_sessions = [_strip_paths(s) for s in all_sessions if s["session_id"] == active_sid]
+            return {
+                "switcher_mode": "production",
+                "active_session_id": active_sid,
+                "sessions": own_sessions,
+                "roster": None,
+            }
+
+        visible_raw: list[dict[str, Any]] = []
+        for s in all_sessions:
+            if is_admin:
+                visible_raw.append(s)
+                continue
+            if caller_rt_mod and str(s.get("runtime_module") or "") != caller_rt_mod:
+                continue
+            s_rls = {str(k): str(v) for k, v in dict(s.get("rls_tags") or {}).items() if v is not None and str(v) != ""}
+            if s_rls and not rls_scope_matches(caller_actor, s_rls):
+                continue
+            visible_raw.append(s)
+
+        # Pick target worker session for roster query (supports switching world dropdown to fetch target world's roster)
+        roster_rec = caller_rec
+        if world_id and world_id != caller_rec.world_id:
+            target_meta = next(
+                (s for s in visible_raw if s.get("world_id") == world_id and s.get("surface") == "role"),
+                None,
+            ) or next((s for s in visible_raw if s.get("world_id") == world_id), None)
+            if target_meta is not None:
+                try:
+                    roster_rec = self._get_session(target_meta["session_id"])
+                except Exception:
+                    roster_rec = caller_rec
+
         roster: dict[str, Any] | None = None
-        if self.switcher_mode == "directory" and active_meta is not None:
-            try:
-                rec = self._get_session(active_meta["session_id"])
-                roster = self._rpc(
-                    rec.proc,
-                    rec.read_buf,
-                    "identity_roster",
-                    {
-                        "runtime_module": str(rec.init_cfg.get("runtime_module") or ""),
-                        "db_path": str(rec.init_cfg.get("db_path") or ""),
-                    },
-                )
-            except Exception:
-                roster = None
+        try:
+            roster = self._rpc(
+                roster_rec.proc,
+                roster_rec.read_buf,
+                "identity_roster",
+                {
+                    "world_id": roster_rec.world_id,
+                    "viewer_actor_id": caller_aid,
+                    "viewer_role": caller_role,
+                    "viewer_rls_tags": caller_rls,
+                    "allow_admin": is_admin,
+                },
+            )
+        except Exception:
+            roster = None
+
         return {
             "switcher_mode": self.switcher_mode,
-            "active_session_id": active_meta["session_id"] if active_meta else None,
-            "sessions": sessions,
+            "active_session_id": active_sid,
+            "sessions": [_strip_paths(s) for s in visible_raw],
             "roster": roster,
         }
 
-    def _record_focus(self, rec: _SessionRecord, card: dict[str, Any]) -> int:
+    def _record_focus(self, rec: _SessionRecord, card: dict[str, Any], *, from_ui: bool = False) -> int:
         self._focus_seq += 1
         rec.last_card = card
         rec.focus_seq = self._focus_seq
         rec.focus_card_id = str(card.get("card_id") or "")
         self._last_focused_session_id = rec.session_id
+        if not from_ui:
+            self._last_agent_focus_sid = rec.session_id
+            self._last_agent_focus_seq = rec.focus_seq
         return rec.focus_seq
 
-    def call(self, session_id: str, cmd: str, args: Mapping[str, Any]) -> dict[str, Any]:
+    def call(
+        self,
+        session_id: str,
+        cmd: str,
+        args: Mapping[str, Any],
+        *,
+        ui_initiated: bool = False,
+    ) -> dict[str, Any]:
         rec = self._get_session(session_id)
         try:
             result = self._rpc(rec.proc, rec.read_buf, cmd, args)
         except OpenOntologyError as exc:
             err_card = getattr(exc, "_oo_card", None)
             if isinstance(err_card, dict):
-                seq = self._record_focus(rec, err_card)
+                seq = self._record_focus(rec, err_card, from_ui=ui_initiated)
                 setattr(exc, "_oo_focus_seq", seq)
             raise
         if isinstance(result, dict) and isinstance(result.get("card"), dict):
-            result["focus_seq"] = self._record_focus(rec, result["card"])
+            result["focus_seq"] = self._record_focus(rec, result["card"], from_ui=ui_initiated)
         return result
 
     def reload_session(self, session_id: str) -> dict[str, Any]:
@@ -1185,9 +1394,25 @@ class M0SessionManager:
             or rec.ontology
         )
         if isinstance(summary.get("card"), dict):
-            self._record_focus(rec, summary["card"])
+            self._record_focus(rec, summary["card"], from_ui=False)
         self._persist_session(rec)
         return {"session_id": session_id, "reloaded": True, "focus_seq": rec.focus_seq, **summary}
+
+    def _sandbox_dir_in_use(self, sb_path: Path) -> bool:
+        target = sb_path.resolve()
+        for r in self._sessions.values():
+            if r.sandbox_dir is not None and r.sandbox_dir.resolve() == target:
+                return True
+        for ev in self._evicted.values():
+            raw = ev.get("sandbox_dir")
+            if raw and Path(str(raw)).resolve() == target:
+                return True
+        if self._store_path is not None:
+            for entry in self._load_persisted_store().values():
+                raw = entry.get("sandbox_dir")
+                if raw and Path(str(raw)).resolve() == target:
+                    return True
+        return False
 
     def close_session(self, session_id: str) -> dict[str, Any]:
         rec = self._sessions.pop(session_id, None)
@@ -1195,21 +1420,16 @@ class M0SessionManager:
         persisted = self._unpersist_session(session_id)
         if rec is None and ev is None and persisted is None:
             raise NotFoundError(f"Unknown or already closed M0 session_id {session_id!r}", code="SESSION_NOT_FOUND")
+        sb_candidate: Path | None = None
         if rec is not None:
             self._terminate_proc(rec.proc)
-            shared_elsewhere = rec.sandbox_dir is not None and any(
-                r.sandbox_dir == rec.sandbox_dir for r in self._sessions.values()
-            )
-            if rec.owns_sandbox_dir and not shared_elsewhere and rec.sandbox_dir is not None and rec.sandbox_dir.exists():
-                shutil.rmtree(rec.sandbox_dir, ignore_errors=True)
-        elif ev is not None and ev.get("owns_sandbox_dir") and ev.get("sandbox_dir"):
-            sb = Path(str(ev["sandbox_dir"]))
-            if sb.exists() and not any(r.sandbox_dir == sb for r in self._sessions.values()):
-                shutil.rmtree(sb, ignore_errors=True)
+            sb_candidate = rec.sandbox_dir
+        elif ev is not None and ev.get("sandbox_dir"):
+            sb_candidate = Path(str(ev["sandbox_dir"]))
         elif persisted is not None and persisted.get("sandbox_dir"):
-            sb = Path(str(persisted["sandbox_dir"]))
-            if sb.exists():
-                shutil.rmtree(sb, ignore_errors=True)
+            sb_candidate = Path(str(persisted["sandbox_dir"]))
+        if sb_candidate is not None and sb_candidate.exists() and not self._sandbox_dir_in_use(sb_candidate):
+            shutil.rmtree(sb_candidate, ignore_errors=True)
         return {"session_id": session_id, "closed": True}
 
     def detach_all(self) -> None:
@@ -1255,16 +1475,17 @@ def create_m0_mcp_server(
     def _open_session(**kwargs: Any) -> dict[str, Any]:
         return mgr.open_session(OpenSessionParams.model_validate(kwargs))
 
-    def _get_role_handbook(session_id: str) -> dict[str, Any]:
-        return mgr.call(session_id, "get_role_handbook", {})
+    def _get_role_handbook(session_id: str, ui_initiated: bool = False) -> dict[str, Any]:
+        return mgr.call(session_id, "get_role_handbook", {}, ui_initiated=ui_initiated)
 
     def _query_objects(**kwargs: Any) -> dict[str, Any]:
         sid = str(kwargs.pop("session_id"))
+        ui_flag = bool(kwargs.pop("ui_initiated", False))
         if "traverse" in kwargs and kwargs["traverse"]:
             kwargs["traverse"] = [
                 t.model_dump(mode="json") if isinstance(t, BaseModel) else t for t in kwargs["traverse"]
             ]
-        return mgr.call(sid, "query_objects", kwargs)
+        return mgr.call(sid, "query_objects", kwargs, ui_initiated=ui_flag)
 
     def _invoke_action(
         session_id: str,
@@ -1273,6 +1494,7 @@ def create_m0_mcp_server(
         expected_params_hash: str | None = None,
         expected_diff_hash: str | None = None,
         form_only: bool = False,
+        ui_initiated: bool = False,
     ) -> dict[str, Any]:
         del form_only
         payload: dict[str, Any] = {"action": action, "params": params}
@@ -1280,7 +1502,7 @@ def create_m0_mcp_server(
             payload["expected_params_hash"] = expected_params_hash
         if expected_diff_hash is not None:
             payload["expected_diff_hash"] = expected_diff_hash
-        return mgr.call(session_id, "invoke_action", payload)
+        return mgr.call(session_id, "invoke_action", payload, ui_initiated=ui_initiated)
 
     def _dry_run_action(
         session_id: str,
@@ -1289,13 +1511,20 @@ def create_m0_mcp_server(
         expected_params_hash: str | None = None,
         expected_diff_hash: str | None = None,
         form_only: bool = False,
+        ui_initiated: bool = False,
     ) -> dict[str, Any]:
         del expected_params_hash, expected_diff_hash
-        return mgr.call(session_id, "dry_run_action", {"action": action, "params": params, "form_only": form_only})
+        return mgr.call(
+            session_id,
+            "dry_run_action",
+            {"action": action, "params": params, "form_only": form_only},
+            ui_initiated=ui_initiated,
+        )
 
     def _work_items(**kwargs: Any) -> dict[str, Any]:
         sid = str(kwargs.pop("session_id"))
-        return mgr.call(sid, "work_items", kwargs)
+        ui_flag = bool(kwargs.pop("ui_initiated", False))
+        return mgr.call(sid, "work_items", kwargs, ui_initiated=ui_flag)
 
     def _call_readonly_service(
         session_id: str,
@@ -1303,11 +1532,13 @@ def create_m0_mcp_server(
         operation: str,
         params: dict[str, Any],
         form_only: bool = False,
+        ui_initiated: bool = False,
     ) -> dict[str, Any]:
         return mgr.call(
             session_id,
             "call_readonly_service",
             {"service": service, "operation": operation, "params": params, "form_only": form_only},
+            ui_initiated=ui_initiated,
         )
 
     def _world_ops(
@@ -1328,13 +1559,15 @@ def create_m0_mcp_server(
         external_identity: str | None = None,
         status: str | None = None,
         include_disabled: bool = False,
+        world_id: str | None = None,
+        ui_initiated: bool = False,
     ) -> dict[str, Any]:
         if op == "reload":
             return mgr.reload_session(session_id)
         if op == "close":
             return mgr.close_session(session_id)
         if op == "identity_directory":
-            return mgr.get_identity_directory(session_id)
+            return mgr.get_identity_directory(session_id, world_id=world_id)
         payload: dict[str, Any] = {
             "op": op,
             "limit": limit,
@@ -1357,7 +1590,7 @@ def create_m0_mcp_server(
         ):
             if v is not None:
                 payload[k] = v
-        return mgr.call(session_id, "world_ops", payload)
+        return mgr.call(session_id, "world_ops", payload, ui_initiated=ui_initiated)
 
     def _open_m0_workbench(session_id: str | None = None) -> dict[str, Any]:
         sessions = mgr.list_sessions()
@@ -1365,6 +1598,7 @@ def create_m0_mcp_server(
             return {
                 "sessions": [],
                 "active_session_id": None,
+                "switcher_mode": mgr.switcher_mode,
                 "message": "No active M0 sessions yet. Open a session via open_session first.",
             }
         target_sid = session_id or mgr._last_focused_session_id or sessions[-1]["session_id"]
@@ -1375,7 +1609,11 @@ def create_m0_mcp_server(
         if card is None or card.get("card_type") in ("role", "mailbox"):
             try:
                 is_mb = rec.init_cfg.get("surface") == "mailbox" or (isinstance(card, dict) and card.get("card_type") == "mailbox")
-                hb = mgr.call(target_sid, "work_items", {"op": "inbox"}) if is_mb else mgr.call(target_sid, "get_role_handbook", {})
+                hb = (
+                    mgr.call(target_sid, "work_items", {"op": "inbox"}, ui_initiated=True)
+                    if is_mb
+                    else mgr.call(target_sid, "get_role_handbook", {}, ui_initiated=True)
+                )
                 fresh = hb.get("card") if isinstance(hb, dict) else None
                 if fresh is not None:
                     card = fresh
@@ -1398,16 +1636,27 @@ def create_m0_mcp_server(
     ) -> dict[str, Any]:
         sessions = mgr.list_sessions()
         if not sessions:
-            return {"unchanged": True, "focus_seq": 0, "active_session_id": None, "sessions": []}
-        # Always check if the globally most recently focused session advanced past since_seq
-        # (e.g., left-side Agent opened or acted on a brand-new session while right pane showed an older one).
-        latest_sid = mgr._last_focused_session_id
-        latest_rec = mgr._sessions.get(latest_sid) if latest_sid else None
-        if latest_rec is not None and latest_rec.focus_seq > since_seq and latest_rec.last_card is not None:
-            target_sid = latest_rec.session_id
-            rec = latest_rec
+            return {
+                "unchanged": True,
+                "focus_seq": 0,
+                "active_session_id": None,
+                "switcher_mode": mgr.switcher_mode,
+                "sessions": [],
+            }
+        # Only cross-session switch when the left-side AGENT pushed a newer focus update
+        # (UI-initiated identity switches in another browser tab MUST NOT hijack this tab!).
+        agent_sid = mgr._last_agent_focus_sid
+        agent_rec = mgr._sessions.get(agent_sid) if agent_sid else None
+        if (
+            agent_rec is not None
+            and mgr._last_agent_focus_seq > since_seq
+            and agent_rec.focus_seq > since_seq
+            and agent_rec.last_card is not None
+        ):
+            target_sid = agent_rec.session_id
+            rec = agent_rec
         else:
-            target_sid = session_id or latest_sid or sessions[-1]["session_id"]
+            target_sid = session_id or mgr._last_focused_session_id or sessions[-1]["session_id"]
             if not any(s["session_id"] == target_sid for s in sessions):
                 target_sid = sessions[-1]["session_id"]
             rec = mgr._get_session(target_sid)
@@ -1418,12 +1667,14 @@ def create_m0_mcp_server(
                 "unchanged": True,
                 "focus_seq": rec.focus_seq,
                 "active_session_id": target_sid,
+                "switcher_mode": mgr.switcher_mode,
                 "sessions": sessions,
             }
         return {
             "unchanged": False,
             "focus_seq": rec.focus_seq,
             "active_session_id": target_sid,
+            "switcher_mode": mgr.switcher_mode,
             "sessions": sessions,
             "card": card,
         }
