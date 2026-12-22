@@ -99,6 +99,10 @@ class VerifyDifferentialFalsificationParams(RuntimeRefParams):
         default=None,
         description="Optional callable name on runtime_module returning an ExternalSnapshotProbe (defaults to auto-discovering 'build_reconciliation_probe' if present)",
     )
+    require_probe: bool = Field(
+        default=False,
+        description="When True (mandatory for real external system integrations), fail FALSIFIED if no ExternalSnapshotProbe is provided or discovered",
+    )
     min_action_coverage: float = Field(default=0.0, ge=0.0, le=1.0)
     min_transition_coverage: float = Field(default=0.0, ge=0.0, le=1.0)
     run_bfs_exploration: bool = True
@@ -350,6 +354,7 @@ def verify_differential_falsification(
     steps: list[ScenarioStep] | None = None,
     db_path: str | None = None,
     probe_factory: str | None = None,
+    require_probe: bool = False,
     min_action_coverage: float = 0.0,
     min_transition_coverage: float = 0.0,
     run_bfs_exploration: bool = True,
@@ -384,6 +389,34 @@ def verify_differential_falsification(
                 raise ValueError(f"Module {runtime_module!r} does not define callable probe_factory {pf_name!r}")
             psig = inspect.signature(pf)
             probe = pf(rt) if len(psig.parameters) >= 1 else pf()
+        if require_probe and probe is None:
+            from ..runtime.falsifier import analyze_ledger_coverage
+
+            cov = analyze_ledger_coverage(rt).to_dict()
+            return {
+                "verdict": "FALSIFIED",
+                "passed": False,
+                "ontology": rt.ontology.name,
+                "coverage": cov,
+                "bfs_steps_executed": 0,
+                "adversarial_cases_executed": 0,
+                "adversarial_escapes": 0,
+                "dirty_external_writes": 0,
+                "physical_table_deltas": {},
+                "counterexample_count": 1,
+                "counterexamples": [
+                    {
+                        "kind": "MISSING_RECONCILIATION_PROBE",
+                        "severity": "P0",
+                        "target": runtime_module,
+                        "message": (
+                            "Real external system integration requires exporting build_reconciliation_probe(rt) "
+                            "or passing probe_factory for Popperian dual-world homomorphism verification."
+                        ),
+                        "details": {},
+                    }
+                ],
+            }
 
         seed_payloads = [
             {

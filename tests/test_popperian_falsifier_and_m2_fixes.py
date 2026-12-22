@@ -380,3 +380,15 @@ def test_fde_mcp_verify_differential_falsification_end_to_end(monkeypatch) -> No
     assert data["adversarial_escapes"] == 0
     assert data["dirty_external_writes"] == 0
     assert data["coverage"]["outbox_failure_count"] == 0
+
+    # require_probe=True enforces hard gate when runtime lacks build_reconciliation_probe()
+    res_req = fde.call_tool(
+        "verify_differential_falsification",
+        {
+            "runtime_module": "examples.erp_procurement.runtime.jsherp_runtime",
+            "require_probe": True,
+        },
+    )
+    assert res_req["ok"] is True
+    assert res_req["data"]["verdict"] == "FALSIFIED"
+    assert res_req["data"]["counterexamples"][0]["kind"] == "MISSING_RECONCILIATION_PROBE"

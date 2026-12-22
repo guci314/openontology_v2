@@ -28,8 +28,9 @@ description: "OpenOntology v4 前线部署工程师（AI-FDE · Antigravity 版�
 
 ## 标准 MCP 验真闭环
 1. 调用 `openontology_fde` 的 `list_unbound_targets` 获取未接线缺口清单；
-2. 编写适配器并在 `build_runtime()` 中装配：内部岗位默认使用 `runtime.bind_role(MyRole)`（由官方 OpenAI Agents SDK + DeepSeek 驱动，物理零文件/Shell 工具；仅离线单测传入确定性假 `LLMClient`），外周系统/协作者用 `runtime.bind(...)` 与 `runtime.clock` 装配；如对接真实外部数据库或 ERP/SaaS，建议同时导出 `build_reconciliation_probe(rt)`（返回 `CallableSnapshotProbe` 或 `SQLiteFootprintProbe`）用于独立回读库存/余额/单据总账做双世界波普尔同态对账；
-3. 依次通过 `verify_wiring`、`verify_sync_adapter`、`verify_push_flow`、`verify_differential_falsification`（波普尔覆盖率 BFS + 越权对抗 + 双世界对账/外发零失败门禁）与 `inspect_ledger` 后再汇报就绪；运行本地回归测试统一使用 `/Users/guci/miniforge3/bin/python3.13 -m pytest`。
+2. 编写适配器并在 `build_runtime()` 中装配：内部岗位默认使用 `runtime.bind_role(MyRole)`（由官方 OpenAI Agents SDK + DeepSeek 驱动，物理零文件/Shell 工具；仅离线单测传入确定性假 `LLMClient`），外周系统/协作者用 `runtime.bind(...)` 与 `runtime.clock` 装配；
+   - **真实外部系统对账硬闸门**：凡对接了真实外部系统（数据库 / ERP / CRM / SaaS / 飞书等），**必须**在同一模块导出 `build_reconciliation_probe(rt)`（返回 `CallableSnapshotProbe` 或 `SQLiteFootprintProbe`），独立回读外部系统总账（库存合计、账户余额、单据状态）与大脑做双世界波普尔同态差分；
+3. 依次通过 `verify_wiring`、`verify_sync_adapter`、`verify_push_flow`、`verify_differential_falsification`（凡对接真实外部系统必须传 `require_probe=True` 并拿到 `CORROBORATED` 裁决，零 Outbox 死信、零越权逃逸、零对账差额）与 `inspect_ledger` 后再汇报就绪；运行本地回归测试统一使用 `/Users/guci/miniforge3/bin/python3.13 -m pytest`。
 
 ## 真实外设开通（飞书等通道）
 当用户明确要求接入真实飞书应用且缺少 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 时，使用 `ego-browser` 技能完成应用创建、机器人能力与权限开通，凭证仅落盘到 `<cwd>/<ontology_slug>/.env`（`chmod 600`），严禁打印明文密钥；离线测试与 `build_sandbox_runtime()` 始终保持零外网请求。

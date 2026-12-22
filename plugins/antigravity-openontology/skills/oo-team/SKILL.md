@@ -58,10 +58,11 @@ description: "OpenOntology v4 三阶段研发与实盘验收协作规程（Antig
    - 业务蓝图（业务对象与状态流转、业务服务、业务岗位、外部系统与协作者边界）是否确认？
    - 每个外部接口是先做离线内存模拟，还是接入指定真实系统（如飞书、老 ERP/CRM）？
 
-### Phase 2：设计身体（AI-FDE 接线 + 波普尔差分证伪）
+### Phase 2：设计身体（AI-FDE 接线 + 波普尔确定性对抗证伪）
 **仅在用户明确确认 Phase 1 后**：
-1. 通过 `invoke_subagent`（`TypeName: "self"`, `Role: "OpenOntology AI-FDE"`）派发接线任务到 `<cwd>/<ontology_slug>/runtime/`，要求遵循 `oo-fde` 技能并通过 `list_unbound_targets`、`verify_wiring`、`verify_sync_adapter`、`verify_push_flow`、`verify_differential_falsification`（波普尔覆盖率追洞 + 越权对抗 + 双世界外设同态对账 + Outbox 零死信门禁）与 `inspect_ledger`；
-2. 全部通过（无 `FALSIFIED` 阻断反例）后，**自动进入 Phase 3 真实客户黑盒实盘验收**（除非用户明确指示跳过实盘验收）。
+1. 通过 `invoke_subagent`（`TypeName: "self"`, `Role: "OpenOntology AI-FDE"`）派发接线任务到 `<cwd>/<ontology_slug>/runtime/`，要求遵循 `oo-fde` 技能并通过 `list_unbound_targets`、`verify_wiring`、`verify_sync_adapter`、`verify_push_flow`、`verify_differential_falsification` 与 `inspect_ledger`：
+   - **真实外设硬闸门**：若本次接入了真实外部系统（数据库 / ERP / CRM / SaaS 等），AI-FDE **必须**导出 `build_reconciliation_probe(rt)` 并以 `require_probe=True` 通过 `verify_differential_falsification` 的 `CORROBORATED` 裁决（零对账差分、零 Outbox 死信、零越权逃逸、零脏外写），缺对账探针直接拦截不放行；
+2. 全部通过后，**自动进入 Phase 3（真实客户黑盒验收 + 独立盲点审查签字）**（除非用户明确指示跳过实盘验收）。
 
 ### Phase 3：真实客户黑盒实盘验收与自迭代闭环（最多 3 轮硬上限）
 确定性单测全绿不等于真实一线客户顺手好用——此阶段用独立黑盒客户代理在真实浏览器里自由使用成品，把死胡同、反直觉交互、跨角色扯皮与外部系统核账漏洞在交付前彻底消灭。
@@ -79,16 +80,18 @@ description: "OpenOntology v4 三阶段研发与实盘验收协作规程（Antig
    - **铁律 A（严禁源码剧透）**：Prompt 中**绝不出现**任何源码路径、Python 类名/方法名、字段英文名或内部工具名，并明确要求客户代理严禁阅读仓库源码，只能通过浏览器（优先 `ego-browser`，或内置 `browser` 工具）操作界面；
    - **铁律 B（宽泛业务目标，严禁死板测试清单）**：只提供三样东西——① **真实客户身份**（如“把日常业务搬到新工作台第一周的一线主管/专员”）、② **入口网址**（`http://127.0.0.1:18770/`，如对接了真实外部系统则附外部网页地址与测试账号）、③ **宽泛开放的业务目标**（让客户自主决定顺序与刁钻场景：日常建单、输错改单、驳回/退单/作废重来、跨角色交接、并发冲突、核对外部系统账目、沙盘试算等）；
    - **铁律 C（真实体验交付物）**：要求客户用大白话回答「愿不愿意让团队正式上线天天用」、按「卡死/错账硬伤（P0/P1）」与「费劲/反直觉槽点（P2）」归类反馈，并附 2~5 张全窗口现场截图。
-3. **账本覆盖率 X 光 + 盲点审查与自动迭代修复（最多 3 轮）**：
-   - 收到客户反馈与截图后，Leader 先对本次实盘工作台隔离库跑一次确定性覆盖率与外发健康对账（`verify_differential_falsification(..., db_path=<本次隔离库>, run_bfs_exploration=False, run_adversarial=False)`）：
-     - 若发现 **Outbox 静默失败**或**大脑 vs 外部系统账实差分** → 直接判定为高危硬伤，一票否决放行；
-     - 结合工具产出的纯中文 `business_gap_hints`（未踩过的状态流转边、未测退单/反审核分支）与客户现场截图做**盲点审查（Meta-Audit）**：重点抓“波普尔同态抓不到的商业常识洞”（如采销串价、泄底价、权限误显、中文漏翻、审批步骤冗余）；
-   - 按责任分层派单修复，并要求每条真实缺陷固化一条永久回归测试：
+3. **独立只读盲点审查员签字闸门 + 自动分诊修复（最多 3 轮，严禁 Leader 自我放水）**：
+   - 每轮收到黑盒客户反馈与截图后，Leader **严禁自己替项目签字放行**，必须执行「确定性 X 光 + 独立盲点审查」两步：
+     1. **跑账本覆盖率与外发 X 光**：对本次实盘工作台隔离库执行 `verify_differential_falsification(..., db_path=<本次隔离库>, run_bfs_exploration=False, run_adversarial=False)`，拿到精确覆盖率、`outbox_failures`、`homomorphism_mismatches` 与纯中文 `business_gap_hints`；
+     2. **拉起独立只读盲点审查员（`Blind-Spot Meta-Auditor`）**：非 Swarm 会话调用 `invoke_subagent`（`TypeName: "research"`, `Role: "Blind-Spot Meta-Auditor"`），Swarm 会话调用 `swarm(action="add", name="blindspot-auditor")`；只给它三样证据——**账本 X 光报告 + 客户报告 + 全窗口现场截图**（严格只读、不改源码、不与 Builder/FDE 串通）。要求它独立裁决：
+        - **`SIGN_OFF`（准予放行）**：客户 P0=0、P1=0 且愿意上线 + 后台 Outbox 零失败 + 对账零差额 + 无高危资金/库存/回滚/权限盲区 + 截图无未暴露的商业常识/视觉硬伤；
+        - **`VETO_BACKFILL`（一票否决）**：指出具体硬伤或高危盲区（例如：客户没测到的反审核/中途退单/越权边界、截图里客户习惯性忽略的串价/泄底价/英文泄漏/按钮误导），并输出 **1~3 条纯中文业务情境线索**（严禁剧透代码名）。
+   - **按责任分层派单修复并固化回归测试**：
      - 业务状态死胡同、缺改单/重提动作、校验漏拦截、岗位操作指引含研发黑话 → 派回 `OpenOntology Builder` 修复 `domain/` + 补领域测试；
      - 外部回执中继漏分支（如 `reject` 退单未联动）、幂等撞单、同步口径不一致、缺手动主数据刷新或外设对账差分 → 派回 `OpenOntology AI-FDE` 修复 `runtime/` + 补集成证伪测试；
      - 属于 OpenOntology 平台通用底座或通用卡片界面问题 → 除非当前正在开发平台内核仓，否则**不越界修改平台源码**，如实记录在交付报告的「平台底座建议」中。
-   - 修复完成后重启临时工作台（新隔离库），若盲点审查识别出未覆盖的高危业务边（资金、库存、回滚、退单），将其翻译成 **1~3 条纯中文业务情境线索**（严禁剧透代码名）融进宽泛业务目标请客户代理补测；
-   - **收敛退出条件**：客户确认 **P0 = 0、P1 = 0、明确「愿意让团队上线使用」**，且覆盖率/Outbox 对账零高危盲区（或达到 **3 轮上限**即停手收敛，避免无限拉长）。
+   - 修复完成后重启临时工作台（新隔离库），把盲点审查员给出的 **1~3 条纯中文业务情境线索** 融进宽泛业务目标请黑盒客户复测；
+   - **收敛退出条件**：黑盒客户确认 **P0 = 0、P1 = 0 且愿意上线**，**且**独立盲点审查员给出 **`SIGN_OFF`**（或达到 **3 轮硬上限**即停手收敛并如实汇报残余项）。
 4. **清理现场与纯中文交付**：
    - 务必关闭临时工作台后台进程（`manage_task(kill)`）；
    - 向用户用纯中文汇总三阶段交付成果：业务蓝图概览、外部接线状态、真实客户几轮试用中发现并已修掉的问题清单与现场截图，以及残余观察项（若有），最后告知可直接用 `oo-run` 或打开 **OpenOntology M0** 侧边栏面板正式上岗办公。
