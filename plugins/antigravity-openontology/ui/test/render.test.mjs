@@ -2621,3 +2621,103 @@ test("Identity Switcher dual mode: Production view vs Directory popover (>5 auto
   assert.equal(openCall.arguments.role, "FinanceReviewer");
   assert.equal(openCall.arguments.mode, "live");
 });
+
+test("Track A UI fixes: sandbox sync_status clarity & Mailbox 1-click Quick Approve", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => true,
+    callServerTool: async (req) => {
+      calls.push(req);
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. In sandbox mode, sync_status='pending' renders '🧪 沙盘隔离（未外发）' instead of misleading '待同步'
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_sb_sync",
+        ontology: "huaxia_erp",
+        session_id: "s_sb",
+        mode: "sandbox",
+        clock_now: "2026-12-22T08:00:00Z",
+        actor: { actor_id: "human:lin", display_name: "林采购", role: "BuyerRole", rls_tags: {} },
+        title: "采购订单 · PO-SB-1",
+        payload: {
+          view: "detail",
+          entity_type: "PurchaseOrder",
+          primary_key_field: "po_id",
+          primary_key: "PO-SB-1",
+          fields: [
+            { name: "po_id", label: "采购单号", value: "PO-SB-1" },
+            { name: "erp_sync_status", label: "外部同步状态", value: "pending" },
+          ],
+          available_actions: [],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.textContent, /🧪 沙盘隔离（未外发）/);
+
+  // 2. OPEN approval Mailbox WorkItem with boolean `approved` schema exposes 1-click '⚡ 一键同意'
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "mailbox",
+        card_id: "card_mb_quick",
+        ontology: "huaxia_erp",
+        session_id: "s_mb_wang",
+        mode: "live",
+        clock_now: "2026-12-22T08:00:00Z",
+        actor: { actor_id: "organ:director_wang", display_name: "王总监", role: "ApprovalMailboxOrgan", rls_tags: {} },
+        title: "王总监 · 审批收件箱",
+        payload: {
+          inbox: {
+            open_count: 1,
+            in_progress_count: 0,
+            items: [
+              {
+                item_id: "WI-APR-1",
+                status: "OPEN",
+                summary: "审批大额采购单 PO-2026-009（¥12,000）",
+                result_schema: {
+                  type: "object",
+                  properties: {
+                    approved: { type: "boolean", description: "是否同意" },
+                    comment: { type: "string", description: "审批意见" },
+                  },
+                  required: ["approved"],
+                },
+                actions: [
+                  {
+                    id: "start_WI-APR-1",
+                    label: "接单开工",
+                    style: "primary",
+                    execution: { tool: "work_items", params: { session_id: "s_mb_wang", op: "start", item_id: "WI-APR-1" } },
+                  },
+                ],
+              },
+            ],
+          },
+          history: [],
+        },
+        interactions: [],
+      },
+    })
+  );
+  const quickBtn = root.querySelector('[data-oo-quick-approve="WI-APR-1"]');
+  assert.ok(quickBtn, "expected 1-click Quick Approve button on boolean approval WorkItem");
+  await quickBtn.dispatch("click");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].name, "work_items");
+  assert.equal(calls[0].arguments.op, "start");
+  assert.equal(calls[1].name, "work_items");
+  assert.equal(calls[1].arguments.op, "complete");
+  assert.deepEqual(calls[1].arguments.result_payload, { approved: true });
+});

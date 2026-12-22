@@ -171,3 +171,63 @@ def build_identity_roster(
         "external_organs": external_organs,
         "has_public_portal": bool(onto.public_services or onto.public_roles),
     }
+
+
+_PURCHASE_CTX_TOKENS = ("purchase", "procure", "buy", "po_", "inbound", "采购", "进货", "入库")
+_SALES_CTX_TOKENS = ("sale", "sell", "sales", "so_", "outbound", "retail", "销售", "出库", "零售")
+_PURCHASE_PRICE_PREF = (
+    "purchase_price", "standard_purchase_price", "reference_purchase_price", "default_purchase_price",
+    "cost_price", "unit_cost", "reference_price", "unit_price", "price",
+)
+_SALES_PRICE_PREF = (
+    "retail_price", "sale_price", "standard_sale_price", "selling_price", "guide_price", "list_price",
+    "reference_sale_price", "reference_price", "unit_price", "price",
+)
+_NEUTRAL_PRICE_PREF = ("reference_price", "unit_price", "price")
+_FORBIDDEN_AUTO_PRICE_PREFIXES = ("min_", "floor_", "bottom_", "lowest_")
+
+
+def select_ref_option_price(
+    row: dict[str, Any],
+    masked: set[str],
+    *,
+    explicit_price_field: str | None = None,
+    action_context: str = "",
+) -> Any:
+    """Select an appropriate non-masked reference price for Ref dropdowns without cross-leaking purchase/sales/floor prices."""
+    if explicit_price_field is not None:
+        pf = str(explicit_price_field).strip()
+        if not pf or pf in masked:
+            return None
+        val = row.get(pf)
+        return val if val not in (None, "") else None
+
+    ctx_low = (action_context or "").lower()
+    is_purchase = any(tok in ctx_low for tok in _PURCHASE_CTX_TOKENS)
+    is_sales = any(tok in ctx_low for tok in _SALES_CTX_TOKENS)
+
+    if is_purchase and not is_sales:
+        prefs = _PURCHASE_PRICE_PREF
+        extra_tokens = ("purchase", "cost", "buy")
+    elif is_sales and not is_purchase:
+        prefs = _SALES_PRICE_PREF
+        extra_tokens = ("retail", "sale", "sell", "guide", "list")
+    else:
+        prefs = _NEUTRAL_PRICE_PREF
+        extra_tokens = ()
+
+    for cand in prefs:
+        if cand in masked or cand.startswith(_FORBIDDEN_AUTO_PRICE_PREFIXES):
+            continue
+        if cand in row and row.get(cand) not in (None, ""):
+            return row.get(cand)
+    if extra_tokens:
+        for pf, val in row.items():
+            low = pf.lower()
+            if pf in masked or val in (None, "") or not low.endswith("_price"):
+                continue
+            if low.startswith(_FORBIDDEN_AUTO_PRICE_PREFIXES):
+                continue
+            if any(tok in low for tok in extra_tokens):
+                return val
+    return None

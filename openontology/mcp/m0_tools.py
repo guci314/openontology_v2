@@ -1372,9 +1372,10 @@ def create_m0_mcp_server(
             target_sid = sessions[-1]["session_id"]
         rec = mgr._get_session(target_sid)
         card = rec.last_card
-        if card is None or card.get("card_type") == "role":
+        if card is None or card.get("card_type") in ("role", "mailbox"):
             try:
-                hb = mgr.call(target_sid, "get_role_handbook", {})
+                is_mb = rec.init_cfg.get("surface") == "mailbox" or (isinstance(card, dict) and card.get("card_type") == "mailbox")
+                hb = mgr.call(target_sid, "work_items", {"op": "inbox"}) if is_mb else mgr.call(target_sid, "get_role_handbook", {})
                 fresh = hb.get("card") if isinstance(hb, dict) else None
                 if fresh is not None:
                     card = fresh

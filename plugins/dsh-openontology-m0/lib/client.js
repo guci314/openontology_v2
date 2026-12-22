@@ -319,6 +319,54 @@ function mountMailboxAssigneeList(el, clearNode, container, items, renderItem) {
   repaint();
   container.append(filterBar, listWrap);
 }
+var _APPROVAL_BOOL_KEYS = new Set(["approved", "is_approved", "pass", "passed", "agree"]);
+function findQuickApprovalBoolKey(resultSchema) {
+  if (!resultSchema || typeof resultSchema !== "object" || !resultSchema.properties)
+    return null;
+  const props = resultSchema.properties;
+  const req = new Set(Array.isArray(resultSchema.required) ? resultSchema.required : []);
+  let boolKey = null;
+  for (const [k, s] of Object.entries(props)) {
+    if (s && s.type === "boolean" && _APPROVAL_BOOL_KEYS.has(k.toLowerCase())) {
+      boolKey = k;
+    } else if (req.has(k) && (s?.default === undefined || s?.default === null)) {
+      return null;
+    }
+  }
+  return boolKey;
+}
+function buildQuickApproveButton(el, wi, sid, invokeServerTool) {
+  if (!wi || wi.status !== "OPEN" || !wi.item_id)
+    return null;
+  const boolKey = findQuickApprovalBoolKey(wi.result_schema);
+  if (!boolKey)
+    return null;
+  const btn = el("button", "oo-btn oo-btn-primary", "⚡ 一键同意");
+  btn.type = "button";
+  btn.setAttribute("data-oo-quick-approve", wi.item_id);
+  btn.addEventListener("click", async () => {
+    const startRes = await invokeServerTool("work_items", { session_id: sid, op: "start", item_id: wi.item_id }, `正在接单并审批同意「${wi.item_id}」...`);
+    if (!startRes || startRes.ok === false)
+      return;
+    await invokeServerTool("work_items", {
+      session_id: sid,
+      op: "complete",
+      item_id: wi.item_id,
+      resolution: "审批通过",
+      result_payload: { [boolKey]: true }
+    }, `正在提交「${wi.item_id}」审批结果...`);
+  });
+  return btn;
+}
+function formatSandboxSyncDisplay(cardMode, fieldName, rawValue) {
+  if (cardMode !== "sandbox" || !fieldName || !/sync_status$/i.test(String(fieldName)))
+    return null;
+  const low = String(rawValue || "").trim().toLowerCase();
+  if (low === "pending" || low === "待同步" || low === "unsynced") {
+    return { text: "\uD83E\uDDEA 沙盘隔离（未外发）", pillCls: "oo-pill oo-pill-info" };
+  }
+  return null;
+}
 
 // ../antigravity-openontology/ui/src/switcher.js
 var RECENT_STORAGE_KEY = "oo_m0_recent_identities_v1";
@@ -2841,6 +2889,9 @@ function createM0CardController({ root, doc, bridge }) {
       renderPayloadKv(box, wi.payload, wi.result_field_labels);
       if (Array.isArray(wi.actions) && wi.actions.length > 0) {
         const bar = el("div", "oo-actions");
+        const qBtn = buildQuickApproveButton(el, wi, card.session_id || state.activeSessionId, invokeServerTool);
+        if (qBtn)
+          bar.appendChild(qBtn);
         for (const act of wi.actions)
           bar.appendChild(renderWorkItemAction(act, box, wi.result_schema || null));
         box.appendChild(bar);
@@ -2990,9 +3041,10 @@ function createM0CardController({ root, doc, bridge }) {
           kRow.appendChild(el("span", "oo-badge", `关联 ${refDisp}`));
         }
         kv.appendChild(kRow);
-        const valDisplay = f.display_value ? String(f.display_value) : f.choice_labels && f.value !== null && f.value !== undefined && f.choice_labels[String(f.value)] ? String(f.choice_labels[String(f.value)]) : ENUM_VALUE_FIELDS.has(f.name) && typeof f.value === "string" ? formatStatus(f.value, p.state_labels) : formatValue(f.value, f.name, fLabel);
+        const sbSync = formatSandboxSyncDisplay(card.mode, f.name, f.value);
+        const valDisplay = sbSync ? sbSync.text : f.display_value ? String(f.display_value) : f.choice_labels && f.value !== null && f.value !== undefined && f.choice_labels[String(f.value)] ? String(f.choice_labels[String(f.value)]) : ENUM_VALUE_FIELDS.has(f.name) && typeof f.value === "string" ? formatStatus(f.value, p.state_labels) : formatValue(f.value, f.name, fLabel);
         const vDiv = el("div", "oo-kv-v");
-        const pillCls = semanticPillClass(f.name, f.value);
+        const pillCls = sbSync ? sbSync.pillCls : semanticPillClass(f.name, f.value);
         if (pillCls)
           vDiv.appendChild(el("span", pillCls, valDisplay));
         else

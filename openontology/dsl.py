@@ -267,19 +267,35 @@ class Value(BaseModel, metaclass=_ValueMeta):
 @dataclass(frozen=True)
 class _RefMeta:
     target: Any
+    where: tuple[tuple[str, Any], ...] = ()
+    price_field: str | None = None
 
     def __get_pydantic_json_schema__(self, core_schema: Any, handler: Any) -> dict[str, Any]:
         js = dict(handler(core_schema))
         tname = self.target.__name__ if isinstance(self.target, type) else str(self.target)
         js["x-oo-ref-entity"] = tname
+        if self.where:
+            js["x-oo-ref-where"] = dict(self.where)
+        if self.price_field is not None:
+            js["x-oo-price-field"] = self.price_field
         return js
 
 
 class Ref:
-    """Typed entity reference annotation: ``customer_id: Ref[CustomerProfile]``."""
+    """Typed entity reference annotation: ``customer_id: Ref[CustomerProfile]`` or ``Ref.where(Partner, partner_type="supplier")``."""
 
     def __class_getitem__(cls, target: Any) -> Any:
         return Annotated[str, _RefMeta(target=target)]
+
+    @classmethod
+    def where(cls, target: Any, *, price_field: str | None = None, **filters: Any) -> Any:
+        """Scoped Ref annotation with dropdown filter predicates and optional explicit price field."""
+        return Annotated[str, _RefMeta(target=target, where=tuple(sorted(filters.items())), price_field=price_field)]
+
+    @classmethod
+    def with_price(cls, target: Any, price_field: str | None, **filters: Any) -> Any:
+        """Typed Ref annotation pinning a specific price column (or '' to suppress price auto-fill)."""
+        return Annotated[str, _RefMeta(target=target, where=tuple(sorted(filters.items())), price_field=price_field)]
 
 
 @dataclass(frozen=True)
@@ -1103,11 +1119,14 @@ def _compile_params_model(
             evaluated = _eval_annotation(raw_ann, eval_ns)
             raw_evaluated_params[pname] = evaluated
             ann_inner, is_opt = _unwrap_optional(evaluated)
-            # Preserve Annotated[..., pydantic.Field(title=..., description=...)] / openontology.field(...)
+            # Preserve Annotated[..., _RefMeta / pydantic.Field(title=..., description=...) / openontology.field(...)]
+            preserved_ref_meta: _RefMeta | None = None
             if get_origin(ann_inner) is Annotated:
                 ann_args = get_args(ann_inner)
                 for meta_item in ann_args[1:]:
-                    if isinstance(meta_item, FieldSpec):
+                    if isinstance(meta_item, _RefMeta):
+                        preserved_ref_meta = meta_item
+                    elif isinstance(meta_item, FieldSpec):
                         if meta_item.description:
                             field_meta_kwargs.setdefault("description", meta_item.description)
                     else:
@@ -1119,6 +1138,8 @@ def _compile_params_model(
                             field_meta_kwargs.setdefault("description", str(d_val))
                 ann_inner = ann_args[0]
             ann_base, _ = _extract_ref_target(ann_inner)
+            if preserved_ref_meta is not None:
+                ann_base = Annotated[ann_base, preserved_ref_meta]
             ann = (ann_base | None) if is_opt else ann_base
         default_val = ... if param.default is inspect.Parameter.empty else param.default
         if field_meta_kwargs:
@@ -2972,11 +2993,17 @@ class Ontology:
         for pname, finfo in aspec.params_model.model_fields.items():
             h: dict[str, Any] = {}
 
-            # 1. Explicit Ref[T] on parameter
+            # 1. Explicit Ref[T] on parameter (including optional where filter & price_field)
             explicit_ref: str | None = None
+            explicit_ref_where: dict[str, Any] | None = None
+            explicit_price_field: str | None = None
             for meta in getattr(finfo, "metadata", ()) or ():
                 if isinstance(meta, _RefMeta):
                     explicit_ref = meta.target.__name__ if isinstance(meta.target, type) else str(meta.target)
+                    if meta.where:
+                        explicit_ref_where = dict(meta.where)
+                    if meta.price_field is not None:
+                        explicit_price_field = meta.price_field
                     break
 
             # 2. Check if this param is the primary key of a created entity (auto-generated ID)
@@ -3011,6 +3038,10 @@ class Ontology:
                 h["auto_id"] = auto_id_info
             elif explicit_ref:
                 h["ref_entity"] = explicit_ref
+                if explicit_ref_where:
+                    h["ref_where"] = explicit_ref_where
+                if explicit_price_field is not None:
+                    h["price_field"] = explicit_price_field
             elif pname in created_ref_map:
                 h["ref_entity"] = created_ref_map[pname]
             elif pname in ref_map and len(ref_map[pname]) == 1:

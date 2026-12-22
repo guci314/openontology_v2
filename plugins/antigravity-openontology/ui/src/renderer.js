@@ -7,7 +7,7 @@
  */
 
 export const CARD_SCHEMA = "oo.card/v1";
-import { buildModelFocusContext, createFocusSyncManager, mountMailboxAssigneeList, renderPendingRemoteBar } from "./focus_sync.js";
+import { buildModelFocusContext, buildQuickApproveButton, createFocusSyncManager, formatSandboxSyncDisplay, mountMailboxAssigneeList, renderPendingRemoteBar } from "./focus_sync.js";
 import { createSwitcherCallbacks, recordRecentIdentity, renderIdentitySwitcher } from "./switcher.js";
 export { buildModelFocusContext };
 
@@ -2099,6 +2099,8 @@ export function createM0CardController({ root, doc, bridge }) {
       renderPayloadKv(box, wi.payload, wi.result_field_labels);
       if (Array.isArray(wi.actions) && wi.actions.length > 0) {
         const bar = el("div", "oo-actions");
+        const qBtn = buildQuickApproveButton(el, wi, card.session_id || state.activeSessionId, invokeServerTool);
+        if (qBtn) bar.appendChild(qBtn);
         for (const act of wi.actions) bar.appendChild(renderWorkItemAction(act, box, wi.result_schema || null));
         box.appendChild(bar);
       }
@@ -2248,15 +2250,18 @@ export function createM0CardController({ root, doc, bridge }) {
           kRow.appendChild(el("span", "oo-badge", `关联 ${refDisp}`));
         }
         kv.appendChild(kRow);
-        const valDisplay = f.display_value
-          ? String(f.display_value)
-          : f.choice_labels && f.value !== null && f.value !== undefined && f.choice_labels[String(f.value)]
-            ? String(f.choice_labels[String(f.value)])
-            : ENUM_VALUE_FIELDS.has(f.name) && typeof f.value === "string"
-              ? formatStatus(f.value, p.state_labels)
-              : formatValue(f.value, f.name, fLabel);
+        const sbSync = formatSandboxSyncDisplay(card.mode, f.name, f.value);
+        const valDisplay = sbSync
+          ? sbSync.text
+          : f.display_value
+            ? String(f.display_value)
+            : f.choice_labels && f.value !== null && f.value !== undefined && f.choice_labels[String(f.value)]
+              ? String(f.choice_labels[String(f.value)])
+              : ENUM_VALUE_FIELDS.has(f.name) && typeof f.value === "string"
+                ? formatStatus(f.value, p.state_labels)
+                : formatValue(f.value, f.name, fLabel);
         const vDiv = el("div", "oo-kv-v");
-        const pillCls = semanticPillClass(f.name, f.value);
+        const pillCls = sbSync ? sbSync.pillCls : semanticPillClass(f.name, f.value);
         if (pillCls) vDiv.appendChild(el("span", pillCls, valDisplay));
         else vDiv.textContent = valDisplay;
         kv.appendChild(vDiv);

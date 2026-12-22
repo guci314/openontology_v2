@@ -42,7 +42,7 @@ from ..runtime.security import (
     restore_masked_placeholders,
     sanitize_error_message,
 )
-from ._identity_roster import build_identity_roster
+from ._identity_roster import build_identity_roster, select_ref_option_price
 from .cards import (
     CardActionIntent,
     CardActor,
@@ -1456,38 +1456,34 @@ class M0SessionWorker:
                 raw_msg = re.sub(rf"(?<![a-zA-Z0-9_])({pat})(?![a-zA-Z0-9_])", lambda m: st_map[m.group(1)], raw_msg)
         return raw_code, raw_msg
 
-    def _query_ref_options(self, entity_name: str, limit: int = 100) -> list[dict[str, str]]:
+    def _query_ref_options(
+        self, entity_name: str, limit: int = 100, *, ref_where: Mapping[str, Any] | None = None,
+        price_field: str | None = None, action_context: str = "",
+    ) -> list[dict[str, Any]]:
         """Query RLS-governed, masked-safe dropdown options for a Ref[TargetEntity] parameter."""
-        if self.surface == "public":
-            return []
-        ecls = self.runtime.ontology.entities.get(entity_name)
+        ecls = None if self.surface == "public" else self.runtime.ontology.entities.get(entity_name)
         if ecls is None:
             return []
-        pk_name = ecls.primary_key_name()
-        masked = ecls.__oo_masked__
+        pk_name, masked = ecls.primary_key_name(), set(ecls.__oo_masked__)
         try:
-            proxies = self.sdk.objects(ecls).limit(limit).all()
+            q = self.sdk.objects(ecls)
+            proxies = (q.where(**dict(ref_where)) if ref_where else q).limit(limit).all()
         except Exception:
             return []
-        options: list[dict[str, str]] = []
-        st_field = getattr(ecls, "__oo_status_field__", "status")
-        st_labels = getattr(ecls, "__oo_state_labels__", {}) or {}
+        options: list[dict[str, Any]] = []
+        st_field, st_labels = getattr(ecls, "__oo_status_field__", "status"), getattr(ecls, "__oo_state_labels__", {}) or {}
         for proxy in proxies:
             row = proxy.to_dict()
             pk_val = row.get(pk_name)
             if pk_val is None:
                 continue
-            pk_str = str(pk_val)
-            friendly = self._format_object_label(ecls, row)
+            pk_str, friendly = str(pk_val), self._format_object_label(ecls, row)
             cur_st = str(row.get(st_field) or "").strip()
             if cur_st in ("suspended", "archived", "blacklisted", "inactive", "disabled", "cancelled", "voided"):
                 st_zh = str(st_labels.get(cur_st) or cur_st)
                 if f"[{st_zh}]" not in friendly:
                     friendly = f"{friendly} [{st_zh}]"
-            price_val = next(
-                (row.get(pf) for pf in row if (pf == "price" or pf.endswith("_price")) and pf not in masked and row.get(pf) not in (None, "")),
-                None,
-            )
+            price_val = select_ref_option_price(row, masked, explicit_price_field=price_field, action_context=action_context)
             opt: dict[str, Any] = {"value": pk_str, "label": friendly}
             if price_val is not None:
                 p_str = str(price_val)
@@ -1507,6 +1503,7 @@ class M0SessionWorker:
             return schema
         req_list = list(schema.get("required") or [])
         hints = self.runtime.ontology.infer_action_param_hints(aspec)
+        act_ctx = f"{getattr(aspec, 'name', '')} {getattr(aspec, 'description', '')}"
         for pname, h in hints.items():
             prop = props.get(pname)
             if not isinstance(prop, dict):
@@ -1525,7 +1522,9 @@ class M0SessionWorker:
             ref_ent = h.get("ref_entity")
             if ref_ent and self.surface != "public":
                 prop["x-oo-ref-entity"] = str(ref_ent)
-                prop["x-oo-options"] = self._query_ref_options(str(ref_ent))
+                r_where = h.get("ref_where") or prop.get("x-oo-ref-where")
+                p_fld = h.get("price_field") if "price_field" in h else prop.get("x-oo-price-field")
+                prop["x-oo-options"] = self._query_ref_options(str(ref_ent), ref_where=r_where, price_field=p_fld, action_context=f"{act_ctx} {pname}")
             if h.get("advanced"):
                 prop["x-oo-advanced"] = True
             if pname in self._all_masked:
@@ -1538,9 +1537,9 @@ class M0SessionWorker:
                 dprops = def_schema.get("properties") if isinstance(def_schema, dict) else None
                 if not isinstance(dprops, dict):
                     continue
-                for sub_prop in dprops.values():
+                for spk, sub_prop in dprops.items():
                     if isinstance(sub_prop, dict) and sub_prop.get("x-oo-ref-entity") and "x-oo-options" not in sub_prop:
-                        sub_prop["x-oo-options"] = self._query_ref_options(str(sub_prop["x-oo-ref-entity"]))
+                        sub_prop["x-oo-options"] = self._query_ref_options(str(sub_prop["x-oo-ref-entity"]), ref_where=sub_prop.get("x-oo-ref-where"), price_field=sub_prop.get("x-oo-price-field"), action_context=f"{act_ctx} {spk}")
 
         # Enrich personnel / assignee parameters from Runtime ActorDirectory (dropdown options)
         if self.surface == "role":
@@ -2751,13 +2750,17 @@ class M0SessionWorker:
             props = sc.get("properties")
             if isinstance(props, dict):
                 flat_lbls = self._all_flat_field_labels()
+                pk_to_ent = {ec.primary_key_name(): en for en, ec in self.runtime.ontology.entities.items() if en != "WorkItem"}
                 for pk, prop in props.items():
                     if not isinstance(prop, dict):
                         continue
                     if not prop.get("description") and pk in flat_lbls:
                         prop["description"] = flat_lbls[pk]
-                    if self.surface != "public" and prop.get("x-oo-ref-entity") and "x-oo-options" not in prop:
-                        prop["x-oo-options"] = self._query_ref_options(str(prop["x-oo-ref-entity"]))
+                    if self.surface != "public" and "x-oo-options" not in prop:
+                        ref_e = prop.get("x-oo-ref-entity") or pk_to_ent.get(pk)
+                        if ref_e:
+                            prop["x-oo-ref-entity"] = str(ref_e)
+                            prop["x-oo-options"] = self._query_ref_options(str(ref_e), ref_where=prop.get("x-oo-ref-where"), price_field="", action_context=f"{service}.{operation}")
             return sc
 
         if self.surface == "public":

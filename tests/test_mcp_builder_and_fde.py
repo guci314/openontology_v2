@@ -50,6 +50,7 @@ def test_mcp_jsonrpc_protocol_and_tool_listing() -> None:
         "verify_sync_adapter",
         "verify_push_flow",
         "inspect_ledger",
+        "verify_differential_falsification",
     }
 
     err_resp = builder.handle_rpc({"jsonrpc": "2.0", "id": 4, "method": "unknown/method"})

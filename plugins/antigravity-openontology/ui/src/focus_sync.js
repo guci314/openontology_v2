@@ -308,3 +308,58 @@ export function mountMailboxAssigneeList(el, clearNode, container, items, render
   repaint();
   container.append(filterBar, listWrap);
 }
+
+const _APPROVAL_BOOL_KEYS = new Set(["approved", "is_approved", "pass", "passed", "agree"]);
+
+export function findQuickApprovalBoolKey(resultSchema) {
+  if (!resultSchema || typeof resultSchema !== "object" || !resultSchema.properties) return null;
+  const props = resultSchema.properties;
+  const req = new Set(Array.isArray(resultSchema.required) ? resultSchema.required : []);
+  let boolKey = null;
+  for (const [k, s] of Object.entries(props)) {
+    if (s && s.type === "boolean" && _APPROVAL_BOOL_KEYS.has(k.toLowerCase())) {
+      boolKey = k;
+    } else if (req.has(k) && (s?.default === undefined || s?.default === null)) {
+      return null; // Has another mandatory non-boolean field -> must use full form
+    }
+  }
+  return boolKey;
+}
+
+export function buildQuickApproveButton(el, wi, sid, invokeServerTool) {
+  if (!wi || wi.status !== "OPEN" || !wi.item_id) return null;
+  const boolKey = findQuickApprovalBoolKey(wi.result_schema);
+  if (!boolKey) return null;
+  const btn = el("button", "oo-btn oo-btn-primary", "⚡ 一键同意");
+  btn.type = "button";
+  btn.setAttribute("data-oo-quick-approve", wi.item_id);
+  btn.addEventListener("click", async () => {
+    const startRes = await invokeServerTool(
+      "work_items",
+      { session_id: sid, op: "start", item_id: wi.item_id },
+      `正在接单并审批同意「${wi.item_id}」...`
+    );
+    if (!startRes || startRes.ok === false) return;
+    await invokeServerTool(
+      "work_items",
+      {
+        session_id: sid,
+        op: "complete",
+        item_id: wi.item_id,
+        resolution: "审批通过",
+        result_payload: { [boolKey]: true },
+      },
+      `正在提交「${wi.item_id}」审批结果...`
+    );
+  });
+  return btn;
+}
+
+export function formatSandboxSyncDisplay(cardMode, fieldName, rawValue) {
+  if (cardMode !== "sandbox" || !fieldName || !/sync_status$/i.test(String(fieldName))) return null;
+  const low = String(rawValue || "").trim().toLowerCase();
+  if (low === "pending" || low === "待同步" || low === "unsynced") {
+    return { text: "🧪 沙盘隔离（未外发）", pillCls: "oo-pill oo-pill-info" };
+  }
+  return null;
+}

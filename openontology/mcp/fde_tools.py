@@ -1,11 +1,12 @@
-"""Layer 1 Headless AI-FDE MCP — 5 deterministic, stateless tools for assembling & falsifying Runtimes.
+"""Layer 1 Headless AI-FDE MCP — 6 deterministic, stateless tools for assembling & falsifying Runtimes.
 
 Tools:
-1. ``list_unbound_targets`` -- Wiring checklist of unbound Roles, ServiceInterfaces & AgentInterfaces
-2. ``verify_wiring``        -- Static pre-flight gate (missing bindings, missing ops, trust mismatch)
-3. ``verify_sync_adapter``  -- Offline falsification of heterogeneous bidirectional sync (brain preservation + echo suppression)
-4. ``verify_push_flow``     -- Verify Post-Commit WorkItem auto-push & Clock advancement with zero polling
-5. ``inspect_ledger``       -- Inspect append-only audit ledger & rejection codes
+1. ``list_unbound_targets``            -- Wiring checklist of unbound Roles, ServiceInterfaces & AgentInterfaces
+2. ``verify_wiring``                   -- Static pre-flight gate (missing bindings, missing ops, trust mismatch)
+3. ``verify_sync_adapter``             -- Offline falsification of heterogeneous bidirectional sync (brain preservation + echo suppression)
+4. ``verify_push_flow``                -- Verify Post-Commit WorkItem auto-push & Clock advancement with zero polling
+5. ``inspect_ledger``                  -- Inspect append-only audit ledger & rejection codes
+6. ``verify_differential_falsification`` -- Popperian coverage-guided BFS + red-team adversarial + dual-world homomorphism / ΔS_ext / Outbox zero-failure gate
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from ..dsl import Actor
-from ..runtime import BidirectionalSyncAdapter, OntologyRuntime
+from ..runtime import BidirectionalSyncAdapter, DifferentialFalsifier, OntologyRuntime
 from .builder_tools import ScenarioStep, _resolve_module_and_path
 from .protocol import MCPServer
 from ._isolated import make_isolated_handler
@@ -83,6 +84,28 @@ class VerifyPushFlowParams(RuntimeRefParams):
 class InspectLedgerParams(RuntimeRefParams):
     steps: list[ScenarioStep] = Field(default_factory=list, description="Optional steps to run before reading ledger")
     limit: int = Field(default=50, ge=1, le=500)
+
+
+class VerifyDifferentialFalsificationParams(RuntimeRefParams):
+    steps: list[ScenarioStep] = Field(
+        default_factory=list,
+        description="Optional domain scenario seed steps to replay before coverage BFS & adversarial tracks",
+    )
+    db_path: str | None = Field(
+        default=None,
+        description="Optional existing persisted SQLite brain DB path (e.g. post-acceptance workbench DB) to audit ledger coverage & Outbox failures",
+    )
+    probe_factory: str | None = Field(
+        default=None,
+        description="Optional callable name on runtime_module returning an ExternalSnapshotProbe (defaults to auto-discovering 'build_reconciliation_probe' if present)",
+    )
+    min_action_coverage: float = Field(default=0.0, ge=0.0, le=1.0)
+    min_transition_coverage: float = Field(default=0.0, ge=0.0, le=1.0)
+    run_bfs_exploration: bool = True
+    run_adversarial: bool = True
+    max_bfs_waves: int = Field(default=3, ge=1, le=10)
+    max_bfs_steps: int = Field(default=30, ge=4, le=200)
+    allow_outbox_failures: bool = False
 
 
 # -- Deterministic Tool Implementations ------------------------------------
@@ -322,8 +345,78 @@ def inspect_ledger(
         rt.close()
 
 
+def verify_differential_falsification(
+    runtime_module: str,
+    steps: list[ScenarioStep] | None = None,
+    db_path: str | None = None,
+    probe_factory: str | None = None,
+    min_action_coverage: float = 0.0,
+    min_transition_coverage: float = 0.0,
+    run_bfs_exploration: bool = True,
+    run_adversarial: bool = True,
+    max_bfs_waves: int = 3,
+    max_bfs_steps: int = 30,
+    allow_outbox_failures: bool = False,
+    factory: str = "build_runtime",
+) -> dict[str, Any]:
+    """Run Popperian Coverage-Guided BFS + Red-Team Adversarial + Dual-World Homomorphism / ΔS_ext / Outbox gate."""
+    mod, _ = _resolve_module_and_path(runtime_module)
+    fn = getattr(mod, factory, None)
+    if not callable(fn):
+        raise ValueError(f"Module {runtime_module!r} does not define callable {factory!r} returning OntologyRuntime")
+    kwargs: dict[str, Any] = {}
+    if db_path:
+        db_url = f"sqlite:///{db_path}"
+        sig = inspect.signature(fn)
+        if "db_url" in sig.parameters:
+            kwargs["db_url"] = db_url
+        elif "brain_db_url" in sig.parameters:
+            kwargs["brain_db_url"] = db_url
+    rt = fn(**kwargs)
+    if not isinstance(rt, OntologyRuntime):
+        raise TypeError(f"{factory}() did not return an OntologyRuntime instance")
+    try:
+        probe = None
+        pf_name = probe_factory or ("build_reconciliation_probe" if callable(getattr(mod, "build_reconciliation_probe", None)) else None)
+        if pf_name:
+            pf = getattr(mod, pf_name, None)
+            if not callable(pf):
+                raise ValueError(f"Module {runtime_module!r} does not define callable probe_factory {pf_name!r}")
+            psig = inspect.signature(pf)
+            probe = pf(rt) if len(psig.parameters) >= 1 else pf()
+
+        seed_payloads = [
+            {
+                "action": s.action,
+                "params": dict(s.params),
+                "actor_id": s.actor_id,
+                "role": s.role,
+                "rls_tags": dict(s.rls_tags),
+                "unmasked": s.unmasked,
+            }
+            for s in (steps or [])
+        ]
+        falsifier = DifferentialFalsifier(
+            min_action_coverage=min_action_coverage,
+            min_transition_coverage=min_transition_coverage,
+            max_bfs_waves=max_bfs_waves,
+            max_bfs_steps=max_bfs_steps,
+            allow_outbox_failures=allow_outbox_failures,
+        )
+        report = falsifier.evaluate(
+            rt,
+            seed_steps=seed_payloads,
+            probe=probe,
+            run_bfs_exploration=run_bfs_exploration,
+            run_adversarial=run_adversarial,
+        )
+        return report.to_dict()
+    finally:
+        rt.close()
+
+
 def create_fde_mcp_server(*, isolated: bool = True) -> MCPServer:
-    """Create the 5-tool headless AI-FDE MCP server (fresh-subprocess isolated by default)."""
+    """Create the 6-tool headless AI-FDE MCP server (fresh-subprocess isolated by default)."""
     srv = MCPServer("openontology-fde-mcp")
     mod_name = __name__
     srv.register(
@@ -355,5 +448,18 @@ def create_fde_mcp_server(*, isolated: bool = True) -> MCPServer:
         description="Read append-only action audit ledger entries and rejection codes.",
         params_model=InspectLedgerParams,
         handler=make_isolated_handler(mod_name, "inspect_ledger", InspectLedgerParams) if isolated else inspect_ledger,
+    )
+    srv.register(
+        "verify_differential_falsification",
+        description=(
+            "Popperian coverage-guided FSM BFS + adversarial unauthorized-role probe + "
+            "dual-world external snapshot homomorphism / ΔS_ext footprint / zero Outbox failure gate."
+        ),
+        params_model=VerifyDifferentialFalsificationParams,
+        handler=(
+            make_isolated_handler(mod_name, "verify_differential_falsification", VerifyDifferentialFalsificationParams)
+            if isolated
+            else verify_differential_falsification
+        ),
     )
     return srv

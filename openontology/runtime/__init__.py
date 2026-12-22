@@ -32,6 +32,17 @@ from .brain_sim import (
 from .clock import Clock, ScheduledJob
 from .directory import ActorDirectory, ActorRecord, SQLActorDirectory, resolve_session_actor
 from .engine import OntologyRuntime
+from .falsifier import (
+    CallableSnapshotProbe,
+    CoverageGapReport,
+    DifferentialFalsificationReport,
+    DifferentialFalsifier,
+    ExternalSnapshotProbe,
+    FalsificationCounterexample,
+    SQLiteFootprintProbe,
+    analyze_ledger_coverage,
+    extract_coverage_universe,
+)
 from .gateway import GatewayCallResult, RuntimeGateway
 from .openai_agents import OpenAIAgentsRoleRunner, OpenAICompatibleLLMClient
 from .osdk import OSDK, ActionsClient, ObjectProxy, ObjectSet, ServicesClient, WorkItemsClient
@@ -39,6 +50,15 @@ from .runner import LLMClient, LLMResponse, RoleRunner, RunnerTrace, StepRecord,
 
 __all__ = [
     "OntologyRuntime",
+    "ExternalSnapshotProbe",
+    "CallableSnapshotProbe",
+    "SQLiteFootprintProbe",
+    "CoverageGapReport",
+    "FalsificationCounterexample",
+    "DifferentialFalsificationReport",
+    "DifferentialFalsifier",
+    "extract_coverage_universe",
+    "analyze_ledger_coverage",
     "ActorDirectory",
     "ActorRecord",
     "SQLActorDirectory",
