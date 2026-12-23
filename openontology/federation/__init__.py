@@ -13,11 +13,20 @@ from .bus import (
     sign_federation_payload,
 )
 from .charter import (
+    ADICOClause,
+    ADICOClauseKind,
+    ADICODeontic,
+    ADICOExecutionEvent,
     EnforcementPolicy,
     MacroIssueSignal,
     MacroSustainabilityReport,
     MacroVitalSigns,
+    SectorEntryMode,
+    SectorOwnershipRule,
     SocietyCharter,
+    compute_adico_effective_cit_rate,
+    evaluate_adico_antitrust_clauses,
+    evaluate_adico_repeat_offender_clauses,
     evaluate_macro_sustainability,
 )
 from .contracts import (
@@ -212,11 +221,20 @@ __all__ = [
     "MultiPeriodSocietyReport",
     "MultiFirmMarketArena",
     "compute_hhi",
-    # Society Charter & 5D Macro Sustainability (RFC-0007)
+    # Society Charter, Sector Ownership, ADICO Clauses & 5D Macro Sustainability (RFC-0007)
+    "ADICODeontic",
+    "ADICOClauseKind",
+    "SectorEntryMode",
     "EnforcementPolicy",
+    "SectorOwnershipRule",
+    "ADICOClause",
+    "ADICOExecutionEvent",
     "SocietyCharter",
     "MacroVitalSigns",
     "MacroIssueSignal",
     "MacroSustainabilityReport",
+    "compute_adico_effective_cit_rate",
+    "evaluate_adico_antitrust_clauses",
+    "evaluate_adico_repeat_offender_clauses",
     "evaluate_macro_sustainability",
 ]

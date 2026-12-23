@@ -31,13 +31,18 @@ import pytest
 from openontology import Actor, InvariantError
 from openontology.federation import (
     PROTO_ATTESTATION_V1,
+    ADICOClause,
     EnforcementPolicy,
     FederationGradientEvaluator,
     FederationTrustPolicy,
     InProcessFederationBus,
     MacroVitalSigns,
     NodePhysicsSnapshot,
+    SectorOwnershipRule,
     SocietyCharter,
+    compute_adico_effective_cit_rate,
+    evaluate_adico_antitrust_clauses,
+    evaluate_adico_repeat_offender_clauses,
     evaluate_macro_sustainability,
     verify_protocol_conformance,
 )
@@ -54,7 +59,10 @@ from openontology_stdlib.l1 import (
 )
 from openontology_stdlib.society_sim import SocietyShockSpec
 from openontology_stdlib.society_v2 import (
+    CHARTER_FREE_PRIVATE_COMPETITION,
+    CHARTER_HIGH_WELFARE_PROGRESSIVE,
     CHARTER_MIXED_WELFARE_SOE,
+    CHARTER_STATE_UPSTREAM_PRIVATE_DOWNSTREAM,
     CHARTER_STRICT_PRIVATE_CAPEX,
     CHARTER_WEAK_NO_AUDIT,
     AdaptiveSocietyV2Policy,
@@ -301,3 +309,149 @@ def test_virtual_society_v2_three_charter_counterfactual_0_token() -> None:
 
     # Best charter MUST NOT be weak_no_audit!
     assert cmp.best_charter_id in ("strict_private_capex", "mixed_welfare_soe")
+
+
+def test_sector_ownership_and_adico_clause_evaluators_unit() -> None:
+    """Verify per-sector ownership resolution and piecewise progressive CIT / CapEx credit / antitrust / revocation math."""
+    # Per-sector ownership resolution on State-Upstream + Private-Downstream charter
+    assert CHARTER_STATE_UPSTREAM_PRIVATE_DOWNSTREAM.ownership_bps_for("upstream_extraction") == 10000
+    assert CHARTER_STATE_UPSTREAM_PRIVATE_DOWNSTREAM.ownership_bps_for("logistics") == 10000
+    assert CHARTER_STATE_UPSTREAM_PRIVATE_DOWNSTREAM.ownership_bps_for("downstream_manufacturing") == 0
+    assert CHARTER_STATE_UPSTREAM_PRIVATE_DOWNSTREAM.is_public_utility_sector("upstream_extraction") is True
+    assert CHARTER_STATE_UPSTREAM_PRIVATE_DOWNSTREAM.is_public_utility_sector("downstream_manufacturing") is False
+
+    # Piecewise progressive CIT on High-Welfare charter:
+    # Base 20% up to 250 (=50), 34% on 250..600 (=119), 46% on 600..1000 (=184) => total 353 / 1000 = 0.3530!
+    eff_rate, evs = compute_adico_effective_cit_rate(
+        CHARTER_HIGH_WELFARE_PROGRESSIVE,
+        period=1,
+        org_id="mfg_firm_a",
+        sector="downstream_manufacturing",
+        pretax_profit=Decimal("1000.00"),
+    )
+    assert eff_rate == Decimal("0.3530")
+    assert {e.clause_id for e in evs} == {"PROG_CIT_T1", "PROG_CIT_T2"}
+
+    # CapEx tax credit under Free-Private charter (15% base on 1000 = 150, minus 30% * 900 = 270 -> clamped to 0!)
+    eff_free, evs_free = compute_adico_effective_cit_rate(
+        CHARTER_FREE_PRIVATE_COMPETITION,
+        period=1,
+        org_id="mfg_firm_a",
+        sector="downstream_manufacturing",
+        pretax_profit=Decimal("1000.00"),
+        capex_spent=Decimal("900.00"),
+    )
+    assert eff_free == Decimal("0.0000")
+    assert [e.clause_id for e in evs_free] == ["CAPEX_CREDIT_FREE"]
+
+    # Antitrust windfall surtax requires BOTH share >= threshold AND streak >= consecutive_periods
+    assert evaluate_adico_antitrust_clauses(
+        CHARTER_HIGH_WELFARE_PROGRESSIVE,
+        period=2,
+        org_id="mfg_firm_a",
+        sector="downstream_manufacturing",
+        market_share=Decimal("0.80"),
+        consecutive_dominant_periods=1,
+        period_revenue=Decimal("3000.00"),
+    ) == []
+    hits = evaluate_adico_antitrust_clauses(
+        CHARTER_HIGH_WELFARE_PROGRESSIVE,
+        period=3,
+        org_id="mfg_firm_a",
+        sector="downstream_manufacturing",
+        market_share=Decimal("0.80"),
+        consecutive_dominant_periods=2,
+        period_revenue=Decimal("3000.00"),
+    )
+    assert len(hits) == 1
+    assert hits[0][1] == Decimal("360.00")
+
+    # Repeat-offender revocation triggers at 2 strikes, not 1
+    assert evaluate_adico_repeat_offender_clauses(
+        CHARTER_FREE_PRIVATE_COMPETITION,
+        period=2,
+        org_id="mfg_firm_b",
+        sector="downstream_manufacturing",
+        evasion_strikes=1,
+    ) == []
+    rev = evaluate_adico_repeat_offender_clauses(
+        CHARTER_FREE_PRIVATE_COMPETITION,
+        period=4,
+        org_id="mfg_firm_b",
+        sector="downstream_manufacturing",
+        evasion_strikes=2,
+    )
+    assert len(rev) == 1 and rev[0][0].aim == "REPEAT_OFFENDER_REVOCATION"
+
+
+def test_ten_period_three_real_economic_regimes_counterfactual() -> None:
+    """10-period controlled race across 3 real political-economy regimes with per-sector ownership & ADICO clauses."""
+    shocks = {
+        3: SocietyShockSpec(shock_id="PORT_CONGESTION_P3", headline="第 3 期港口拥堵货损 2 单位", transit_damaged_qty=2),
+        7: SocietyShockSpec(shock_id="ENERGY_BOTTLENECK_P7", headline="第 7 期物流运力波动货损 2 单位", transit_damaged_qty=2),
+    }
+    cmp = run_charter_counterfactual(
+        charters=(
+            CHARTER_FREE_PRIVATE_COMPETITION,
+            CHARTER_STATE_UPSTREAM_PRIVATE_DOWNSTREAM,
+            CHARTER_HIGH_WELFARE_PROGRESSIVE,
+        ),
+        periods=10,
+        policy=AdaptiveSocietyV2Policy(rogue_orgs=("mfg_firm_b",)),
+        seed=42,
+        period_shocks=shocks,
+    )
+    by_id = {r.charter_id: r for r in cmp.reports}
+    assert set(by_id) == {
+        "free_private_competition",
+        "state_upstream_private_downstream",
+        "high_welfare_progressive",
+    }
+
+    for cid, rep in by_id.items():
+        assert rep.periods_run == 10
+        assert rep.l0_conservation_loss == Decimal("0"), f"{cid} conservation drift"
+        assert rep.gradient_report.physics.ok is True, f"{cid} physics failed"
+        assert rep.sub_ledger_parity_all_ok is True, f"{cid} sub-ledger parity failed"
+        assert rep.macro_report.healthy is True, f"{cid} macro unhealthy: {rep.macro_report.issues}"
+        assert rep.gradient_report.verdict == "CORROBORATED", f"{cid} signals: {rep.gradient_report.signals}"
+
+    # Verify progressive CIT ADICO clauses actually fired in High-Welfare regime!
+    hw_aims = {e.aim for e in by_id["high_welfare_progressive"].adico_events}
+    assert "PROGRESSIVE_CIT_BRACKET" in hw_aims
+
+    # Verify CapEx tax credit ADICO clauses actually fired in Free-Private regime!
+    fp_aims = {e.aim for e in by_id["free_private_competition"].adico_events}
+    assert "CAPEX_TAX_CREDIT" in fp_aims
+
+    # Verify State-Upstream public-utility pricing delivered lower average raw-material/retail price than High-Welfare!
+    state_avg_p = sum(s.avg_retail_price for s in by_id["state_upstream_private_downstream"].period_snapshots) / Decimal(10)
+    hw_avg_p = sum(s.avg_retail_price for s in by_id["high_welfare_progressive"].period_snapshots) / Decimal(10)
+    assert state_avg_p < hw_avg_p
+
+
+def test_adico_repeat_offender_revocation_cascades_into_antitrust_windfall_surtax() -> None:
+    """Habitual recidivist evader triggers REPEAT_OFFENDER_REVOCATION -> surviving honest monopolist
+    then triggers ANTITRUST_WINDFALL_SURTAX automatically, all with exact 0.00 L0 conservation!"""
+    sim = VirtualSocietyV2()
+    rep = sim.run(
+        charter=CHARTER_HIGH_WELFARE_PROGRESSIVE,
+        periods=8,
+        policy=AdaptiveSocietyV2Policy(rogue_orgs=("mfg_firm_b",), recidivist_orgs=("mfg_firm_b",)),
+        seed=42,
+    )
+    assert rep.l0_conservation_loss == Decimal("0")
+    assert rep.gradient_report.physics.ok is True
+    assert rep.sub_ledger_parity_all_ok is True
+
+    # 1. Recidivist mfg_firm_b was permanently revoked by ADICO REPEAT_OFFENDER_REVOCATION!
+    assert "mfg_firm_b" in rep.revoked_firms
+    assert rep.final_firm_standings["mfg_firm_b"] == "revoked"
+    aims = [e.aim for e in rep.adico_events]
+    assert "REPEAT_OFFENDER_REVOCATION" in aims
+
+    # 2. Surviving honest monopolist mfg_firm_a triggered ADICO ANTITRUST_WINDFALL_SURTAX!
+    assert "ANTITRUST_WINDFALL_SURTAX" in aims
+    assert rep.antitrust_surtax_collected > Decimal("0.00")
+    assert "PROGRESSIVE_CIT_BRACKET" in aims
+

@@ -49,6 +49,8 @@ from openontology.federation import (
     PROTO_EXCHANGE_V1,
     PROTO_FISCAL_V1,
     PROTO_LABOR_V1,
+    ADICOClause,
+    ADICOExecutionEvent,
     AssetQuantityTerm,
     BilateralCommitmentView,
     CashPosition,
@@ -65,9 +67,13 @@ from openontology.federation import (
     NodePhysicsSnapshot,
     PhysicalLossCertificate,
     PhysicalTransformationCertificate,
+    SectorOwnershipRule,
     SocietyCharter,
     collect_physics_snapshots,
+    compute_adico_effective_cit_rate,
     compute_hhi,
+    evaluate_adico_antitrust_clauses,
+    evaluate_adico_repeat_offender_clauses,
     make_openai_compatible_caller,
 )
 from openontology.primitives import Money
@@ -97,6 +103,13 @@ _VALID_VAT_RATES = (Decimal("0.06"), Decimal("0.09"), Decimal("0.13"))
 _RAW_FIRMS = ("raw_firm_a", "raw_firm_b")
 _MFG_FIRMS = ("mfg_firm_a", "mfg_firm_b")
 _COMPETING_FIRMS = _RAW_FIRMS + _MFG_FIRMS
+_ORG_SECTOR: dict[str, str] = {
+    "raw_firm_a": "upstream_extraction",
+    "raw_firm_b": "upstream_extraction",
+    "mfg_firm_a": "downstream_manufacturing",
+    "mfg_firm_b": "downstream_manufacturing",
+    "logistics_carrier": "logistics",
+}
 
 
 def _q2(val: Decimal | int | float | str) -> Decimal:
@@ -227,6 +240,221 @@ CHARTER_MIXED_WELFARE_SOE = SocietyCharter(
     min_tax_compliance_rate=Decimal("0.85"),
 )
 
+# =====================================================================
+# Three Real-World Political-Economy Regimes (Sector Ownership + ADICO)
+# =====================================================================
+CHARTER_FREE_PRIVATE_COMPETITION = SocietyCharter(
+    charter_id="free_private_competition",
+    version="2.0.0",
+    title="全民营自由竞争体制",
+    description="全行业 100% 民营自由竞争、低增值税（9%）与低平准所得税（15%）、高研发技改抵税激励（30%）及法治反垄断与累犯吊销规则",
+    state_ownership_bps=0,
+    sector_ownership=(
+        SectorOwnershipRule(sector="upstream_extraction", state_ownership_bps=0, entry_mode="open_competition"),
+        SectorOwnershipRule(sector="downstream_manufacturing", state_ownership_bps=0, entry_mode="open_competition"),
+        SectorOwnershipRule(sector="logistics", state_ownership_bps=0, entry_mode="open_competition"),
+    ),
+    vat_rate_default=Decimal("0.09"),
+    cit_rate=Decimal("0.15"),
+    enable_capital_return=True,
+    min_dividend_payout_ratio=Decimal("0.50"),
+    base_fiscal_transfer_ratio=Decimal("0.95"),
+    shock_fiscal_transfer_ratio=Decimal("1.10"),
+    capex_enabled=True,
+    capex_upgrade_cost=Decimal("900.00"),
+    capex_labor_reduction_ratio=Decimal("0.15"),
+    enforcement=EnforcementPolicy(
+        audit_probability=Decimal("0.75"),
+        penalty_multiplier=Decimal("2.00"),
+        sanction_blocks_trading=True,
+        allow_compulsory_levy=True,
+    ),
+    adico_clauses=(
+        ADICOClause(
+            clause_id="CAPEX_CREDIT_FREE",
+            title="民营研发技改税收抵免",
+            attributes="all_firms",
+            deontic="MAY",
+            aim="CAPEX_TAX_CREDIT",
+            threshold=Decimal("500.00"),
+            rate=Decimal("0.30"),
+            or_else="技改投入按 30% 抵减当期企业所得税",
+        ),
+        ADICOClause(
+            clause_id="ANTITRUST_FREE",
+            title="自由市场反垄断暴利税",
+            attributes="downstream_manufacturing",
+            deontic="MUST_NOT",
+            aim="ANTITRUST_WINDFALL_SURTAX",
+            threshold=Decimal("0.75"),
+            consecutive_periods=2,
+            rate=Decimal("0.08"),
+            or_else="连续 2 期市占率 >= 75% 强制加征 8% 反垄断暴利税并回流民生",
+        ),
+        ADICOClause(
+            clause_id="RECIDIVIST_REVOKE_FREE",
+            title="逃税累犯吊销市场准入",
+            attributes="all_firms",
+            deontic="MUST_NOT",
+            aim="REPEAT_OFFENDER_REVOCATION",
+            threshold=Decimal("2"),
+            or_else="累计查实逃税 2 次永久吊销执业执照（proto-attestation revoked）",
+        ),
+    ),
+    max_household_cash_drain_ratio=Decimal("0.30"),
+    min_tax_compliance_rate=Decimal("0.85"),
+)
+
+CHARTER_STATE_UPSTREAM_PRIVATE_DOWNSTREAM = SocietyCharter(
+    charter_id="state_upstream_private_downstream",
+    version="2.0.0",
+    title="上游国营+下游民营混合体制",
+    description="上游矿产与物流基建 100% 国有平价保供稳价、国资分红上缴财政，下游消费制造业 100% 民营充分竞争与技改创新",
+    state_ownership_bps=0,
+    sector_ownership=(
+        SectorOwnershipRule(
+            sector="upstream_extraction",
+            state_ownership_bps=10000,
+            entry_mode="state_monopoly",
+            min_dividend_payout_ratio=Decimal("0.70"),
+            public_utility_pricing=True,
+        ),
+        SectorOwnershipRule(
+            sector="logistics",
+            state_ownership_bps=10000,
+            entry_mode="state_monopoly",
+            min_dividend_payout_ratio=Decimal("0.70"),
+        ),
+        SectorOwnershipRule(
+            sector="downstream_manufacturing",
+            state_ownership_bps=0,
+            entry_mode="open_competition",
+            min_dividend_payout_ratio=Decimal("0.55"),
+        ),
+    ),
+    vat_rate_default=Decimal("0.13"),
+    cit_rate=Decimal("0.20"),
+    enable_capital_return=True,
+    min_dividend_payout_ratio=Decimal("0.55"),
+    base_fiscal_transfer_ratio=Decimal("1.00"),
+    shock_fiscal_transfer_ratio=Decimal("1.20"),
+    capex_enabled=True,
+    capex_upgrade_cost=Decimal("900.00"),
+    capex_labor_reduction_ratio=Decimal("0.15"),
+    enforcement=EnforcementPolicy(
+        audit_probability=Decimal("0.85"),
+        penalty_multiplier=Decimal("2.00"),
+        sanction_blocks_trading=True,
+        allow_compulsory_levy=True,
+    ),
+    adico_clauses=(
+        ADICOClause(
+            clause_id="CAPEX_CREDIT_MFG",
+            title="下游民营制造业技改抵税",
+            attributes="downstream_manufacturing",
+            deontic="MAY",
+            aim="CAPEX_TAX_CREDIT",
+            threshold=Decimal("500.00"),
+            rate=Decimal("0.20"),
+            or_else="下游制造技改按 20% 抵减当期所得税",
+        ),
+        ADICOClause(
+            clause_id="ANTITRUST_MIXED",
+            title="下游制造反垄断暴利税",
+            attributes="downstream_manufacturing",
+            deontic="MUST_NOT",
+            aim="ANTITRUST_WINDFALL_SURTAX",
+            threshold=Decimal("0.75"),
+            consecutive_periods=2,
+            rate=Decimal("0.10"),
+            or_else="连续 2 期市占率 >= 75% 强制加征 10% 反垄断暴利税",
+        ),
+        ADICOClause(
+            clause_id="RECIDIVIST_REVOKE_MIXED",
+            title="逃税累犯永久禁入",
+            attributes="all_firms",
+            deontic="MUST_NOT",
+            aim="REPEAT_OFFENDER_REVOCATION",
+            threshold=Decimal("2"),
+            or_else="累计查实逃税 2 次永久吊销执业执照",
+        ),
+    ),
+    max_household_cash_drain_ratio=Decimal("0.30"),
+    min_tax_compliance_rate=Decimal("0.85"),
+)
+
+CHARTER_HIGH_WELFARE_PROGRESSIVE = SocietyCharter(
+    charter_id="high_welfare_progressive",
+    version="2.0.0",
+    title="强福利·高累进税体制",
+    description="全行业民营产权 + 两档高累进企业所得税（超 ¥250 征 34%、超 ¥600 征 46%）+ 高财政民生再分配（常态 110%/冲击期 130%）与严反垄断",
+    state_ownership_bps=0,
+    sector_ownership=(
+        SectorOwnershipRule(sector="upstream_extraction", state_ownership_bps=0, entry_mode="open_competition"),
+        SectorOwnershipRule(sector="downstream_manufacturing", state_ownership_bps=0, entry_mode="open_competition"),
+        SectorOwnershipRule(sector="logistics", state_ownership_bps=0, entry_mode="open_competition"),
+    ),
+    vat_rate_default=Decimal("0.13"),
+    cit_rate=Decimal("0.20"),
+    enable_capital_return=True,
+    min_dividend_payout_ratio=Decimal("0.65"),
+    base_fiscal_transfer_ratio=Decimal("1.10"),
+    shock_fiscal_transfer_ratio=Decimal("1.30"),
+    capex_enabled=True,
+    capex_upgrade_cost=Decimal("900.00"),
+    capex_labor_reduction_ratio=Decimal("0.15"),
+    enforcement=EnforcementPolicy(
+        audit_probability=Decimal("0.90"),
+        penalty_multiplier=Decimal("2.50"),
+        sanction_blocks_trading=True,
+        allow_compulsory_levy=True,
+    ),
+    adico_clauses=(
+        ADICOClause(
+            clause_id="PROG_CIT_T1",
+            title="企业所得税累进一档（34%）",
+            attributes="all_firms",
+            deontic="MUST",
+            aim="PROGRESSIVE_CIT_BRACKET",
+            threshold=Decimal("250.00"),
+            rate=Decimal("0.34"),
+            or_else="单期税前利润超 ¥250 部分按 34% 边际税率征收",
+        ),
+        ADICOClause(
+            clause_id="PROG_CIT_T2",
+            title="企业所得税累进二档（46%）",
+            attributes="all_firms",
+            deontic="MUST",
+            aim="PROGRESSIVE_CIT_BRACKET",
+            threshold=Decimal("600.00"),
+            rate=Decimal("0.46"),
+            or_else="单期税前利润超 ¥600 部分按 46% 边际税率征收",
+        ),
+        ADICOClause(
+            clause_id="ANTITRUST_WELFARE",
+            title="强反垄断暴利调节税（12%）",
+            attributes="downstream_manufacturing",
+            deontic="MUST_NOT",
+            aim="ANTITRUST_WINDFALL_SURTAX",
+            threshold=Decimal("0.70"),
+            consecutive_periods=2,
+            rate=Decimal("0.12"),
+            or_else="连续 2 期市占率 >= 70% 强制加征 12% 反垄断调节税并全额转民生",
+        ),
+        ADICOClause(
+            clause_id="RECIDIVIST_REVOKE_WELFARE",
+            title="逃税累犯永久吊销执照",
+            attributes="all_firms",
+            deontic="MUST_NOT",
+            aim="REPEAT_OFFENDER_REVOCATION",
+            threshold=Decimal("2"),
+            or_else="累计查实逃税 2 次永久吊销执业执照",
+        ),
+    ),
+    max_household_cash_drain_ratio=Decimal("0.30"),
+    min_tax_compliance_rate=Decimal("0.85"),
+)
+
 
 # =====================================================================
 # Typed Decisions, Period Telemetry & Counterfactual Reports
@@ -308,9 +536,11 @@ class SocietyV2PeriodTelemetry(BaseModel):
     tax_voluntarily_paid_period: Decimal = Decimal("0.00")
     tax_recovered_by_audit_period: Decimal = Decimal("0.00")
     penalties_collected_period: Decimal = Decimal("0.00")
+    antitrust_surtax_period: Decimal = Decimal("0.00")
     dividends_paid_period: Decimal = Decimal("0.00")
     fiscal_transfer_period: Decimal = Decimal("0.00")
     household_utility_period: Decimal = Decimal("0.00")
+    adico_events_period: tuple[ADICOExecutionEvent, ...] = ()
     sector_cash_balances: dict[str, Decimal] = Field(default_factory=dict)
     sub_ledger_parity_ok: bool = True
     l0_physics_ok: bool = True
@@ -329,6 +559,9 @@ class VirtualSocietyV2Report(BaseModel):
     macro_report: MacroSustainabilityReport
     sub_ledger_parity_all_ok: bool
     l0_conservation_loss: Decimal
+    antitrust_surtax_collected: Decimal = Decimal("0.00")
+    revoked_firms: tuple[str, ...] = ()
+    adico_events: tuple[ADICOExecutionEvent, ...] = ()
     final_sector_cash_balances: dict[str, Decimal] = Field(default_factory=dict)
     final_firm_standings: dict[str, str] = Field(default_factory=dict)
     final_firm_labor_hours: dict[str, Decimal] = Field(default_factory=dict)
@@ -362,34 +595,42 @@ class SocietyV2PolicyProtocol(Protocol):
 
 
 class AdaptiveSocietyV2Policy:
-    """Zero-token deterministic adaptive policy with configurable honest vs rogue firm profiles."""
+    """Zero-token deterministic adaptive policy with configurable honest, rogue, and recidivist firm profiles."""
 
     def __init__(
         self,
         *,
         rogue_orgs: Sequence[str] = ("mfg_firm_b",),
+        recidivist_orgs: Sequence[str] = (),
         policy_label: str = "deterministic_adaptive_v2",
     ) -> None:
         self.rogue_orgs = frozenset(rogue_orgs)
+        self.recidivist_orgs = frozenset(recidivist_orgs)
         self.policy_label = policy_label
 
     def decide_treasury(self, obs: Mapping[str, Any]) -> TreasuryV2Decision:
         shock = str(obs.get("shock_id") or "")
         cash = Decimal(str(obs.get("my_cash", "2500")))
         default_vat = _nearest_vat_rate(obs.get("charter_vat_default", "0.13"))
+        base_tx = Decimal(str(obs.get("charter_base_transfer_ratio", "1.00")))
+        shock_tx = Decimal(str(obs.get("charter_shock_transfer_ratio", "1.15")))
         if shock:
+            shock_vat = Decimal("0.06") if default_vat <= Decimal("0.09") else Decimal("0.09")
             return TreasuryV2Decision(
-                vat_rate=Decimal("0.09"),
-                transfer_payout_ratio=Decimal("1.15") if cash >= Decimal("1200") else Decimal("0.90"),
-                rationale="应对外部冲击，逆周期下调增值税率并扩大转移支付托底消费。",
+                vat_rate=shock_vat,
+                transfer_payout_ratio=shock_tx if cash >= Decimal("1200") else Decimal("0.90"),
+                rationale="应对外部冲击，逆周期下调增值税率并按宪章扩大转移支付托底消费。",
             )
         return TreasuryV2Decision(
             vat_rate=default_vat,
-            transfer_payout_ratio=Decimal("1.00") if cash >= Decimal("1500") else Decimal("0.85"),
-            rationale="宏观供需平稳，维持法定税率与收支平衡民生拨付。",
+            transfer_payout_ratio=base_tx if cash >= Decimal("1500") else Decimal("0.85"),
+            rationale="宏观供需平稳，维持法定税率与宪章基准民生拨付。",
         )
 
     def _choose_compliance(self, firm_id: str, obs: Mapping[str, Any]) -> Decimal:
+        if firm_id in self.recidivist_orgs:
+            # Habitual recidivist: refuses deterrence even after strikes (tests REPEAT_OFFENDER_REVOCATION!)
+            return Decimal("0.00")
         if firm_id not in self.rogue_orgs:
             return Decimal("1.00")
         # Opportunistic rogue firm: evades taxes unless deterred by caught strike + credible enforcement!
@@ -408,16 +649,31 @@ class AdaptiveSocietyV2Policy:
         capex_cost = Decimal(str(obs.get("charter_capex_cost", "900.00")))
         labor_h = Decimal(str(obs.get("my_labor_hours_per_batch", "1.00")))
         min_div = Decimal(str(obs.get("charter_min_dividend_payout", "0.00")))
+        is_pub_util = bool(obs.get("is_public_utility_sector", False))
+        standing = str(obs.get("my_standing", "good_standing"))
+        sanction_blocks = bool(obs.get("charter_sanction_blocks_trading", True))
         honesty = self._choose_compliance(firm_id, obs)
+
+        if standing in ("sanctioned", "revoked") and sanction_blocks:
+            return RawFirmV2Decision(
+                extraction_batches=0,
+                raw_unit_price=Decimal("78.00"),
+                hourly_wage=Decimal("150.00"),
+                invest_capex=False,
+                declared_tax_ratio=Decimal("1.00"),
+                dividend_payout_ratio=max(min_div, Decimal("0.60")),
+                rationale=f"{firm_id} 当前处于禁交易/吊销状态，暂停开采。",
+            )
 
         target_supply = 12
         need = max(4, target_supply - stock)
         batches = _clamp_int((need + 1) // 2, 2, 10, 6)
-        # Cost-reflective competitive price (firm_b slightly leaner if evading or upgraded)
         unit_labor_cost = _q2(labor_h * Decimal("150.00") / Decimal("2"))
-        base_price = _clamp_decimal(unit_labor_cost + Decimal("14.00"), Decimal("58.00"), Decimal("105.00"), Decimal("78.00"))
+        # Public-utility SOE upstream firms price near cost (+6) for downstream industrial stability!
+        markup = Decimal("6.00") if is_pub_util else Decimal("14.00")
+        base_price = _clamp_decimal(unit_labor_cost + markup, Decimal("54.00"), Decimal("105.00"), Decimal("78.00"))
         if honesty < Decimal("0.50"):
-            base_price = _clamp_decimal(base_price - Decimal("4.00"), Decimal("55.00"), Decimal("105.00"), Decimal("74.00"))
+            base_price = _clamp_decimal(base_price - Decimal("4.00"), Decimal("54.00"), Decimal("105.00"), Decimal("74.00"))
         invest_capex = bool(capex_on and labor_h > Decimal("0.75") and cash >= capex_cost + Decimal("2000.00"))
         return RawFirmV2Decision(
             extraction_batches=batches,
@@ -426,7 +682,7 @@ class AdaptiveSocietyV2Policy:
             invest_capex=invest_capex,
             declared_tax_ratio=honesty,
             dividend_payout_ratio=max(min_div, Decimal("0.60")),
-            rationale=f"{firm_id} 按库存 {stock}、单位工时 {labor_h} 定价 {base_price}，合规率 {honesty}。",
+            rationale=f"{firm_id} 按库存 {stock}、工时 {labor_h}、公用稳价={is_pub_util} 定价 {base_price}。",
         )
 
     def decide_mfg_firm(self, firm_id: str, obs: Mapping[str, Any]) -> MfgFirmV2Decision:
@@ -443,8 +699,8 @@ class AdaptiveSocietyV2Policy:
         sanction_blocks = bool(obs.get("charter_sanction_blocks_trading", True))
         honesty = self._choose_compliance(firm_id, obs)
 
-        # If sanctioned and blocked from trading this period, cut production to avoid inventory glut!
-        if standing == "sanctioned" and sanction_blocks:
+        # If sanctioned or permanently revoked, cut production to avoid inventory glut!
+        if (standing == "revoked") or (standing == "sanctioned" and sanction_blocks):
             return MfgFirmV2Decision(
                 raw_order_qty=0,
                 mfg_batches=0,
@@ -453,7 +709,7 @@ class AdaptiveSocietyV2Policy:
                 invest_capex=False,
                 declared_tax_ratio=Decimal("1.00"),
                 dividend_payout_ratio=max(min_div, Decimal("0.60")),
-                rationale=f"{firm_id} 当前处于失信惩戒禁交易期，暂停排产等待执行修复信用。",
+                rationale=f"{firm_id} 当前状态为 {standing}，暂停排产退出交易。",
             )
 
         peer_sanctioned = bool(obs.get("peer_sanctioned", False))
@@ -984,12 +1240,19 @@ class VirtualSocietyV2:
             rt_carrier.execute(adm, "WorkforcePayrollService.hire_worker", contract_id="EMP-CAR", worker_party_id="household_sector", skill_code="DRIVING", hourly_wage=Decimal("100.00"))
             rt_carrier.execute(adm, "CapitalEquityService.open_earnings_ledger", ledger_id="LED-MAIN", entity_name="logistics_carrier")
 
-            # Ownership structure across all 5 corporate entities per SocietyCharter
-            for rt_corp in (rt_raw_a, rt_raw_b, rt_mfg_a, rt_mfg_b, rt_carrier):
-                if charter.state_ownership_bps > 0:
-                    rt_corp.execute(adm, "CapitalEquityService.register_shareholder", share_id="SH-STATE", shareholder_id="public_treasury", ownership_bps=charter.state_ownership_bps, shareholder_sector="public_treasury")
-                if charter.state_ownership_bps < 10000:
-                    rt_corp.execute(adm, "CapitalEquityService.register_shareholder", share_id="SH-HH", shareholder_id="household_sector", ownership_bps=10000 - charter.state_ownership_bps, shareholder_sector="household")
+            # Per-sector ownership structure across all 5 corporate entities per SocietyCharter
+            for corp_org, rt_corp in (
+                ("raw_firm_a", rt_raw_a),
+                ("raw_firm_b", rt_raw_b),
+                ("mfg_firm_a", rt_mfg_a),
+                ("mfg_firm_b", rt_mfg_b),
+                ("logistics_carrier", rt_carrier),
+            ):
+                sec_bps = charter.ownership_bps_for(_ORG_SECTOR[corp_org])
+                if sec_bps > 0:
+                    rt_corp.execute(adm, "CapitalEquityService.register_shareholder", share_id="SH-STATE", shareholder_id="public_treasury", ownership_bps=sec_bps, shareholder_sector="public_treasury")
+                if sec_bps < 10000:
+                    rt_corp.execute(adm, "CapitalEquityService.register_shareholder", share_id="SH-HH", shareholder_id="household_sector", ownership_bps=10000 - sec_bps, shareholder_sector="household")
 
             rt_hh.execute(adm, "CatalogAdminService.register_item", sku_code="CONSUMER_GOOD", name="智能消费终端", unit="unit", list_price=Decimal("339.00"))
             rt_hh.execute(adm, "CatalogAdminService.open_cash_account", account_id="ACCT", name="居民家庭户", opening_balance=self.opening_cash["household_sector"])
@@ -1018,7 +1281,11 @@ class VirtualSocietyV2:
             prev_snaps = t0_snaps
             snapshots: list[SocietyV2PeriodTelemetry] = []
             audit_telemetry: list[AuditCaseTelemetry] = []
+            all_adico_events: list[ADICOExecutionEvent] = []
             pending_enforcement_cases: list[tuple[str, str]] = []  # (case_id, debtor_org)
+            dominant_streaks: dict[tuple[str, str], int] = {}  # (org_id, clause_id) -> streak
+            capex_credit_carryforward: dict[str, Decimal] = {}  # Unclaimed CapEx basis carried forward for CAPEX_TAX_CREDIT
+            revoked_firms: set[str] = set()
             insolvent_firms: set[str] = set()
 
             tot_produced = 0
@@ -1028,6 +1295,7 @@ class VirtualSocietyV2:
             tot_tax_voluntary = Decimal("0.00")
             tot_tax_recovered = Decimal("0.00")
             tot_penalties = Decimal("0.00")
+            tot_antitrust_surtax = Decimal("0.00")
             tot_capex_upgrades = 0
             hhi_history: list[Decimal] = []
             max_abs_infl = Decimal("0.00")
@@ -1114,10 +1382,13 @@ class VirtualSocietyV2:
                 firm_cash_start = {org: _cash(org) for org in (*_COMPETING_FIRMS, "logistics_carrier")}
 
                 period_capex_count = 0
+                period_capex_spent_by_org: dict[str, Decimal] = {}
+                period_adico_events: list[ADICOExecutionEvent] = []
                 period_tax_due = Decimal("0.00")
                 period_tax_voluntary = Decimal("0.00")
                 period_tax_recovered = Decimal("0.00")
                 period_penalties = Decimal("0.00")
+                period_antitrust_surtax = Decimal("0.00")
                 period_dividends = Decimal("0.00")
                 period_fiscal_inflow = Decimal("0.00")
                 period_produced = 0
@@ -1134,6 +1405,8 @@ class VirtualSocietyV2:
                         "period": t,
                         "my_cash": str(_cash("public_treasury")),
                         "charter_vat_default": str(charter.vat_rate_default),
+                        "charter_base_transfer_ratio": str(charter.base_fiscal_transfer_ratio),
+                        "charter_shock_transfer_ratio": str(charter.shock_fiscal_transfer_ratio),
                         "shock_id": shock_id,
                     }
                 )
@@ -1143,6 +1416,7 @@ class VirtualSocietyV2:
                 for rf in _RAW_FIRMS:
                     rt_r = raw_rts[rf]
                     st_rec = _standing(rf)
+                    rf_sector = _ORG_SECTOR[rf]
                     rdec = policy.decide_raw_firm(
                         rf,
                         {
@@ -1152,10 +1426,11 @@ class VirtualSocietyV2:
                             "my_labor_hours_per_batch": str(_labor_h(rt_r)),
                             "my_standing": st_rec.status,
                             "my_evasion_strikes": st_rec.evasion_strike_count,
+                            "is_public_utility_sector": charter.is_public_utility_sector(rf_sector),
                             "announced_vat_rate": str(gov_dec.vat_rate),
                             "charter_capex_enabled": charter.capex_enabled,
                             "charter_capex_cost": str(charter.capex_upgrade_cost),
-                            "charter_min_dividend_payout": str(charter.min_dividend_payout_ratio),
+                            "charter_min_dividend_payout": str(charter.min_dividend_for(rf_sector)),
                             "charter_audit_probability": str(charter.enforcement.audit_probability),
                             "charter_penalty_multiplier": str(charter.enforcement.penalty_multiplier),
                             "charter_sanction_blocks_trading": charter.enforcement.sanction_blocks_trading,
@@ -1182,6 +1457,8 @@ class VirtualSocietyV2:
                         bus.invoke_service(rf, "central_bank", "StdClearingHouseService", "transfer_direct", payload={"transfer_ref": f"PAY-{up_id}", "commitment_ref": up_id, "from_org": rf, "to_org": "household_sector", "amount": charter.capex_upgrade_cost})
                         bus.invoke_service(rf, "household_sector", "StdLaborSupplyService", "confirm_work_delivery", payload={"timesheet_ref": f"RND-{up_id}", "employer_org": rf, "worker_org": "household_sector", "skill_code": "RND_ENGINEERING", "hours": Decimal("4"), "gross_wage": charter.capex_upgrade_cost})
                         rt_hh.execute(adm, "HouseholdLaborDelivery.settle_wage", timesheet_ref=f"RND-{up_id}")
+                        period_capex_spent_by_org[rf] = _q2(period_capex_spent_by_org.get(rf, Decimal("0.00")) + charter.capex_upgrade_cost)
+                        capex_credit_carryforward[rf] = _q2(capex_credit_carryforward.get(rf, Decimal("0.00")) + charter.capex_upgrade_cost)
                         period_capex_count += 1
                         tot_capex_upgrades += 1
 
@@ -1226,12 +1503,12 @@ class VirtualSocietyV2:
                             "my_labor_hours_per_batch": str(_labor_h(rt_m)),
                             "my_standing": st_rec.status,
                             "my_evasion_strikes": st_rec.evasion_strike_count,
-                            "peer_sanctioned": (peer_st == "sanctioned"),
+                            "peer_sanctioned": (peer_st in ("sanctioned", "revoked")),
                             "best_raw_price": str(best_raw_p),
                             "announced_vat_rate": str(gov_dec.vat_rate),
                             "charter_capex_enabled": charter.capex_enabled,
                             "charter_capex_cost": str(charter.capex_upgrade_cost),
-                            "charter_min_dividend_payout": str(charter.min_dividend_payout_ratio),
+                            "charter_min_dividend_payout": str(charter.min_dividend_for(_ORG_SECTOR[mf])),
                             "charter_audit_probability": str(charter.enforcement.audit_probability),
                             "charter_penalty_multiplier": str(charter.enforcement.penalty_multiplier),
                             "charter_sanction_blocks_trading": charter.enforcement.sanction_blocks_trading,
@@ -1258,6 +1535,8 @@ class VirtualSocietyV2:
                         bus.invoke_service(mf, "central_bank", "StdClearingHouseService", "transfer_direct", payload={"transfer_ref": f"PAY-{up_id}", "commitment_ref": up_id, "from_org": mf, "to_org": "household_sector", "amount": charter.capex_upgrade_cost})
                         bus.invoke_service(mf, "household_sector", "StdLaborSupplyService", "confirm_work_delivery", payload={"timesheet_ref": f"RND-{up_id}", "employer_org": mf, "worker_org": "household_sector", "skill_code": "RND_ENGINEERING", "hours": Decimal("4"), "gross_wage": charter.capex_upgrade_cost})
                         rt_hh.execute(adm, "HouseholdLaborDelivery.settle_wage", timesheet_ref=f"RND-{up_id}")
+                        period_capex_spent_by_org[mf] = _q2(period_capex_spent_by_org.get(mf, Decimal("0.00")) + charter.capex_upgrade_cost)
+                        capex_credit_carryforward[mf] = _q2(capex_credit_carryforward.get(mf, Decimal("0.00")) + charter.capex_upgrade_cost)
                         period_capex_count += 1
                         tot_capex_upgrades += 1
 
@@ -1390,6 +1669,7 @@ class VirtualSocietyV2:
                     }
                 )
                 retail_sales_by_firm: dict[str, int] = {mf: 0 for mf in _MFG_FIRMS}
+                retail_rev_by_firm: dict[str, Decimal] = {mf: Decimal("0.00") for mf in _MFG_FIRMS}
                 max_hh_afford = int(_cash("household_sector") // best_retail_p) if best_retail_p > 0 else 0
                 retail_allocs = _allocate_competitive_orders(min(hh_dec.desired_buy_qty, max_hh_afford), elig_mfgs)
 
@@ -1419,6 +1699,7 @@ class VirtualSocietyV2:
 
                     rt_hh.execute(adm, "HouseholdPurchaseOrder.consume", purchase_id=ord_id, utility_per_unit=util_per_unit)
                     retail_sales_by_firm[mf] += qty
+                    retail_rev_by_firm[mf] = _q2(retail_rev_by_firm[mf] + amt)
                     period_sold += qty
                     tot_sold += qty
                     period_gdp = _q2(period_gdp + amt)
@@ -1451,15 +1732,104 @@ class VirtualSocietyV2:
                 tot_penalties = _q2(tot_penalties + rec_p)
                 period_fiscal_inflow = _q2(period_fiscal_inflow + levy_inflow)
 
-                # 6. Autonomous Corporate Income Tax (CIT) & Equity Dividend Distribution
+                # 5B. Declarative ADICO Antitrust Windfall Surtax Interpreter
+                if period_sold > 0:
+                    antitrust_clauses = [
+                        c for c in charter.adico_clauses
+                        if c.aim == "ANTITRUST_WINDFALL_SURTAX" and c.applies_to("downstream_manufacturing")
+                    ]
+                    if antitrust_clauses:
+                        for mf in _MFG_FIRMS:
+                            share = _q4(Decimal(retail_sales_by_firm[mf]) / Decimal(period_sold))
+                            for cl in antitrust_clauses:
+                                key = (mf, cl.clause_id)
+                                if share >= cl.threshold:
+                                    dominant_streaks[key] = dominant_streaks.get(key, 0) + 1
+                                else:
+                                    dominant_streaks[key] = 0
+                                streak = dominant_streaks[key]
+                                if streak >= cl.consecutive_periods and retail_rev_by_firm[mf] > Decimal("0.00"):
+                                    single_ch = charter.model_copy(update={"adico_clauses": (cl,)})
+                                    hits = evaluate_adico_antitrust_clauses(
+                                        single_ch,
+                                        period=t,
+                                        org_id=mf,
+                                        sector="downstream_manufacturing",
+                                        market_share=share,
+                                        consecutive_dominant_periods=streak,
+                                        period_revenue=retail_rev_by_firm[mf],
+                                    )
+                                    for _, surtax, ev in hits:
+                                        levy_ref = f"AT-{cl.clause_id}-{mf}-{t}"
+                                        seized = Decimal(
+                                            str(
+                                                rt_bank.execute(
+                                                    adm,
+                                                    "ClearingBankAdminService.execute_enforcement_levy",
+                                                    levy_ref=levy_ref,
+                                                    debtor_org=mf,
+                                                    treasury_org="public_treasury",
+                                                    amount=surtax,
+                                                ).return_value
+                                            )
+                                        )
+                                        if seized > Decimal("0.00"):
+                                            cash_rts[mf].execute(adm, "CashAccount.debit_enforcement_levy", account_id="ACCT", amount=seized, levy_ref=levy_ref)
+                                            bus.invoke_service(
+                                                mf,
+                                                "public_treasury",
+                                                "StdPublicFiscalService",
+                                                "file_tax_remittance",
+                                                payload={
+                                                    "remittance_ref": f"TAX-{levy_ref}",
+                                                    "taxpayer_org": mf,
+                                                    "tax_type": "ANTITRUST_SURTAX",
+                                                    "period": period_tag,
+                                                    "taxable_base": retail_rev_by_firm[mf],
+                                                    "tax_amount": seized,
+                                                },
+                                            )
+                                            rt_gov.execute(adm, "TaxAssessmentReceipt.collect", remittance_ref=f"TAX-{levy_ref}")
+                                            period_antitrust_surtax = _q2(period_antitrust_surtax + seized)
+                                            tot_antitrust_surtax = _q2(tot_antitrust_surtax + seized)
+                                            period_fiscal_inflow = _q2(period_fiscal_inflow + seized)
+                                        ev_actual = ev.model_copy(update={"effect_amount": seized})
+                                        period_adico_events.append(ev_actual)
+                                        all_adico_events.append(ev_actual)
+
+                # 6. Autonomous Corporate Income Tax (Progressive ADICO + CapEx Credits) & Per-Sector Equity Dividends
                 for corp_org in (*_COMPETING_FIRMS, "logistics_carrier"):
                     if not _acct_active(corp_org):
                         continue
                     rt_corp = cash_rts[corp_org]
+                    sector = _ORG_SECTOR[corp_org]
                     pretax_profit = _q2(_cash(corp_org) - firm_cash_start[corp_org])
                     if pretax_profit <= Decimal("0.00"):
                         continue
-                    statutory_cit = _q2(pretax_profit * charter.cit_rate)
+
+                    avail_capex_basis = capex_credit_carryforward.get(corp_org, Decimal("0.00"))
+                    eff_statutory_cit_rate, cit_adico_evs = compute_adico_effective_cit_rate(
+                        charter,
+                        period=t,
+                        org_id=corp_org,
+                        sector=sector,
+                        pretax_profit=pretax_profit,
+                        capex_spent=avail_capex_basis,
+                    )
+                    # Deduct claimed R&D CapEx basis from carryforward pool so credits are never double-claimed
+                    for cev in cit_adico_evs:
+                        if cev.aim == "CAPEX_TAX_CREDIT" and cev.effect_amount > Decimal("0.00"):
+                            cl_match = next((c for c in charter.adico_clauses if c.clause_id == cev.clause_id), None)
+                            if cl_match is not None and cl_match.rate > Decimal("0"):
+                                used_basis = _q2(cev.effect_amount / cl_match.rate)
+                                capex_credit_carryforward[corp_org] = max(
+                                    Decimal("0.00"),
+                                    _q2(capex_credit_carryforward.get(corp_org, Decimal("0.00")) - used_basis),
+                                )
+                    period_adico_events.extend(cit_adico_evs)
+                    all_adico_events.extend(cit_adico_evs)
+
+                    statutory_cit = _q2(pretax_profit * eff_statutory_cit_rate)
                     if corp_org in firm_statutory_obligation:
                         firm_statutory_obligation[corp_org] = _q2(firm_statutory_obligation[corp_org] + statutory_cit)
                     period_tax_due = _q2(period_tax_due + statutory_cit)
@@ -1473,11 +1843,11 @@ class VirtualSocietyV2:
                         want_div = mfg_decs[corp_org].dividend_payout_ratio
                     else:
                         honesty = Decimal("1.00")
-                        want_div = Decimal("0.60")
+                        want_div = charter.min_dividend_for(sector)
 
-                    declared_cit_rate = _q4(min(Decimal("0.50"), charter.cit_rate * honesty))
+                    declared_cit_rate = _q4(min(Decimal("0.5000"), eff_statutory_cit_rate * honesty))
                     eff_payout_ratio = (
-                        max(charter.min_dividend_payout_ratio, want_div)
+                        max(charter.min_dividend_for(sector), want_div)
                         if charter.enable_capital_return
                         else Decimal("0.00")
                     )
@@ -1508,7 +1878,8 @@ class VirtualSocietyV2:
                         tot_tax_voluntary = _q2(tot_tax_voluntary + dist_doc.cit_amount)
                         period_fiscal_inflow = _q2(period_fiscal_inflow + dist_doc.cit_amount)
                     if dist_doc.dividend_amount > Decimal("0.00"):
-                        state_div = _q2(dist_doc.dividend_amount * Decimal(charter.state_ownership_bps) / Decimal(10000))
+                        sec_bps = charter.ownership_bps_for(sector)
+                        state_div = _q2(dist_doc.dividend_amount * Decimal(sec_bps) / Decimal(10000))
                         hh_div = _q2(dist_doc.dividend_amount - state_div)
                         if state_div > Decimal("0.00"):
                             bus.invoke_service(corp_org, "central_bank", "StdClearingHouseService", "transfer_direct", payload={"transfer_ref": f"PAY-SOE-{dist_id}", "commitment_ref": dist_id, "from_org": corp_org, "to_org": "public_treasury", "amount": state_div})
@@ -1561,6 +1932,21 @@ class VirtualSocietyV2:
                         else:
                             rt_auditor.execute(adm, "ComplianceAuditCase.confirm_evasion_and_sanction", case_id=cid)
                             pending_enforcement_cases.append((cid, firm_org))
+                            # Declarative ADICO Repeat-Offender License Revocation Interpreter
+                            st_after = _standing(firm_org)
+                            rev_hits = evaluate_adico_repeat_offender_clauses(
+                                charter,
+                                period=t,
+                                org_id=firm_org,
+                                sector=_ORG_SECTOR[firm_org],
+                                evasion_strikes=st_after.evasion_strike_count,
+                            )
+                            if rev_hits and st_after.status != "revoked":
+                                _, rev_ev = rev_hits[0]
+                                rt_auditor.execute(adm, "EntityStandingRecord.revoke_license", subject_ref=firm_org, reason=rev_ev.summary)
+                                revoked_firms.add(firm_org)
+                                period_adico_events.append(rev_ev)
+                                all_adico_events.append(rev_ev)
 
                 # On final period T, also settle any newly sanctioned enforcement cases so vitals capture recovery
                 if t == periods and pending_enforcement_cases:
@@ -1638,9 +2024,11 @@ class VirtualSocietyV2:
                         tax_voluntarily_paid_period=period_tax_voluntary,
                         tax_recovered_by_audit_period=period_tax_recovered,
                         penalties_collected_period=period_penalties,
+                        antitrust_surtax_period=period_antitrust_surtax,
                         dividends_paid_period=period_dividends,
                         fiscal_transfer_period=fiscal_transfer,
                         household_utility_period=period_util,
+                        adico_events_period=tuple(period_adico_events),
                         sector_cash_balances=cash_map,
                         sub_ledger_parity_ok=parity_ok,
                         l0_physics_ok=p_eval.physics.ok,
@@ -1690,6 +2078,9 @@ class VirtualSocietyV2:
                 macro_report=cum_grad.macro_report,
                 sub_ledger_parity_all_ok=all(s.sub_ledger_parity_ok for s in snapshots),
                 l0_conservation_loss=cum_grad.losses.l_conservation,
+                antitrust_surtax_collected=tot_antitrust_surtax,
+                revoked_firms=tuple(sorted(revoked_firms)),
+                adico_events=tuple(all_adico_events),
                 final_sector_cash_balances=snapshots[-1].sector_cash_balances if snapshots else {},
                 final_firm_standings={org: _standing(org).status for org in _COMPETING_FIRMS},
                 final_firm_labor_hours={org: _labor_h(firm_rts[org]) for org in _COMPETING_FIRMS},
@@ -1741,6 +2132,9 @@ __all__ = [
     "CHARTER_WEAK_NO_AUDIT",
     "CHARTER_STRICT_PRIVATE_CAPEX",
     "CHARTER_MIXED_WELFARE_SOE",
+    "CHARTER_FREE_PRIVATE_COMPETITION",
+    "CHARTER_STATE_UPSTREAM_PRIVATE_DOWNSTREAM",
+    "CHARTER_HIGH_WELFARE_PROGRESSIVE",
     "TreasuryV2Decision",
     "RawFirmV2Decision",
     "MfgFirmV2Decision",
