@@ -1,0 +1,364 @@
+"""OpenOntology Standard Library Registry, One-Line Diamond Composition & Certification Gate.
+
+Pure PIM (zero SQLAlchemy / zero Runtime coupling):
+* Catalogs all L1 domain packs and L2 regulatory overlays with explicit ``stability``
+  (``"root"`` for locked civil-code foundation, ``"draft"`` for uncertified reference
+  drafts, ``"certified"`` once backed by a verified ``oo-distill`` ``certificate.json``).
+* ``compose_ontology(name, pack_ids)`` performs topological dependency resolution and
+  diamond-safe ``Ontology(..., extends=(...))`` composition in one call.
+* ``stdlib_prompt_catalog()`` emits a concise structured catalog for ``oo-distill``
+  Stage 0 / Stage 2 so future distilled packs inherit ``party_catalog`` and reuse
+  standard horizontal protocols from ``openontology.protocols``.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Literal, Sequence
+
+from openontology import Ontology
+from .l1 import (
+    clearing_bank,
+    household_economy,
+    inventory_ledger,
+    order_to_cash,
+    party_catalog,
+    procure_to_pay,
+    production_bom,
+    public_treasury,
+    workforce_payroll,
+)
+from .l2 import cn_e_archive, cn_vat_invoicing
+
+PackLayer = Literal["L1", "L2"]
+PackStability = Literal["root", "draft", "certified"]
+
+
+@dataclass(frozen=True)
+class StdlibPackEntry:
+    """Metadata descriptor for one OpenOntology Standard Library package."""
+
+    pack_id: str
+    layer: PackLayer
+    version: str
+    ontology: Ontology
+    module_path: str
+    description: str
+    depends_on: tuple[str, ...] = ()
+    implements_protocols: tuple[str, ...] = ()
+    uses_protocols: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    stability: PackStability = "draft"
+    certificate_sha256: str = ""
+
+
+class StdlibRegistry:
+    """In-memory catalog of certified and draft OpenOntology Standard Library packs."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, StdlibPackEntry] = {}
+
+    def register(self, entry: StdlibPackEntry) -> None:
+        if entry.pack_id in self._entries:
+            raise ValueError(f"Duplicate stdlib pack_id: {entry.pack_id!r}")
+        for dep in entry.depends_on:
+            if dep not in self._entries:
+                raise ValueError(f"Stdlib pack {entry.pack_id!r} depends on unregistered pack {dep!r}")
+        self._entries[entry.pack_id] = entry
+
+    def get(self, pack_id: str) -> StdlibPackEntry:
+        if pack_id not in self._entries:
+            raise KeyError(f"Unknown stdlib pack {pack_id!r}")
+        return self._entries[pack_id]
+
+    def list_packs(
+        self,
+        *,
+        layer: PackLayer | None = None,
+        tag: str | None = None,
+        stability: PackStability | None = None,
+    ) -> list[StdlibPackEntry]:
+        want_tag = tag.strip().lower() if tag else None
+        out: list[StdlibPackEntry] = []
+        for pid in sorted(self._entries):
+            e = self._entries[pid]
+            if layer is not None and e.layer != layer:
+                continue
+            if stability is not None and e.stability != stability:
+                continue
+            if want_tag is not None and want_tag not in e.tags:
+                continue
+            out.append(e)
+        return out
+
+    def resolve_order(self, pack_ids: Sequence[str]) -> list[StdlibPackEntry]:
+        """Return topological dependency-ordered list of packs (deduplicated, diamond-safe)."""
+        visited: set[str] = set()
+        visiting: set[str] = set()
+        ordered: list[StdlibPackEntry] = []
+
+        def _dfs(pid: str) -> None:
+            if pid in visited:
+                return
+            if pid in visiting:
+                raise ValueError(f"Circular dependency detected in stdlib pack {pid!r}")
+            visiting.add(pid)
+            entry = self.get(pid)
+            for dep in entry.depends_on:
+                _dfs(dep)
+            visiting.remove(pid)
+            visited.add(pid)
+            ordered.append(entry)
+
+        for pid in pack_ids:
+            _dfs(pid)
+        return ordered
+
+    def compose(
+        self,
+        name: str,
+        pack_ids: Sequence[str],
+        *,
+        description: str = "",
+    ) -> Ontology:
+        """Compose multiple L1/L2 stdlib packs via diamond-safe ``Ontology(..., extends=...)``."""
+        if not pack_ids:
+            raise ValueError("compose() requires at least one pack_id")
+        ordered = self.resolve_order(pack_ids)
+        # Pass leaf/selected ontologies (already transitively containing their parents)
+        selected_ontos = tuple(self.get(pid).ontology for pid in dict.fromkeys(pack_ids))
+        eff_desc = description or ("组合标准本体：" + " + ".join(e.pack_id for e in ordered))
+        return Ontology(name, description=eff_desc, extends=selected_ontos)
+
+    def promote_with_certificate(self, pack_id: str, certificate_path: str | Path) -> StdlibPackEntry:
+        """Promote a draft stdlib pack to ``certified`` after verifying an ``oo-distill`` certificate."""
+        entry = self.get(pack_id)
+        cpath = Path(certificate_path)
+        if not cpath.is_file():
+            raise FileNotFoundError(f"Certificate file not found: {cpath}")
+        cert = json.loads(cpath.read_text(encoding="utf-8"))
+        if not bool(cert.get("passed")) and str(cert.get("verdict") or "").upper() != "PASS":
+            raise ValueError(f"Certificate {cpath} did not pass certification gates")
+        sha = str(cert.get("sealed_exam_sha256") or cert.get("certificate_sha256") or "verified")
+        promoted = replace(entry, stability="certified", certificate_sha256=sha)
+        self._entries[pack_id] = promoted
+        return promoted
+
+    def to_prompt_catalog(self) -> dict[str, Any]:
+        """Emit concise structured catalog for ``oo-distill`` Stage 0 / Stage 2 standard-library reuse."""
+        return {
+            "root_pack": "party_catalog",
+            "root_import": "from openontology_stdlib.l1.party_catalog import party_catalog, BusinessParty, CatalogItem, StorageSite, CashAccount",
+            "protocol_import": (
+                "from openontology.protocols import "
+                "ExchangeCounterpartyProtocol, ExchangeNegotiationAgent, "
+                "CustodyCarrierProtocol, CustodyDisputeAgent, "
+                "ClearingHouseProtocol, AttestationRegistryProtocol, "
+                "LaborSupplyProtocol, PublicFiscalProtocol"
+            ),
+            "packs": [
+                {
+                    "pack_id": e.pack_id,
+                    "layer": e.layer,
+                    "version": e.version,
+                    "stability": e.stability,
+                    "depends_on": list(e.depends_on),
+                    "implements_protocols": list(e.implements_protocols),
+                    "uses_protocols": list(e.uses_protocols),
+                    "entities": sorted(k for k in e.ontology.entities if k != "WorkItem"),
+                    "description": e.description,
+                }
+                for e in self.list_packs()
+            ],
+        }
+
+
+def default_stdlib_registry() -> StdlibRegistry:
+    """Create the default ``StdlibRegistry`` loaded with Batch-1 L1 & L2 Civil-Code packs."""
+    base_dir = Path(__file__).resolve().parent
+    reg = StdlibRegistry()
+    reg.register(
+        StdlibPackEntry(
+            pack_id="party_catalog",
+            layer="L1",
+            version="1.0.0",
+            ontology=party_catalog,
+            module_path=str(base_dir / "l1" / "party_catalog.py"),
+            description="共享基础主数据根包：往来主体、商品目录、仓库场地与结算账户",
+            tags=("root", "master", "catalog"),
+            stability="root",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="inventory_ledger",
+            layer="L1",
+            version="1.0.0",
+            ontology=inventory_ledger,
+            module_path=str(base_dir / "l1" / "inventory_ledger.py"),
+            description="分仓实物库存守恒台账、入出库调拨过账反审与跨组织物理保管交接",
+            depends_on=("party_catalog",),
+            implements_protocols=("proto-custody@1.0.0",),
+            tags=("inventory", "ledger", "custody", "logistics"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="order_to_cash",
+            layer="L1",
+            version="1.0.0",
+            ontology=order_to_cash,
+            module_path=str(base_dir / "l1" / "order_to_cash.py"),
+            description="法域无关标准销售到回款（O2C）：销售订单、破价特批、应收发票与收款核销",
+            depends_on=("party_catalog",),
+            implements_protocols=("proto-exchange@1.0.0",),
+            uses_protocols=("proto-clearing@1.0.0",),
+            tags=("o2c", "sales", "receivables", "exchange"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="procure_to_pay",
+            layer="L1",
+            version="1.0.0",
+            ontology=procure_to_pay,
+            module_path=str(base_dir / "l1" / "procure_to_pay.py"),
+            description="法域无关标准采购到付款（P2P）：采购订单、大额审批、到货验收与供应商付款",
+            depends_on=("party_catalog",),
+            uses_protocols=("proto-exchange@1.0.0", "proto-clearing@1.0.0"),
+            tags=("p2p", "procurement", "payables", "exchange"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="clearing_bank",
+            layer="L1",
+            version="1.0.0",
+            ontology=clearing_bank,
+            module_path=str(base_dir / "l1" / "clearing_bank.py"),
+            description="全社会双录清算银行与担保托管：成员活期账户、交割解锁托管与原子资金清分",
+            depends_on=("party_catalog",),
+            implements_protocols=("proto-clearing@1.0.0",),
+            tags=("clearing", "bank", "escrow", "settlement", "mvcs"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="production_bom",
+            layer="L1",
+            version="1.0.0",
+            ontology=production_bom,
+            module_path=str(base_dir / "l1" / "production_bom.py"),
+            description="标准生产制造与价值转化（BOM）：初级采集、配方锁料与原料工时转化成品入库",
+            depends_on=("inventory_ledger",),
+            tags=("production", "bom", "manufacturing", "extraction", "mvcs"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="workforce_payroll",
+            layer="L1",
+            version="1.0.0",
+            ontology=workforce_payroll,
+            module_path=str(base_dir / "l1" / "workforce_payroll.py"),
+            description="标准企业用工与薪酬发放：劳动合同、工时验收与工资结算回流居民部门",
+            depends_on=("party_catalog",),
+            uses_protocols=("proto-labor@1.0.0", "proto-clearing@1.0.0"),
+            tags=("workforce", "payroll", "labor", "hr", "mvcs"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="household_economy",
+            layer="L1",
+            version="1.0.0",
+            ontology=household_economy,
+            module_path=str(base_dir / "l1" / "household_economy.py"),
+            description="标准居民部门与最终消费：劳动供给、工资与转移支付入账及消费效用核销",
+            depends_on=("party_catalog",),
+            implements_protocols=("proto-labor@1.0.0",),
+            uses_protocols=("proto-exchange@1.0.0", "proto-clearing@1.0.0", "proto-fiscal@1.0.0"),
+            tags=("household", "consumer", "labor", "utility", "mvcs"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="public_treasury",
+            layer="L1",
+            version="1.0.0",
+            ontology=public_treasury,
+            module_path=str(base_dir / "l1" / "public_treasury.py"),
+            description="标准公共财政与税收再分配：税收征缴入库、预算台账与公共支出拨付回流",
+            depends_on=("party_catalog",),
+            implements_protocols=("proto-fiscal@1.0.0",),
+            uses_protocols=("proto-clearing@1.0.0", "proto-exchange@1.0.0"),
+            tags=("fiscal", "treasury", "tax", "public", "mvcs"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="cn_vat_invoicing",
+            layer="L2",
+            version="1.0.0",
+            ontology=cn_vat_invoicing,
+            module_path=str(base_dir / "l2" / "cn_vat_invoicing.py"),
+            description="中国增值税发票法域覆层（1:1 伴生实体）：纳税人识别号、法定税率、价税分离与解缴国库",
+            depends_on=("order_to_cash",),
+            uses_protocols=("proto-fiscal@1.0.0",),
+            tags=("cn", "tax", "vat", "jurisdiction"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="cn_e_archive",
+            layer="L2",
+            version="1.0.0",
+            ontology=cn_e_archive,
+            module_path=str(base_dir / "l2" / "cn_e_archive.py"),
+            description="中国电子会计档案法域覆层（1:1 伴生实体）：电子归档号与法定 >=10 年保管年限红线",
+            depends_on=("order_to_cash",),
+            tags=("cn", "archive", "accounting", "jurisdiction"),
+            stability="draft",
+        )
+    )
+    return reg
+
+
+def compose_ontology(
+    name: str,
+    pack_ids: Sequence[str],
+    *,
+    description: str = "",
+    registry: StdlibRegistry | None = None,
+) -> Ontology:
+    """One-line helper to compose standard library L1/L2 packs into a new enterprise Ontology."""
+    reg = registry or default_stdlib_registry()
+    return reg.compose(name, pack_ids, description=description)
+
+
+def stdlib_prompt_catalog(registry: StdlibRegistry | None = None) -> dict[str, Any]:
+    """Return compact structured stdlib catalog for ``oo-distill`` and ``oo-builder`` reuse."""
+    reg = registry or default_stdlib_registry()
+    return reg.to_prompt_catalog()
+
+
+__all__ = [
+    "PackLayer",
+    "PackStability",
+    "StdlibPackEntry",
+    "StdlibRegistry",
+    "default_stdlib_registry",
+    "compose_ontology",
+    "stdlib_prompt_catalog",
+]

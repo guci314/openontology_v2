@@ -171,6 +171,8 @@ def test_default_protocol_registry_catalog_discovery_and_hhi() -> None:
         "proto-custody",
         "proto-clearing",
         "proto-attestation",
+        "proto-labor",
+        "proto-fiscal",
     }
     assert reg.get("proto-exchange") == PROTO_EXCHANGE_V1
     assert reg.get("proto-custody") == PROTO_CUSTODY_V1

@@ -36,6 +36,18 @@ OPENONTOLOGY_V4_DSL_SPEC = """
        AgentInterface, Entity, InvariantError, Ontology, ReadContext, Ref, Role,
        Service, ServiceInterface, TxContext, Value, WorkItem, action, field, op, skill, sop,
    )
+   可选导入跨行业标准值原语与水平协议包（纯 PIM，零 IO）：
+   from openontology import Money, Quantity, DateRange, ExternalIdentifier, ProtocolEnvelope
+   from openontology.protocols import (
+       ExchangeCounterpartyProtocol, ExchangeNegotiationAgent,
+       CustodyCarrierProtocol, CustodyDisputeAgent,
+       ClearingHouseProtocol, AttestationRegistryProtocol,
+       LaborSupplyProtocol, PublicFiscalProtocol,
+   )
+   可选继承共享标准主数据根包（避免跨行业主数据撞名，支持菱形 extends 拼装）：
+   from openontology_stdlib.l1.party_catalog import (
+       party_catalog, BusinessParty, CatalogItem, StorageSite, CashAccount,
+   )
    可选导入 M1.5 组合模式库（纯 PIM，零 IO）：
    from openontology.patterns import (
        bind_header_lines_invariant,

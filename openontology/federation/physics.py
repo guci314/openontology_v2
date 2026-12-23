@@ -70,6 +70,35 @@ class PhysicalLossCertificate(BaseModel):
     reason: str = ""
 
 
+class AssetQuantityTerm(BaseModel):
+    """One asset-quantity component in an attested physical transformation."""
+
+    model_config = ConfigDict(frozen=True)
+
+    asset_ref: str
+    quantity: Decimal
+    unit: str = "unit"
+
+
+class PhysicalTransformationCertificate(BaseModel):
+    """Attested input-output physical transformation (extraction, BOM manufacturing, or consumption).
+
+    Generalizes L0 custody conservation to multi-period value-creating societies:
+    ``I(t) = Holdings(t) + AttestedLosses(t) + ConsumedInputs(t) - ProducedOutputs(t)``
+    must remain invariant across every epoch (zero unexplained minting or leakage).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    cert_id: str
+    attested_by_org: str
+    kind: Literal["extraction", "production", "consumption"] = "production"
+    inputs: tuple[AssetQuantityTerm, ...] = ()
+    outputs: tuple[AssetQuantityTerm, ...] = ()
+    labor_hours: Decimal = Decimal("0")
+    reason: str = ""
+
+
 class BilateralCommitmentView(BaseModel):
     """One party's signed view of a cross-organization bilateral commitment."""
 
@@ -92,6 +121,7 @@ class NodePhysicsSnapshot(BaseModel):
     cash_positions: tuple[CashPosition, ...] = ()
     custody_records: tuple[CustodyRecord, ...] = ()
     loss_certificates: tuple[PhysicalLossCertificate, ...] = ()
+    transformation_certificates: tuple[PhysicalTransformationCertificate, ...] = ()
     commitments: tuple[BilateralCommitmentView, ...] = ()
 
 
@@ -176,27 +206,79 @@ def check_custody_conservation(
     *,
     tolerance: Decimal = Decimal("0.0001"),
 ) -> list[PhysicsViolation]:
-    """Verify physical custody conservation, non-negativity, and single-custodian indivisibility."""
-    init_qty: dict[tuple[str, str], Decimal] = {}
+    """Verify physical custody & input-output conservation, non-negativity, and indivisibility.
+
+    State invariant per ``(asset_ref, unit)``:
+        ``I(t) = Holdings(t) + AttestedLoss(t) + AttestedConsumedInputs(t) - AttestedProducedOutputs(t)``
+    Must satisfy ``|I(final) - I(initial)| <= tolerance``.
+    """
+    init_net: dict[tuple[str, str], Decimal] = {}
     indivisible_flags: dict[tuple[str, str], bool] = {}
     orgs_by_asset: dict[tuple[str, str], set[str]] = {}
+    violations: list[PhysicsViolation] = []
+
+    def _validate_transform(tc: PhysicalTransformationCertificate) -> None:
+        if tc.labor_hours < Decimal("0"):
+            violations.append(
+                PhysicsViolation(
+                    law="L0_CUSTODY_CONSERVATION",
+                    code="NEGATIVE_TRANSFORMATION_LABOR",
+                    magnitude=abs(tc.labor_hours),
+                    message=f"Transformation {tc.cert_id} has negative labor_hours={tc.labor_hours}",
+                    affected_orgs=(tc.attested_by_org,),
+                    subject_ref=tc.cert_id,
+                )
+            )
+        for term in (*tc.inputs, *tc.outputs):
+            if term.quantity <= Decimal("0"):
+                violations.append(
+                    PhysicsViolation(
+                        law="L0_CUSTODY_CONSERVATION",
+                        code="INVALID_TRANSFORMATION_TERM",
+                        magnitude=abs(term.quantity) or Decimal("1"),
+                        message=f"Transformation {tc.cert_id} has non-positive quantity for {term.asset_ref}",
+                        affected_orgs=(tc.attested_by_org,),
+                        subject_ref=term.asset_ref,
+                    )
+                )
+        if tc.kind in ("extraction", "production") and tc.outputs and not tc.inputs and tc.labor_hours <= Decimal("0"):
+            violations.append(
+                PhysicsViolation(
+                    law="L0_CUSTODY_CONSERVATION",
+                    code="EX_NIHILO_PRODUCTION_MINT",
+                    magnitude=sum((o.quantity for o in tc.outputs), Decimal("0")),
+                    message=(
+                        f"Transformation {tc.cert_id} at {tc.attested_by_org} minted physical outputs "
+                        f"with zero physical inputs and zero labor hours"
+                    ),
+                    affected_orgs=(tc.attested_by_org,),
+                    subject_ref=tc.cert_id,
+                )
+            )
 
     for snap in initial_snapshots:
         for rec in snap.custody_records:
             key = (rec.asset_ref, rec.unit)
-            init_qty[key] = init_qty.get(key, Decimal("0")) + rec.quantity
+            init_net[key] = init_net.get(key, Decimal("0")) + rec.quantity
             if rec.indivisible:
                 indivisible_flags[key] = True
             orgs_by_asset.setdefault(key, set()).add(rec.custodian_org)
         for cert in snap.loss_certificates:
             key = (cert.asset_ref, cert.unit)
-            init_qty[key] = init_qty.get(key, Decimal("0")) + cert.quantity
+            init_net[key] = init_net.get(key, Decimal("0")) + cert.quantity
             orgs_by_asset.setdefault(key, set()).add(cert.attested_by_org)
+        for tc in snap.transformation_certificates:
+            for term in tc.inputs:
+                key = (term.asset_ref, term.unit)
+                init_net[key] = init_net.get(key, Decimal("0")) + term.quantity
+                orgs_by_asset.setdefault(key, set()).add(tc.attested_by_org)
+            for term in tc.outputs:
+                key = (term.asset_ref, term.unit)
+                init_net[key] = init_net.get(key, Decimal("0")) - term.quantity
+                orgs_by_asset.setdefault(key, set()).add(tc.attested_by_org)
 
-    final_qty: dict[tuple[str, str], Decimal] = {}
-    loss_qty: dict[tuple[str, str], Decimal] = {}
+    final_net: dict[tuple[str, str], Decimal] = {}
     active_holders: dict[tuple[str, str], set[str]] = {}
-    violations: list[PhysicsViolation] = []
 
     for snap in final_snapshots:
         for rec in snap.custody_records:
@@ -220,17 +302,28 @@ def check_custody_conservation(
                 )
             if rec.quantity > Decimal("0"):
                 active_holders.setdefault(key, set()).add(rec.custodian_org)
-            final_qty[key] = final_qty.get(key, Decimal("0")) + rec.quantity
+            final_net[key] = final_net.get(key, Decimal("0")) + rec.quantity
 
         for cert in snap.loss_certificates:
             key = (cert.asset_ref, cert.unit)
-            loss_qty[key] = loss_qty.get(key, Decimal("0")) + cert.quantity
+            final_net[key] = final_net.get(key, Decimal("0")) + cert.quantity
             orgs_by_asset.setdefault(key, set()).add(cert.attested_by_org)
 
-    for key in sorted(set(init_qty) | set(final_qty) | set(loss_qty)):
+        for tc in snap.transformation_certificates:
+            _validate_transform(tc)
+            for term in tc.inputs:
+                key = (term.asset_ref, term.unit)
+                final_net[key] = final_net.get(key, Decimal("0")) + term.quantity
+                orgs_by_asset.setdefault(key, set()).add(tc.attested_by_org)
+            for term in tc.outputs:
+                key = (term.asset_ref, term.unit)
+                final_net[key] = final_net.get(key, Decimal("0")) - term.quantity
+                orgs_by_asset.setdefault(key, set()).add(tc.attested_by_org)
+
+    for key in sorted(set(init_net) | set(final_net)):
         asset_ref, unit = key
-        expected = init_qty.get(key, Decimal("0"))
-        actual = final_qty.get(key, Decimal("0")) + loss_qty.get(key, Decimal("0"))
+        expected = init_net.get(key, Decimal("0"))
+        actual = final_net.get(key, Decimal("0"))
         drift = abs(actual - expected)
         if drift > tolerance:
             violations.append(
@@ -240,7 +333,7 @@ def check_custody_conservation(
                     magnitude=drift,
                     message=(
                         f"Physical custody conservation violated for {asset_ref} ({unit}): "
-                        f"initial={expected}, final+attested_loss={actual} (drift={drift})"
+                        f"initial_net={expected}, final_net={actual} (drift={drift})"
                     ),
                     affected_orgs=tuple(sorted(orgs_by_asset.get(key, set()))),
                     subject_ref=asset_ref,
@@ -396,6 +489,8 @@ __all__ = [
     "ExogenousCashFlow",
     "CustodyRecord",
     "PhysicalLossCertificate",
+    "AssetQuantityTerm",
+    "PhysicalTransformationCertificate",
     "BilateralCommitmentView",
     "NodePhysicsSnapshot",
     "PhysicsViolation",
