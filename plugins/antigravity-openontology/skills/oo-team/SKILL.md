@@ -47,9 +47,9 @@ description: "OpenOntology v4 三阶段研发与实盘验收协作规程（Antig
 ## 研发与验收三阶段规程
 当用户提出新建或改造本体需求时，**严禁跳过蓝图确认一口气把后面全写完**；当用户明确要求对已有本体「找客户测一下 / 实盘验收」时，可直接进入 Phase 3。
 
-### Phase 1：设计心灵（Builder 建模 + 蓝图拍板）
+### Phase 1：设计心灵（Builder 复用标准库建模 + 蓝图拍板）
 1. 通过 `invoke_subagent`（`TypeName: "self"`, `Role: "OpenOntology Builder"`）派发建模任务，明确目标 `<cwd>/<ontology_slug>/domain/` 与要求：
-   - 遵循 `oo-builder` 技能；
+   - 遵循 `oo-builder` 技能，**先调用 `list_stdlib_packs()` 检索标准本体库（`openontology_stdlib`）**，对进销存、库存、生产、工单派单、中国税务归档等通用环节优先通过 `compose_ontology` + `extends` 继承拼装，仅编写客户专属增量规则；
    - 必须通过 `check_pim_gates`、`inspect_ontology`、`simulate_scenario`、`run_domain_tests`；
    - 若用户要求验证 `@sop` 协同闭环，调用 `run_brain_simulation`（基于 DeepSeek 跑真实内部 Role + 枚举外部异常分支）；
    - 返回 `inspect_ontology` 的完整确定性 Mermaid 文本与测试报告。

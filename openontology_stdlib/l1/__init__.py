@@ -92,6 +92,16 @@ from .public_treasury import (
     TreasuryOfficer,
     public_treasury,
 )
+from .service_dispatch import (
+    DispatchCoordinator,
+    FieldTechnicianOrgan,
+    ServiceAssetUnit,
+    ServiceDispatchOrder,
+    ServiceDispatchService,
+    ServiceDispatchWorkItem,
+    ServiceTicket,
+    service_dispatch,
+)
 from .workforce_payroll import (
     EmploymentContract,
     PayrollOfficer,
@@ -180,4 +190,12 @@ __all__ = [
     "PublicTreasuryAdminService",
     "StdPublicFiscalService",
     "TreasuryOfficer",
+    "service_dispatch",
+    "FieldTechnicianOrgan",
+    "ServiceDispatchWorkItem",
+    "ServiceAssetUnit",
+    "ServiceTicket",
+    "ServiceDispatchOrder",
+    "ServiceDispatchService",
+    "DispatchCoordinator",
 ]

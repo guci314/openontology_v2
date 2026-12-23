@@ -1036,8 +1036,64 @@ def run_domain_tests(test_path: str) -> dict[str, Any]:
     }
 
 
+class ListStdlibPacksParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    layer: str | None = Field(default=None, description="Optional layer filter: 'L1' or 'L2'")
+    tag: str | None = Field(default=None, description="Optional capability tag filter (e.g. 'o2c', 'p2p', 'inventory', 'dispatch', 'cn')")
+    stability: str | None = Field(default=None, description="Optional stability filter: 'root', 'draft', or 'certified'")
+
+
+def list_stdlib_packs(
+    layer: str | None = None,
+    tag: str | None = None,
+    stability: str | None = None,
+) -> dict[str, Any]:
+    """List reusable OpenOntology Standard Library (``openontology_stdlib``) L1/L2 packs for ``extends`` reuse."""
+    try:
+        from openontology_stdlib.registry import default_stdlib_registry
+    except Exception as exc:
+        return {"available": False, "count": 0, "packs": [], "error": f"{type(exc).__name__}: {exc}"}
+
+    reg = default_stdlib_registry()
+    entries = reg.list_packs(
+        layer=layer,  # type: ignore[arg-type]
+        tag=tag,
+        stability=stability,  # type: ignore[arg-type]
+    )
+    packs = [
+        {
+            "pack_id": e.pack_id,
+            "layer": e.layer,
+            "version": e.version,
+            "stability": e.stability,
+            "certificate_sha256": e.certificate_sha256,
+            "depends_on": list(e.depends_on),
+            "implements_protocols": list(e.implements_protocols),
+            "uses_protocols": list(e.uses_protocols),
+            "tags": list(e.tags),
+            "entities": sorted(k for k in e.ontology.entities if k != "WorkItem"),
+            "roles": sorted(e.ontology.roles.keys()),
+            "description": e.description,
+            "module_path": e.module_path,
+        }
+        for e in entries
+    ]
+    return {
+        "available": True,
+        "count": len(packs),
+        "packs": packs,
+        "usage_snippet": (
+            "from openontology import Ontology\n"
+            "from openontology_stdlib import compose_ontology\n"
+            "_base = compose_ontology('my_biz_base', ('order_to_cash', 'inventory_ledger', 'cn_vat_invoicing'))\n"
+            "onto = Ontology('my_biz', extends=(_base,), description='...')"
+        ),
+    }
+
+
 def create_builder_mcp_server(*, isolated: bool = True) -> MCPServer:
-    """Create the 5-tool headless Builder MCP server (fresh-subprocess isolated by default)."""
+    """Create the headless Builder MCP server (fresh-subprocess isolated by default)."""
     srv = MCPServer("openontology-builder-mcp")
     mod_name = __name__
     srv.register(
@@ -1045,6 +1101,15 @@ def create_builder_mcp_server(*, isolated: bool = True) -> MCPServer:
         description="Discover and summarize all ontologies inside a parent workspace directory (slug, entities, roles, interfaces, runtime status).",
         params_model=ListOntologiesParams,
         handler=make_isolated_handler(mod_name, "list_ontologies", ListOntologiesParams) if isolated else list_ontologies,
+    )
+    srv.register(
+        "list_stdlib_packs",
+        description=(
+            "List reusable pure-PIM OpenOntology Standard Library (openontology_stdlib) L1 domain packs "
+            "and L2 regulatory overlays with stability ('root'/'draft'/'certified'), protocols, and compose_ontology reuse snippets."
+        ),
+        params_model=ListStdlibPacksParams,
+        handler=make_isolated_handler(mod_name, "list_stdlib_packs", ListStdlibPacksParams) if isolated else list_stdlib_packs,
     )
     srv.register(
         "inspect_ontology",

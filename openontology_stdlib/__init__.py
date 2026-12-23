@@ -23,6 +23,7 @@ from .l1 import (
     procure_to_pay,
     production_bom,
     public_treasury,
+    service_dispatch,
     workforce_payroll,
 )
 from .l2 import (
@@ -51,6 +52,7 @@ __all__ = [
     "household_economy",
     "public_treasury",
     "capital_equity",
+    "service_dispatch",
     # L2 Overlays
     "cn_vat_invoicing",
     "cn_e_archive",

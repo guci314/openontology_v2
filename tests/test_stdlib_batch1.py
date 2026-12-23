@@ -111,7 +111,7 @@ def test_stdlib_pure_pim_isolation_gates_and_mermaid_dual_views() -> None:
 
     reg = default_stdlib_registry()
     entries = reg.list_packs()
-    assert len(entries) == 12
+    assert len(entries) == 13
     assert {e.pack_id for e in entries} == {
         "party_catalog",
         "inventory_ledger",
@@ -123,6 +123,7 @@ def test_stdlib_pure_pim_isolation_gates_and_mermaid_dual_views() -> None:
         "household_economy",
         "public_treasury",
         "capital_equity",
+        "service_dispatch",
         "cn_vat_invoicing",
         "cn_e_archive",
     }
@@ -540,4 +541,81 @@ def test_stdlib_registry_promotion_gate_and_prompt_catalog(tmp_path: Path) -> No
     assert cat["root_pack"] == "party_catalog"
     assert "openontology_stdlib.l1.party_catalog" in cat["root_import"]
     assert "openontology.protocols" in cat["protocol_import"]
-    assert len(cat["packs"]) == 12
+    assert len(cat["packs"]) == 13
+
+
+def test_service_dispatch_and_inventory_partial_receipt_and_red_reversal_audit() -> None:
+    """Verify service_dispatch lifecycle & hardened inventory_ledger partial receipt + red-reversal audit doc."""
+    from openontology_stdlib import service_dispatch
+    from openontology_stdlib.l1 import ServiceDispatchOrder, ServiceTicket
+
+    # 1. service_dispatch full dispatch -> reassign -> redispatch -> accept -> complete -> close
+    rt_sd = OntologyRuntime(service_dispatch, db_url="sqlite:///:memory:", auto_dispatch=False)
+    try:
+        adm = Actor(actor_id="u:admin", role="admin")
+        coord = Actor(actor_id="u:coord", role="DispatchCoordinator")
+        rt_sd.execute(adm, "CatalogAdminService.register_party", party_id="CUS-01", name="园区租户A", party_role="customer")
+        rt_sd.execute(adm, "CatalogAdminService.register_site", site_id="PARK-A", name="东区1号楼")
+        rt_sd.execute(coord, "ServiceDispatchService.register_service_asset", asset_id="ELEV-01", name="客梯1号", site_id="PARK-A", category="elevator")
+        rt_sd.execute(coord, "ServiceDispatchService.submit_ticket", ticket_id="TK-001", asset_id="ELEV-01", reporter_party_id="CUS-01", issue_summary="门机异响", priority="urgent", sla_hours=4)
+        rt_sd.execute(coord, "ServiceTicket.dispatch", ticket_id="TK-001", work_order_id="WO-1", technician_name="张师傅")
+        rt_sd.execute(coord, "ServiceDispatchOrder.reassign", work_order_id="WO-1", reason="张师傅在修另一台电梯")
+        assert rt_sd.osdk(coord).objects(ServiceTicket).get("TK-001").status == "open"
+        rt_sd.execute(coord, "ServiceTicket.dispatch", ticket_id="TK-001", work_order_id="WO-2", technician_name="李师傅")
+        rt_sd.execute(coord, "ServiceDispatchOrder.accept_assignment", work_order_id="WO-2")
+        rt_sd.execute(coord, "ServiceDispatchOrder.complete_order", work_order_id="WO-2", completion_note="已更换门机滚轮并试运行正常")
+        rt_sd.execute(coord, "ServiceTicket.close", ticket_id="TK-001")
+        assert rt_sd.osdk(coord).objects(ServiceTicket).get("TK-001").status == "closed"
+        assert rt_sd.osdk(coord).objects(ServiceDispatchOrder).get("WO-2").status == "completed"
+    finally:
+        rt_sd.close()
+
+    # 2. inventory_ledger partial receipt (remaining_in_transit_qty) + audit red-reversal doc!
+    rt_inv = OntologyRuntime(inventory_ledger, db_url="sqlite:///:memory:", auto_dispatch=False)
+    try:
+        adm = Actor(actor_id="u:admin", role="admin")
+        wh = Actor(actor_id="u:wh", role="WarehouseOperator")
+        rt_inv.execute(adm, "CatalogAdminService.register_item", sku_code="SKU-P1", name="精密轴承", unit="套")
+        rt_inv.execute(adm, "CatalogAdminService.register_site", site_id="WH-1", name="华东主仓")
+        rt_inv.execute(adm, "StdCustodyService.accept_custody", handoff_ref="HO-P1", commitment_ref="PO-P1", from_org="sup", to_org="me", asset_ref="SKU-P1", qty=Decimal("100"))
+
+        # Batch 1 partial receipt: 60 intact -> 40 remain in transit, status stays in_transit!
+        rt_inv.execute(wh, "CustodyHandoffOrder.receive_into_site", handoff_ref="HO-P1", target_site_id="WH-1", accepted_qty=Decimal("60"), signed_by="王仓管")
+        ho = rt_inv.osdk(wh).objects(CustodyHandoffOrder).get("HO-P1")
+        assert ho.status == "in_transit"
+        assert ho.delivered_qty == Decimal("60")
+        assert ho.remaining_in_transit_qty == Decimal("40")
+        assert rt_inv.osdk(wh).objects(SiteStockBalance).get("WH-1::SKU-P1").on_hand_qty == Decimal("60")
+
+        # Batch 2 final receipt with 5 damaged (must provide reason/proof!) -> closes handoff & creates dispute WorkItem!
+        with pytest.raises(InvariantError) as exc_dmg:
+            rt_inv.execute(wh, "CustodyHandoffOrder.receive_into_site", handoff_ref="HO-P1", target_site_id="WH-1", accepted_qty=Decimal("35"), damaged_qty=Decimal("5"))
+        assert exc_dmg.value.code == "MISSING_DAMAGE_PROOF"
+
+        rt_inv.execute(wh, "CustodyHandoffOrder.receive_into_site", handoff_ref="HO-P1", target_site_id="WH-1", accepted_qty=Decimal("35"), damaged_qty=Decimal("5"), damage_reason="外箱受潮压损", signed_by="王仓管", loss_proof_ref="IMG-2026-009")
+        ho2 = rt_inv.osdk(wh).objects(CustodyHandoffOrder).get("HO-P1")
+        assert ho2.status == "delivered"
+        assert ho2.remaining_in_transit_qty == Decimal("0")
+        assert ho2.delivered_qty == Decimal("95")
+        assert ho2.damaged_qty == Decimal("5")
+        assert rt_inv.osdk(wh).objects(SiteStockBalance).get("WH-1::SKU-P1").on_hand_qty == Decimal("95")
+
+        # Red-reversal MUST require reason and emit independent linked red_reversal audit doc!
+        rev_res = rt_inv.execute(wh, "StockMovementDoc.reverse", move_id="IN-HO-P1-B1", reason="批次错录重录")
+        assert rev_res.return_value == "REV-IN-HO-P1-B1"
+        rev_doc = rt_inv.osdk(wh).objects(StockMovementDoc).get("REV-IN-HO-P1-B1")
+        assert rev_doc.move_type == "red_reversal"
+        assert rev_doc.source_doc_id == "IN-HO-P1-B1"
+        assert rt_inv.osdk(wh).objects(SiteStockBalance).get("WH-1::SKU-P1").on_hand_qty == Decimal("35")
+
+        # Stock reservation & available-stock guard (35 on_hand, reserve 20 -> outbound 20 MUST be rejected!)
+        rt_inv.execute(wh, "InventoryControlService.reserve_stock", site_id="WH-1", sku_code="SKU-P1", qty=Decimal("20"))
+        rt_inv.execute(wh, "InventoryControlService.create_movement", move_id="OUT-OVER", move_type="outbound", sku_code="SKU-P1", qty=Decimal("20"), source_site_id="WH-1")
+        with pytest.raises(InvariantError) as exc_avail:
+            rt_inv.execute(wh, "StockMovementDoc.post", move_id="OUT-OVER")
+        assert exc_avail.value.code == "INSUFFICIENT_AVAILABLE_STOCK"
+        rt_inv.execute(wh, "InventoryControlService.release_reservation", site_id="WH-1", sku_code="SKU-P1", qty=Decimal("20"))
+        rt_inv.execute(wh, "StockMovementDoc.post", move_id="OUT-OVER")
+        assert rt_inv.osdk(wh).objects(SiteStockBalance).get("WH-1::SKU-P1").on_hand_qty == Decimal("15")
+    finally:
+        rt_inv.close()

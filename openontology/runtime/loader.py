@@ -106,20 +106,25 @@ def load_fresh_runtime_module(runtime_module: str) -> Any:
         has_rel_import = bool(pkg_parts) and bool(_RELATIVE_IMPORT_RE.search(src))
 
         # Purge sibling domain package caches under the same project package so runtime hot-reload sees edited domain/*.py
+        # Never split-purge core framework ``openontology`` or installed ``openontology_stdlib`` packages.
+        _PROTECTED_PREFIXES = ("openontology", "openontology_stdlib")
+        def _is_protected(pkg: str) -> bool:
+            return any(pkg == p or pkg.startswith(p + ".") for p in _PROTECTED_PREFIXES)
+
         purge_prefixes: list[str] = []
         if pkg_parts:
             parent_pkg = ".".join(pkg_parts)
-            if parent_pkg != "openontology" and not parent_pkg.startswith("openontology."):
+            if not _is_protected(parent_pkg):
                 purge_prefixes.append(parent_pkg)
             if len(pkg_parts) >= 2 and pkg_parts[-1] == "runtime":
                 sib_domain = ".".join((*pkg_parts[:-1], "domain"))
-                if sib_domain != "openontology" and not sib_domain.startswith("openontology."):
+                if not _is_protected(sib_domain):
                     purge_prefixes.append(sib_domain)
         elif abs_p.parent.name == "runtime" and (abs_p.parent.parent / "domain" / "__init__.py").is_file():
             sib_root_parts, sib_import_root = _detect_package_chain(abs_p.parent.parent / "domain" / "__init__.py")
             if sib_root_parts:
                 sib_dom_pkg = ".".join(sib_root_parts)
-                if sib_dom_pkg != "openontology" and not sib_dom_pkg.startswith("openontology."):
+                if not _is_protected(sib_dom_pkg):
                     purge_prefixes.append(sib_dom_pkg)
                     if str(sib_import_root) not in sys.path:
                         sys.path.append(str(sib_import_root))

@@ -56,8 +56,11 @@ onto.use(CarrierAgent)
 * **面向中国客户的纯中文图表与卡片标注**：为所有 `Entity`（类 docstring 首句）、`field(description="...")`、`@action` / `@op` / `@role` / `@invariant` / `ServiceInterface` / `AgentInterface` 写简明中文描述（如 `class RepairTicket(Entity): """报修工单：..."""`、`ticket_id: str = field(primary_key=True, description="工单编号")`），内核会自动将**全部四张确定性 Mermaid 图**（服务边界图、领域模型与红线图、状态流转图、泳道活动图）以及运行态卡片字段全部投影为纯中文。
 * **纯公开 `Service` 本体不需要伪造内部 `Role`**（`openontology_m0` 支持 `surface="public"` 直接调用公开服务）。
 
-## 标准闭环（Edit PIM -> Verify via MCP -> Brain Simulation -> Show Verbatim Mermaid）
-1. 盘点已有本体：调用 `openontology_builder` 的 `list_ontologies(root_dir="<cwd 绝对路径>")`；
+## 标准闭环（Reuse Stdlib -> Edit PIM -> Verify via MCP -> Brain Simulation -> Show Verbatim Mermaid）
+1. **盘点已有本体与标准本体库（优先复用，严禁重复造轮子）**：
+   - 调用 `openontology_builder` 的 `list_ontologies(root_dir="<cwd 绝对路径>")` 盘点当前工作区已有业务；
+   - 新建业务或扩充通用模块（主数据、进销存 O2C/P2P、多仓库存、生产 BOM、工单派单运维、用工薪酬、中国增值税/电子会计归档等）前，**必须先调用 `list_stdlib_packs()` 查看标准本体库（`openontology_stdlib`）**；
+   - 凡命中标准包的通用能力，优先通过 `from openontology_stdlib import compose_ontology` 菱形拼装底座，再以 `Ontology("<slug>", extends=(_base,), ...)` 仅编写企业专属增量伴生实体（1:1 `Ref[Parent]`）与专属红线，**不要从零手写通用单据/库存/发票**；
 2. 编写或修改 `<cwd>/<ontology_slug>/domain/<biz>_domain.py` 与 `<cwd>/<ontology_slug>/tests/test_<biz>_domain.py`（MCP 工具一律传**绝对路径**）；
 3. 调用 `check_pim_gates(module_path)` 确保 Gate 1/4/5/6 与 FSM 活性全绿；
 4. 调用 `inspect_ontology(module_path)` 按 `overview_brief.recommended_views` 原样输出人性化确定性 Mermaid 图；

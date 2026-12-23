@@ -36,12 +36,20 @@ def test_mcp_jsonrpc_protocol_and_tool_listing() -> None:
     b_tools = builder.handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
     assert {t["name"] for t in b_tools} == {
         "list_ontologies",
+        "list_stdlib_packs",
         "inspect_ontology",
         "check_pim_gates",
         "simulate_scenario",
         "run_brain_simulation",
         "run_domain_tests",
     }
+
+    stdlib_res = _rpc_call(builder, "list_stdlib_packs", {"layer": "L1"})
+    assert stdlib_res["ok"] is True
+    stdlib_data = stdlib_res["data"]
+    assert stdlib_data["available"] is True
+    assert stdlib_data["count"] >= 11
+    assert "compose_ontology" in stdlib_data["usage_snippet"]
 
     f_tools = fde.handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})["result"]["tools"]
     assert {t["name"] for t in f_tools} == {
@@ -301,7 +309,7 @@ def test_mcp_stdio_transport_subprocess() -> None:
     responses = [json.loads(line) for line in proc.stdout.strip().splitlines()]
     assert len(responses) == 2
     assert responses[0]["result"]["serverInfo"]["name"] == "openontology-builder-mcp"
-    assert len(responses[1]["result"]["tools"]) == 6
+    assert len(responses[1]["result"]["tools"]) == 7
 
 
 def test_regression_bug1_repeated_simulate_no_duplicate_index_in_both_modes(tmp_path: Path) -> None:

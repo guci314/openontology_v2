@@ -190,6 +190,32 @@ def resolve_and_execute_seed_steps(
         )
         sdk = runtime.osdk(actor)
         try:
+            is_readonly_svc = (
+                concrete_step.action not in runtime.ontology.actions
+                and "." in concrete_step.action
+            )
+            if is_readonly_svc:
+                svc_name, op_name = concrete_step.action.split(".", 1)
+                svc_spec = runtime.ontology.services.get(svc_name)
+                op_spec = svc_spec.ops.get(op_name) if svc_spec is not None else None
+                if op_spec is not None and op_spec.readonly:
+                    ro_val = runtime.call_readonly(actor, concrete_step.action, **concrete_step.params)
+                    ro_json = json_safe(ro_val)
+                    bindings = ro_json if isinstance(ro_json, dict) else {"value": ro_json}
+                    step_outputs.append(bindings)
+                    resolved_steps.append(concrete_step)
+                    log.append(
+                        {
+                            "step": idx,
+                            "action": concrete_step.action,
+                            "params": concrete_step.params,
+                            "ok": True,
+                            "readonly": True,
+                            "created": [],
+                            "bindings": bindings,
+                        }
+                    )
+                    continue
             res = sdk.actions.invoke(concrete_step.action, **concrete_step.params)
             res_dict = json_safe(res.model_dump(mode="json"))
             bindings, created_pairs = _extract_step_bindings(res_dict)

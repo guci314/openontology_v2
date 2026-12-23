@@ -30,6 +30,7 @@ from .l1 import (
     procure_to_pay,
     production_bom,
     public_treasury,
+    service_dispatch,
     workforce_payroll,
 )
 from .l2 import cn_e_archive, cn_vat_invoicing
@@ -337,6 +338,19 @@ def default_stdlib_registry() -> StdlibRegistry:
             depends_on=("party_catalog",),
             uses_protocols=("proto-clearing@1.0.0", "proto-fiscal@1.0.0"),
             tags=("capital", "equity", "cit", "dividend", "mvcs"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="service_dispatch",
+            layer="L1",
+            version="1.0.0",
+            ontology=service_dispatch,
+            module_path=str(base_dir / "l1" / "service_dispatch.py"),
+            description="标准服务派单与现场运维（Service Dispatch）：设备档案、报修工单、外勤派工改派与验收关单",
+            depends_on=("party_catalog",),
+            tags=("dispatch", "service", "field_ops", "ticket", "sla"),
             stability="draft",
         )
     )

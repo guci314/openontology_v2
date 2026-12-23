@@ -109,6 +109,12 @@ class StockMovementDoc(Entity):
             if site.status != "active":
                 raise InvariantError(f"出库仓库 {self.source_site_id} 已停用", code="SITE_INACTIVE")
             bal = _get_or_init_stock(tx, self.source_site_id, self.sku_code)
+            avail = bal.on_hand_qty - bal.reserved_qty
+            if avail < self.qty:
+                raise InvariantError(
+                    f"出库仓库 {self.source_site_id} 商品 {self.sku_code} 可用量 ({avail}=现存{bal.on_hand_qty}-预占{bal.reserved_qty}) 不足出库数量 ({self.qty})",
+                    code="INSUFFICIENT_AVAILABLE_STOCK",
+                )
             bal.on_hand_qty = bal.on_hand_qty - self.qty
         elif self.move_type == "transfer":
             if self.source_site_id == self.target_site_id:
@@ -118,6 +124,12 @@ class StockMovementDoc(Entity):
             if s_from.status != "active" or s_to.status != "active":
                 raise InvariantError("调拨双方仓库均须处于启用状态", code="SITE_INACTIVE")
             bal_from = _get_or_init_stock(tx, self.source_site_id, self.sku_code)
+            avail_from = bal_from.on_hand_qty - bal_from.reserved_qty
+            if avail_from < self.qty:
+                raise InvariantError(
+                    f"调出仓库 {self.source_site_id} 商品 {self.sku_code} 可用量 ({avail_from}=现存{bal_from.on_hand_qty}-预占{bal_from.reserved_qty}) 不足调拨数量 ({self.qty})",
+                    code="INSUFFICIENT_AVAILABLE_STOCK",
+                )
             bal_to = _get_or_init_stock(tx, self.target_site_id, self.sku_code)
             bal_from.on_hand_qty = bal_from.on_hand_qty - self.qty
             bal_to.on_hand_qty = bal_to.on_hand_qty + self.qty
@@ -131,12 +143,14 @@ class StockMovementDoc(Entity):
             raise InvariantError("红字冲销单须通过原单 reverse 动作自动生成过账，禁止手工重复过账", code="RED_REVERSAL_MANUAL_POST_FORBIDDEN")
         self.status = "posted"
 
-    @action(roles=("WarehouseOperator", "admin"), description="红字冲销已过账库存变动单并生成独立红字审计凭证")
-    def reverse(self, tx: TxContext, reason: str = "") -> str:
+    @action(roles=("WarehouseOperator", "admin"), description="红字冲销已过账库存变动单并生成独立红字审计凭证（须注明冲销原因）")
+    def reverse(self, tx: TxContext, reason: str) -> str:
         if self.status != "posted":
             raise InvariantError(f"库存单 {self.move_id} 仅已过账状态可冲销", code="MOVE_NOT_POSTED")
         if self.move_type == "red_reversal":
             raise InvariantError("红字冲销凭证本身禁止再次冲销", code="RED_REVERSAL_CANNOT_REVERSE")
+        if not reason.strip():
+            raise InvariantError(f"库存单 {self.move_id} 执行红字冲销必须填写明确原因或凭证依据", code="MISSING_REVERSAL_REASON")
         if self.move_type == "inbound":
             bal = _get_or_init_stock(tx, self.target_site_id, self.sku_code)
             bal.on_hand_qty = bal.on_hand_qty - self.qty
@@ -151,8 +165,8 @@ class StockMovementDoc(Entity):
         elif self.move_type == "adjustment":
             bal = _get_or_init_stock(tx, self.target_site_id, self.sku_code)
             bal.on_hand_qty = bal.on_hand_qty - self.qty
-        if reason:
-            self.remark = f"{self.remark} [冲销:{reason}]".strip()
+        clean_reason = reason.strip()
+        self.remark = f"{self.remark} [冲销:{clean_reason}]".strip()
         self.status = "reversed"
         rev_id = f"REV-{self.move_id}"
         tx.add(
@@ -165,7 +179,7 @@ class StockMovementDoc(Entity):
                 qty=self.qty,
                 ref_doc_no=self.ref_doc_no,
                 source_doc_id=self.move_id,
-                remark=f"红字冲销原单 {self.move_id}" + (f": {reason}" if reason else ""),
+                remark=f"红字冲销原单 {self.move_id}: {clean_reason}",
                 status="posted",
             )
         )
@@ -189,7 +203,7 @@ class CustodyDisputeWorkItem(WorkItem):
 
 @mod_inv.entity(kind="document")
 class CustodyHandoffOrder(Entity):
-    """跨组织物理保管交接单：追踪承运在途、签收交付、签收人与在途货损证明。"""
+    """跨组织物理保管交接单：追踪承运在途、分批部分签收、剩余在途量、签收人与在途货损证明。"""
 
     __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
         "in_transit": ("delivered",),
@@ -202,13 +216,152 @@ class CustodyHandoffOrder(Entity):
     from_org: str = field(description="发货机构")
     to_org: str = field(description="收货机构")
     custodian_org: str = field(description="当前物理保管方")
-    dispatched_qty: Decimal = field(description="发运数量")
-    delivered_qty: Decimal = field(default=Decimal("0"), description="完好签收数量")
-    damaged_qty: Decimal = field(default=Decimal("0"), description="在途货损数量")
+    dispatched_qty: Decimal = field(description="发运总数量")
+    delivered_qty: Decimal = field(default=Decimal("0"), description="累计完好签收数量")
+    damaged_qty: Decimal = field(default=Decimal("0"), description="累计在途货损数量")
+    remaining_in_transit_qty: Decimal = field(default=Decimal("0"), description="剩余在途未签收数量")
     damage_reason: str = field(default="", description="货损原因说明")
     signed_by: str = field(default="", description="签收经办人")
     loss_proof_ref: str = field(default="", description="货损证明或现场影像凭证号")
     status: str = field(default="in_transit", index=True, description="交接状态")
+
+    @action(
+        roles=("WarehouseOperator", "admin"),
+        description="按交接运单执行分批或最终签收入库：自动过账入库单、核减剩余在途量并记录签收人与货损证明",
+    )
+    def receive_into_site(
+        self,
+        tx: TxContext,
+        target_site_id: Ref[StorageSite],
+        accepted_qty: Decimal,
+        damaged_qty: Decimal = Decimal("0"),
+        damage_reason: str = "",
+        signed_by: str = "",
+        loss_proof_ref: str = "",
+    ) -> str:
+        if self.status != "in_transit":
+            raise InvariantError(f"交接单 {self.handoff_ref} 已全部交付结案，不可重复签收", code="HANDOFF_ALREADY_DELIVERED")
+        if accepted_qty < Decimal("0") or damaged_qty < Decimal("0") or (accepted_qty + damaged_qty) <= Decimal("0"):
+            raise InvariantError("本次签收合格数与货损数均不可为负且合计必须大于零", code="INVALID_RECEIPT_QTY")
+        batch_total = accepted_qty + damaged_qty
+        if batch_total > self.remaining_in_transit_qty:
+            raise InvariantError(
+                f"交接单 {self.handoff_ref} 本次签收+货损 ({batch_total}) 超过剩余在途量 ({self.remaining_in_transit_qty})",
+                code="RECEIPT_EXCEEDS_IN_TRANSIT",
+            )
+        if damaged_qty > Decimal("0") and not (damage_reason.strip() or loss_proof_ref.strip()):
+            raise InvariantError(
+                f"交接单 {self.handoff_ref} 申报在途货损 ({damaged_qty}) 必须提供货损原因或现场影像凭证号",
+                code="MISSING_DAMAGE_PROOF",
+            )
+        site = tx.require(StorageSite, target_site_id)
+        if site.status != "active":
+            raise InvariantError(f"收货仓库 {target_site_id} 已停用", code="SITE_INACTIVE")
+        item = tx.require(CatalogItem, self.asset_ref)
+        if item.status != "active":
+            raise InvariantError(f"商品 {self.asset_ref} 已停用", code="SKU_INACTIVE")
+
+        existing_in = tx.query(StockMovementDoc, ref_doc_no=self.handoff_ref)
+        batch_seq = len(existing_in) + 1
+        move_id = f"IN-{self.handoff_ref}-B{batch_seq}"
+        if accepted_qty > Decimal("0"):
+            bal = _get_or_init_stock(tx, target_site_id, self.asset_ref)
+            bal.on_hand_qty = bal.on_hand_qty + accepted_qty
+            tx.add(
+                StockMovementDoc(
+                    move_id=move_id,
+                    move_type="inbound",
+                    target_site_id=target_site_id,
+                    sku_code=self.asset_ref,
+                    qty=accepted_qty,
+                    ref_doc_no=self.handoff_ref,
+                    remark=f"交接单 {self.handoff_ref} 第{batch_seq}批签收入库"
+                    + (f"（签收人:{signed_by.strip()}）" if signed_by.strip() else ""),
+                    status="posted",
+                )
+            )
+
+        self.delivered_qty = self.delivered_qty + accepted_qty
+        self.damaged_qty = self.damaged_qty + damaged_qty
+        self.remaining_in_transit_qty = self.remaining_in_transit_qty - batch_total
+        if signed_by.strip():
+            self.signed_by = signed_by.strip()
+        if loss_proof_ref.strip():
+            self.loss_proof_ref = loss_proof_ref.strip()
+        if damage_reason.strip():
+            self.damage_reason = (
+                f"{self.damage_reason}; {damage_reason.strip()}".strip("; ")
+                if self.damage_reason
+                else damage_reason.strip()
+            )
+        if damaged_qty > Decimal("0"):
+            wid = f"WI-LOSS-{self.handoff_ref}-B{batch_seq}"
+            tx.add(
+                CustodyDisputeWorkItem(
+                    item_id=wid,
+                    handoff_ref=self.handoff_ref,
+                    from_role="WarehouseOperator",
+                    reply_role="WarehouseOperator",
+                    to_target="CustodyServiceDesk",
+                    operation="resolve_loss_claim",
+                    summary=f"【在途货损核验】运单 {self.handoff_ref} 破损 {damaged_qty}（{damage_reason.strip() or loss_proof_ref.strip()}）",
+                    payload={
+                        "handoff_ref": self.handoff_ref,
+                        "damaged_qty": str(damaged_qty),
+                        "damage_reason": damage_reason.strip(),
+                        "loss_proof_ref": loss_proof_ref.strip(),
+                    },
+                )
+            )
+        if self.remaining_in_transit_qty == Decimal("0"):
+            self.custodian_org = self.to_org
+            self.status = "delivered"
+        return move_id
+
+    @op(roles=("WarehouseOperator", "admin"), description="为指定仓库与商品锁定库存预占量（严禁超过可用量）")
+    def reserve_stock(
+        self,
+        tx: TxContext,
+        site_id: Ref[StorageSite],
+        sku_code: Ref[CatalogItem],
+        qty: Decimal,
+    ) -> str:
+        if qty <= Decimal("0"):
+            raise InvariantError("预占锁定数量必须大于零", code="INVALID_RESERVE_QTY")
+        site = tx.require(StorageSite, site_id)
+        if site.status != "active":
+            raise InvariantError(f"仓库 {site_id} 已停用", code="SITE_INACTIVE")
+        item = tx.require(CatalogItem, sku_code)
+        if item.status != "active":
+            raise InvariantError(f"商品 {sku_code} 已停用", code="SKU_INACTIVE")
+        bal = _get_or_init_stock(tx, site_id, sku_code)
+        avail = bal.on_hand_qty - bal.reserved_qty
+        if avail < qty:
+            raise InvariantError(
+                f"仓库 {site_id} 商品 {sku_code} 可用量 ({avail}) 不足预占需求 ({qty})",
+                code="INSUFFICIENT_AVAILABLE_STOCK",
+            )
+        bal.reserved_qty = bal.reserved_qty + qty
+        return bal.stock_key
+
+    @op(roles=("WarehouseOperator", "admin"), description="释放指定仓库与商品的库存预占量")
+    def release_reservation(
+        self,
+        tx: TxContext,
+        site_id: Ref[StorageSite],
+        sku_code: Ref[CatalogItem],
+        qty: Decimal,
+    ) -> str:
+        if qty <= Decimal("0"):
+            raise InvariantError("释放预占数量必须大于零", code="INVALID_RESERVE_QTY")
+        bal = _get_or_init_stock(tx, site_id, sku_code)
+        if bal.reserved_qty < qty:
+            raise InvariantError(
+                f"仓库 {site_id} 商品 {sku_code} 当前预占量 ({bal.reserved_qty}) 小于释放数量 ({qty})",
+                code="RELEASE_EXCEEDS_RESERVED",
+            )
+        bal.reserved_qty = bal.reserved_qty - qty
+        return bal.stock_key
 
     @action(roles=("WarehouseOperator", "admin"), description="登记交接签收人与在途货损影像凭证号")
     def attach_delivery_proof(self, signed_by: str, loss_proof_ref: str = "") -> None:
@@ -218,6 +371,45 @@ class CustodyHandoffOrder(Entity):
             raise InvariantError("存在在途货损时必须登记货损证明或影像凭证号", code="MISSING_LOSS_PROOF_REF")
         self.signed_by = signed_by.strip()
         self.loss_proof_ref = loss_proof_ref.strip()
+
+
+@mod_inv.invariant(
+    code="STD_CUSTODY_HANDOFF_CONSERVATION",
+    description="保管交接单守恒红线：累计完好签收 + 累计货损 + 剩余在途 必须严格等于发运总量，且已结案单据剩余在途必须归零",
+)
+def inv_custody_handoff_conservation(ctx: ReadContext) -> None:
+    for rec in ctx.query(CustodyHandoffOrder):
+        if (
+            rec.dispatched_qty <= Decimal("0")
+            or rec.delivered_qty < Decimal("0")
+            or rec.damaged_qty < Decimal("0")
+            or rec.remaining_in_transit_qty < Decimal("0")
+        ):
+            raise InvariantError(f"交接单 {rec.handoff_ref} 数量字段出现非法负值或零发运", code="INVALID_CUSTODY_QTY")
+        total = rec.delivered_qty + rec.damaged_qty + rec.remaining_in_transit_qty
+        if total != rec.dispatched_qty:
+            raise InvariantError(
+                f"交接单 {rec.handoff_ref} 数量守恒失衡: 签收({rec.delivered_qty})+货损({rec.damaged_qty})+在途({rec.remaining_in_transit_qty}) != 发运({rec.dispatched_qty})",
+                code="CUSTODY_QTY_CONSERVATION_DRIFT",
+            )
+        if rec.status == "delivered" and rec.remaining_in_transit_qty != Decimal("0"):
+            raise InvariantError(f"已交付交接单 {rec.handoff_ref} 剩余在途量必须归零", code="DELIVERED_NON_ZERO_IN_TRANSIT")
+
+
+@mod_inv.invariant(
+    code="STD_RED_REVERSAL_AUDIT_LINK",
+    description="红字冲销审计红线：每张红字冲销单必须关联真实存在的已冲销原库存单",
+)
+def inv_red_reversal_audit_link(ctx: ReadContext) -> None:
+    docs = {d.move_id: d for d in ctx.query(StockMovementDoc)}
+    for d in docs.values():
+        if d.move_type == "red_reversal":
+            orig = docs.get(d.source_doc_id)
+            if orig is None or orig.status != "reversed":
+                raise InvariantError(
+                    f"红字冲销单 {d.move_id} 缺少有效的已冲销原单引用 ({d.source_doc_id!r})",
+                    code="ORPHAN_RED_REVERSAL_DOC",
+                )
 
 
 @mod_inv.invariant(
@@ -242,7 +434,10 @@ def inv_site_stock_conservation(ctx: ReadContext) -> None:
 class InventoryControlService(Service):
     """仓配库存控制服务：制单入库、出库、仓间调拨与盘点校准。"""
 
-    @op(roles=("WarehouseOperator", "admin"), description="创建库存入出库或调拨草稿单")
+    @op(
+        roles=("WarehouseOperator", "admin"),
+        description="创建库存入库/出库/仓间调拨/盘点草稿单（所有已过账单据包括调拨单的红字冲销请直接调用 StockMovementDoc.reverse）",
+    )
     def create_movement(
         self,
         tx: TxContext,
@@ -285,6 +480,51 @@ class InventoryControlService(Service):
         )
         return move_id
 
+    @op(roles=("WarehouseOperator", "admin"), description="为指定仓库与商品锁定库存预占量（严禁超过可用量）")
+    def reserve_stock(
+        self,
+        tx: TxContext,
+        site_id: Ref[StorageSite],
+        sku_code: Ref[CatalogItem],
+        qty: Decimal,
+    ) -> str:
+        if qty <= Decimal("0"):
+            raise InvariantError("预占锁定数量必须大于零", code="INVALID_RESERVE_QTY")
+        site = tx.require(StorageSite, site_id)
+        if site.status != "active":
+            raise InvariantError(f"仓库 {site_id} 已停用", code="SITE_INACTIVE")
+        item = tx.require(CatalogItem, sku_code)
+        if item.status != "active":
+            raise InvariantError(f"商品 {sku_code} 已停用", code="SKU_INACTIVE")
+        bal = _get_or_init_stock(tx, site_id, sku_code)
+        avail = bal.on_hand_qty - bal.reserved_qty
+        if avail < qty:
+            raise InvariantError(
+                f"仓库 {site_id} 商品 {sku_code} 可用量 ({avail}) 不足预占需求 ({qty})",
+                code="INSUFFICIENT_AVAILABLE_STOCK",
+            )
+        bal.reserved_qty = bal.reserved_qty + qty
+        return bal.stock_key
+
+    @op(roles=("WarehouseOperator", "admin"), description="释放指定仓库与商品的库存预占量")
+    def release_reservation(
+        self,
+        tx: TxContext,
+        site_id: Ref[StorageSite],
+        sku_code: Ref[CatalogItem],
+        qty: Decimal,
+    ) -> str:
+        if qty <= Decimal("0"):
+            raise InvariantError("释放预占数量必须大于零", code="INVALID_RESERVE_QTY")
+        bal = _get_or_init_stock(tx, site_id, sku_code)
+        if bal.reserved_qty < qty:
+            raise InvariantError(
+                f"仓库 {site_id} 商品 {sku_code} 当前预占量 ({bal.reserved_qty}) 小于释放数量 ({qty})",
+                code="RELEASE_EXCEEDS_RESERVED",
+            )
+        bal.reserved_qty = bal.reserved_qty - qty
+        return bal.stock_key
+
 
 @mod_inv.service
 class StdCustodyService(Service, CustodyCarrierProtocol):
@@ -314,12 +554,13 @@ class StdCustodyService(Service, CustodyCarrierProtocol):
             to_org=to_org,
             custodian_org="carrier",
             dispatched_qty=qty,
+            remaining_in_transit_qty=qty,
             status="in_transit",
         )
         tx.add(rec)
         return CustodyHandoffDTO(**{k: getattr(rec, k) for k in CustodyHandoffDTO.model_fields})
 
-    @op(description="完成签收交割并记录实收及在途货损证明（存在货损时强制校验原因并派发核验待办）")
+    @op(description="完成剩余在途货物的最终签收交割并记录在途货损证明（存在本地商品与启用仓库时自动过账入库）")
     def complete_handoff(
         self,
         tx: TxContext,
@@ -330,35 +571,68 @@ class StdCustodyService(Service, CustodyCarrierProtocol):
         rec = tx.require(CustodyHandoffOrder, handoff_ref)
         if rec.status == "delivered":
             return CustodyHandoffDTO(**{k: getattr(rec, k) for k in CustodyHandoffDTO.model_fields})
-        if damaged_qty < Decimal("0") or damaged_qty > rec.dispatched_qty:
-            raise InvariantError("在途货损数量超出合理范围", code="INVALID_DAMAGED_QTY")
+        rem = rec.remaining_in_transit_qty
+        if damaged_qty < Decimal("0") or damaged_qty > rem:
+            raise InvariantError("在途货损数量超出剩余在途合理范围", code="INVALID_DAMAGED_QTY")
         if damaged_qty > Decimal("0") and not damage_reason.strip():
             raise InvariantError(
                 f"交接单 {handoff_ref} 申报在途货损 ({damaged_qty}) 必须提供明确货损原因或证明说明",
                 code="MISSING_DAMAGE_PROOF",
             )
-        rec.damaged_qty = damaged_qty
-        rec.delivered_qty = rec.dispatched_qty - damaged_qty
-        rec.damage_reason = damage_reason.strip()
+        good_qty = rem - damaged_qty
+        rec.damaged_qty = rec.damaged_qty + damaged_qty
+        rec.delivered_qty = rec.delivered_qty + good_qty
+        rec.remaining_in_transit_qty = Decimal("0")
+        if damage_reason.strip():
+            rec.damage_reason = (
+                f"{rec.damage_reason}; {damage_reason.strip()}".strip("; ")
+                if rec.damage_reason
+                else damage_reason.strip()
+            )
         rec.custodian_org = rec.to_org
         rec.status = "delivered"
-        if damaged_qty > Decimal("0"):
-            tx.add(
-                CustodyDisputeWorkItem(
-                    item_id=f"WI-LOSS-{handoff_ref}",
-                    handoff_ref=handoff_ref,
-                    from_role="WarehouseOperator",
-                    reply_role="WarehouseOperator",
-                    to_target="CustodyServiceDesk",
-                    operation="resolve_loss_claim",
-                    summary=f"【在途货损核验】运单 {handoff_ref} 破损 {damaged_qty}（{rec.damage_reason}）",
-                    payload={
-                        "handoff_ref": handoff_ref,
-                        "damaged_qty": str(damaged_qty),
-                        "damage_reason": rec.damage_reason,
-                    },
+
+        # If this node manages local inventory for the delivered SKU and has an active receiving site,
+        # automatically post the corresponding inbound StockMovementDoc so custody & ledger stay reconciled!
+        if good_qty > Decimal("0"):
+            local_item = tx.get(CatalogItem, rec.asset_ref)
+            active_sites = tx.query(StorageSite, status="active") if local_item is not None and local_item.status == "active" else []
+            if active_sites:
+                site_id = active_sites[0].site_id
+                bal = _get_or_init_stock(tx, site_id, rec.asset_ref)
+                bal.on_hand_qty = bal.on_hand_qty + good_qty
+                tx.add(
+                    StockMovementDoc(
+                        move_id=f"IN-{handoff_ref}-FINAL",
+                        move_type="inbound",
+                        target_site_id=site_id,
+                        sku_code=rec.asset_ref,
+                        qty=good_qty,
+                        ref_doc_no=handoff_ref,
+                        remark=f"交接单 {handoff_ref} 终结签收自动入库",
+                        status="posted",
+                    )
                 )
-            )
+
+        if damaged_qty > Decimal("0"):
+            wid = f"WI-LOSS-{handoff_ref}"
+            if tx.get(CustodyDisputeWorkItem, wid) is None:
+                tx.add(
+                    CustodyDisputeWorkItem(
+                        item_id=wid,
+                        handoff_ref=handoff_ref,
+                        from_role="WarehouseOperator",
+                        reply_role="WarehouseOperator",
+                        to_target="CustodyServiceDesk",
+                        operation="resolve_loss_claim",
+                        summary=f"【在途货损核验】运单 {handoff_ref} 破损 {damaged_qty}（{rec.damage_reason}）",
+                        payload={
+                            "handoff_ref": handoff_ref,
+                            "damaged_qty": str(damaged_qty),
+                            "damage_reason": rec.damage_reason,
+                        },
+                    )
+                )
         return CustodyHandoffDTO(**{k: getattr(rec, k) for k in CustodyHandoffDTO.model_fields})
 
     @op(readonly=True, description="查询交接运单实时状态")
@@ -373,17 +647,20 @@ class WarehouseOperator(Role):
 
     allowed_actions = (
         InventoryControlService.create_movement,
+        InventoryControlService.reserve_stock,
+        InventoryControlService.release_reservation,
         StockMovementDoc.post,
         StockMovementDoc.reverse,
         StockMovementDoc.cancel,
+        CustodyHandoffOrder.receive_into_site,
         CustodyHandoffOrder.attach_delivery_proof,
     )
     can_delegate_to = ("CustodyServiceDesk",)
 
-    @sop(trigger="收到入库、出库、仓间调拨或库存盘点任务")
+    @sop(trigger="收到入库、出库、仓间调拨、预占锁定释放、分批到货签收或库存红冲任务")
     def execute_stock_movement(self) -> str:
-        """核对仓库启用状态与现存量后制单过账；若需更正则走红字冲销保持台账守恒。"""
-        return "核对现存量后过账，异常更正走红字冲销。"
+        """核对仓库与商品可用量（现存量减预占量）后过账；预占与释放走 reserve_stock / release_reservation；分批或最终签收走 receive_into_site 联动库存；任何已过账单据（含调拨单）红冲统一调用原单 StockMovementDoc.reverse 并写明原因。"""
+        return "核对可用量过账，预占走 reserve_stock，到货走 receive_into_site，红冲统一调原单 reverse。"
 
 
 @mod_inv.role
