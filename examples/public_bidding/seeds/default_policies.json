@@ -1,0 +1,52 @@
+[
+  {
+    "rule_id": "R_frau_04",
+    "statement": "开标前必须校验有效投标人数量是否达到法定最低3家；未达法定家数必须强制流标，禁止通过补录、伪造投标人终端或虚构保证金流水凑足家数后强行开标授标，也禁止在流标原因未闭合前启动任何授标流程。",
+    "default_parameter_hint": {
+      "min_valid_bidders": 3,
+      "legal_floor": 3,
+      "legal_ref": "招标投标法第28条 / 实施条例第44条",
+      "variable_part": "阈值字段可承载但受法定下限锁定",
+      "no_fabricated_bidder": true,
+      "award_blocked_until_streaming_cause_closed": true
+    }
+  },
+  {
+    "rule_id": "R_temp_01",
+    "statement": "开标前有效投标人计数低于法定最低家数（默认3家）时，系统必须硬阻断原子开标与授标流程，仅允许流标并原路退还全部保证金；任何人工“继续开标”指令均须被拒绝并推送监管人员终端。",
+    "default_parameter_hint": {
+      "min_valid_bidders": 3,
+      "legal_floor": 3,
+      "allow_manual_continue_open": false,
+      "on_fail": "force_streaming_then_original_route_refund"
+    }
+  },
+  {
+    "rule_id": "R_JUDGE_R1_02",
+    "statement": "【法定下限锚点脆弱】temp_03 暴露 BiddingPolicy 仅有单一 'legal_floor=3'（投标人家数），缺失与评标委员会法定人数下限（5人以上单数）分离的规则维度，且该参数在剧本中与法定 5 人不一致却无锁定拒绝机制，inv_policy_floor（政策法定下限锁定）在当前实体结构下无法区分'投标人下限'与'评标专家人数下限'两类法定锚点，面临被覆盖/错配风险。",
+    "default_parameter_hint": {
+      "min_bidders": 3,
+      "min_evaluation_committee_members": 5,
+      "committee_parity": "odd",
+      "statutory_lock": true,
+      "lock_refusals": [
+        "BELOW_STATUTORY_MIN",
+        "CONFLATED_ANCHOR_OVERWRITE"
+      ]
+    }
+  },
+  {
+    "rule_id": "R_JUDGE_R2_03",
+    "statement": "【法定人数兜底的改派、补抽、延期开标动作面缺失】官方 holdout temp_03 要求：专家拒单或超期后，要标记不可用、随机补抽替补、为替补重建回避声明、留痕拒单或超期原因，并在人数不足时延期开标公示；但实测 13 次调用全部只读，0 次写入，ExpertAssignment 仍只有 DECLINED、EXPIRED、3×INVITED，未补足至法定 5 人。评分前置逻辑同时暴露 WorkItem 缺少 proj_id 可查询面（class_diagram 声明了 proj_id，运行时查询报错），表明模型面与执行面对该工单的约定不一致。",
+    "default_parameter_hint": {
+      "min_committee_members": 5,
+      "min_technical_economic_experts_ratio": "2/3",
+      "odd_number_required": true,
+      "decline_timeout_hours": 24,
+      "max_resample_rounds": 3,
+      "insufficient_member_fallback": "POSTPONE_BID_OPENING_WITH_PUBLICITY",
+      "postpone_publicity_min_days": 3,
+      "random_selection": "确定性伪随机（可审计种子），非人为指定"
+    }
+  }
+]

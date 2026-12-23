@@ -3270,3 +3270,120 @@ test("Round v4 M2 UI ratchets: per-session focus_seq zero stuck switching, quant
   assert.ok(compCall);
   assert.deepEqual(compCall.arguments.result_payload, { accepted: true });
 });
+
+test("Identity Switcher browseability: shows zero-actor roles directly, loads target ontology roster on switch, and surfaces directory error", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  let failDirectory = false;
+  const bridge = {
+    canSendMessage: () => true,
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "world_ops" && req.arguments.op === "identity_directory") {
+        if (failDirectory) {
+          return {
+            structuredContent: { ok: false, error: "INVALID_PARAMS", message: "stale server" },
+            content: [{ type: "text", text: JSON.stringify({ ok: false, error: "INVALID_PARAMS", message: "stale server" }) }],
+            isError: true,
+          };
+        }
+        if (req.arguments.session_id === "s_fac") {
+          return wrapToolResult({
+            switcher_mode: "directory",
+            roster: {
+              ontology: "facility_repair",
+              ontology_label: "园区设施报修",
+              mode: "live",
+              world_id: "live",
+              internal_roles: [
+                {
+                  role: "DispatcherRole",
+                  role_label: "物业调度员",
+                  surface: "role",
+                  pool_pending: 0,
+                  total_pending: 0,
+                  actors: [],
+                  default_actor: { actor_id: "m0:DispatcherRole", display_name: "物业调度员（通用视角）", role: "DispatcherRole", role_label: "物业调度员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: true },
+                },
+              ],
+              external_organs: [],
+            },
+          });
+        }
+        return wrapToolResult({
+          switcher_mode: "directory",
+          roster: {
+            ontology: "huaxia_erp",
+            ontology_label: "华夏进销存",
+            mode: "live",
+            world_id: "live",
+            internal_roles: [
+              {
+                role: "OperationsManager",
+                role_label: "运营主管",
+                surface: "role",
+                pool_pending: 0,
+                total_pending: 0,
+                actors: [{ actor_id: "human:ops_chen", display_name: "陈主管", role: "OperationsManager", role_label: "运营主管", surface: "role", rls_tags: {}, personal_pending: 0, is_default: false }],
+                default_actor: { actor_id: "m0:OperationsManager", display_name: "运营主管（通用视角）", role: "OperationsManager", role_label: "运营主管", surface: "role", rls_tags: {}, personal_pending: 0, is_default: true },
+              },
+              {
+                role: "WarehouseKeeper",
+                role_label: "仓库管理员",
+                surface: "role",
+                pool_pending: 0,
+                total_pending: 0,
+                actors: [],
+                default_actor: { actor_id: "m0:WarehouseKeeper", display_name: "仓库管理员（通用视角）", role: "WarehouseKeeper", role_label: "仓库管理员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: true },
+              },
+            ],
+            external_organs: [],
+          },
+        });
+      }
+      return wrapToolResult({ ok: true, data: {} });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        { session_id: "s_ops", ontology: "huaxia_erp", ontology_label: "华夏进销存", role: "OperationsManager", role_label: "运营主管", surface: "role", actor_id: "human:ops_chen", display_name: "陈主管", mode: "live", world_id: "live" },
+        { session_id: "s_fac", ontology: "facility_repair", ontology_label: "园区设施报修", role: "DispatcherRole", role_label: "物业调度员", surface: "role", actor_id: "human:ldh", display_name: "刘德华", mode: "live", world_id: "live" },
+      ],
+      card: {
+        schema: "oo.card/v1", card_type: "role", card_id: "c_browse", ontology: "huaxia_erp", session_id: "s_ops", mode: "live",
+        clock_now: "2026-12-23T06:00:00Z", actor: { actor_id: "human:ops_chen", display_name: "陈主管", role: "OperationsManager", rls_tags: {} },
+        title: "运营主管 · 上岗工作台", payload: { role: { name: "OperationsManager", sops: [] }, inbox: { open_count: 0, items: [] }, shortcuts: { write_ops: [], readonly_ops: [], entities: [] } }, interactions: [],
+      },
+    })
+  );
+
+  // 1. Opening switcher fetches roster and renders zero-actor role (仓库管理员) directly under 内部岗位
+  await root.querySelector('[data-oo-switcher-toggle="1"]').dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  const pop1 = root.querySelector('[data-oo-switcher-popover="1"]').textContent;
+  assert.match(pop1, /运营主管（1 人）/);
+  assert.match(pop1, /仓库管理员（通用岗位）/);
+  assert.match(pop1, /仓库管理员（通用视角）/);
+
+  // 2. Switching 业务 dropdown loads target ontology roster immediately
+  const ontoSel = root.querySelector('[data-oo-switcher-ontology="1"]');
+  ontoSel.value = "facility_repair";
+  await ontoSel.dispatch("change");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(calls.some((c) => c.name === "world_ops" && c.arguments.op === "identity_directory" && c.arguments.session_id === "s_fac"));
+  const pop2 = root.querySelector('[data-oo-switcher-popover="1"]').textContent;
+  assert.match(pop2, /物业调度员（通用岗位）/);
+
+  // 3. When backend rejects identity_directory (stale server), visible Chinese notice is shown instead of silent blank
+  failDirectory = true;
+  ctrl.state.identityRoster = null;
+  ctrl.state._switcherOpen = false;
+  await root.querySelector('[data-oo-switcher-toggle="1"]').dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  const errEl = root.querySelector('[data-oo-switcher-error="1"]');
+  assert.ok(errEl, "expected visible warning when identity_directory fails");
+  assert.match(errEl.textContent, /未能拉取完整岗位与人员名录/);
+});

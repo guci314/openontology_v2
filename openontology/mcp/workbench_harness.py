@@ -208,8 +208,17 @@ window.addEventListener("message", async (ev) => {
       if (toolArgs.session_id) {
         const matched = Object.values(SCENARIOS).find((sc) => sc.session_id === toolArgs.session_id);
         if (matched && matched.key !== currentScenarioKey) { currentScenarioKey = matched.key; renderTabs(); }
+        else if (!matched && currentScenarioKey) { currentScenarioKey = ""; renderTabs(); }
       }
       const result = await rpcCallTool(msg.params.name, toolArgs);
+      if (msg.params.name === "open_session") {
+        const newSid = result && result.structuredContent && result.structuredContent.data && result.structuredContent.data.session_id;
+        if (newSid) {
+          const matchedNew = Object.values(SCENARIOS).find((sc) => sc.session_id === newSid);
+          currentScenarioKey = matchedNew ? matchedNew.key : "";
+          renderTabs();
+        }
+      }
       frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result }, TARGET_ORIGIN);
     } catch (err) {
       frame.contentWindow.postMessage(
@@ -300,7 +309,7 @@ def _discover_personas(
             by_target.setdefault(rec.target_name, []).append(rec)
 
         specs: list[tuple[str, str, dict[str, Any]]] = []
-        last_role_spec: tuple[str, str, str] | None = None
+        first_role_spec: tuple[str, str, str] | None = None
         organ_specs: list[tuple[str, str, str]] = []
         for rname, rspec in onto.roles.items():
             if rspec.public:
@@ -311,7 +320,8 @@ def _discover_personas(
             who = actor_recs[0].display_name if actor_recs else r_label
             tab_label = f"{r_label} · {who}" if who != r_label else r_label
             specs.append((f"role_{rname}", tab_label, {"surface": "role", "role": rname, "actor_id": actor_id, "mode": "live"}))
-            last_role_spec = (rname, tab_label, actor_id)
+            if first_role_spec is None:
+                first_role_spec = (rname, tab_label, actor_id)
 
         for aname, aspec in onto.agent_interfaces.items():
             if aspec.trust != "organ":
@@ -327,8 +337,8 @@ def _discover_personas(
         if any(s.public for s in onto.services.values()):
             specs.append(("public_portal", "对外公开服务台", {"surface": "public", "actor_id": "external:visitor_01", "mode": "live"}))
 
-        if last_role_spec is not None:
-            rname, tab_label, actor_id = last_role_spec
+        if first_role_spec is not None:
+            rname, tab_label, actor_id = first_role_spec
             sb_role_key = f"sandbox_{rname}"
             specs.append((sb_role_key, f"{tab_label}（沙盘演练）", {"surface": "role", "role": rname, "actor_id": actor_id, "mode": "sandbox"}))
             for aname, albl, a_aid in organ_specs:

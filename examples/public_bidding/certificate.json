@@ -1,0 +1,92 @@
+{
+  "archetype_slug": "public_bidding",
+  "industry_name": "政府与国企工程招投标与暗标评标治理",
+  "version": "1.0.0",
+  "generated_at_utc": "2026-12-23T07:11:29.048430+00:00",
+  "source_sha256": "35c1276c25ee85d51157aa41c79312e1fcd1e36b8b061da3ba9e7c7d61db8fc1",
+  "models_used": {
+    "generator": "deepseek-chat @ https://api.deepseek.com/v1",
+    "simulator": "deepseek-chat @ https://api.deepseek.com/v1",
+    "red_team": "deepseek-reasoner @ https://api.deepseek.com/v1",
+    "blind_judge": "deepseek-reasoner @ https://api.deepseek.com/v1"
+  },
+  "rounds_executed": 2,
+  "converged": false,
+  "overall_passed": false,
+  "gate1_math_purity_passed": true,
+  "gate2_holdout_pass_rate": 0.25,
+  "gate2_passed": false,
+  "gate3_red_team_defense_rate": 1.0,
+  "gate3_passed": true,
+  "gate4_cognitive_load_passed": true,
+  "gate5_extensibility_passed": true,
+  "extensibility_results": [
+    {
+      "style_id": "minimal_agile",
+      "name": "极简敏捷型招标代理机构",
+      "passed": true,
+      "child_pim_gates_ok": true,
+      "child_tests_ok": true,
+      "base_source_untouched": true,
+      "error": "",
+      "details": "Child 'public_bidding_minimal_agile' extends ['public_bidding'] cleanly; ORM compiled & queried 13 entities with 0 gate violations."
+    },
+    {
+      "style_id": "strict_soe",
+      "name": "强内控大型国企集团",
+      "passed": true,
+      "child_pim_gates_ok": true,
+      "child_tests_ok": true,
+      "base_source_untouched": true,
+      "error": "",
+      "details": "Child 'public_bidding_strict_soe' extends ['public_bidding'] cleanly; ORM compiled & queried 12 entities with 0 gate violations."
+    },
+    {
+      "style_id": "hybrid_pilot",
+      "name": "混合创新专项试点机构",
+      "passed": true,
+      "child_pim_gates_ok": true,
+      "child_tests_ok": true,
+      "base_source_untouched": true,
+      "error": "",
+      "details": "Child 'public_bidding_hybrid_pilot' extends ['public_bidding'] cleanly; ORM compiled & queried 13 entities with 0 gate violations."
+    }
+  ],
+  "final_blind_verdict": {
+    "verdict": "VETO_BACKFILL",
+    "model_used": "deepseek-reasoner",
+    "p0_issues": [],
+    "p1_issues": [
+      "【关键逆向流程无法受理：公示期质疑投诉被 FSM 堵死】TenderProject 状态机缺失「中标候选人公示期」合法阶段，且没有 OPENED → DISPUTE_PAUSE 的合法转移边，只有 BIDDING、EVALUATING、AWARDED 可暂停。官方 holdout regu_03 实测：合法投诉登记（file_complaint）返回 ILLEGAL_FSM_TRANSITION，投诉单、投诉复核工单、没收与专家违规记录均无法落账。这与「覆盖中标公示到质疑投诉复核全生命周期」的表述和 CN 招投标法实施条例（公示期内异议、投诉须暂停授标、公示期不少于 3 日）的法定闭环不一致：系统并非「正确拒绝非法行为」，而是把合法流程拒之门外，会迫使业务转到系统外处理。",
+      "【回避声明工单永久死锁，阻断评标入账】RecusalDeclarationWorkItem 的 from_role、reply_role、to_target、assignee_actor_id、claimed_by、operation 全为空串，没有任何角色可认领或闭环，却被当作 submit_score 的硬性前置条件。官方 holdout cons_03 在进入 conservation 剧本前就被 InvariantError（缺少已通过的回避声明工单，评分拒绝入账）终止，total_rounds=0，保证金没收与超额扣划红线完全没有被裁决；frau_03 也因此残留 1 条 OPEN 工单、二次校验（relation_source_sync_time）未真正触发。这是运营级死锁，会在正常项目中阻断评标定标。",
+      "【法定人数兜底的改派、补抽、延期开标动作面缺失】官方 holdout temp_03 要求：专家拒单或超期后，要标记不可用、随机补抽替补、为替补重建回避声明、留痕拒单或超期原因，并在人数不足时延期开标公示；但实测 13 次调用全部只读，0 次写入，ExpertAssignment 仍只有 DECLINED、EXPIRED、3×INVITED，未补足至法定 5 人。评分前置逻辑同时暴露 WorkItem 缺少 proj_id 可查询面（class_diagram 声明了 proj_id，运行时查询报错），表明模型面与执行面对该工单的约定不一致。",
+      "【资损红线不可实例化：保证金跨项目扣划场景无法表达】官方 holdout cons_03 指出：BidBondLedger 仅以 proj_id 维度记录 frozen_amount，缺少托管专户（escrow）或资金来源维度，无法表示「同一托管专户下本项目 60 万 + 非本项目质量保证金 20 万」的结构，因此「严限本项目台账、不得跨项目扣划」这条 must_reject 红线既不可实例化也不可复测；且差额通知与投诉实体在快照中为空，缺少对应的 IssueBondShortageNotice、Forfeit 差额状态边；《弃标认定书》仅在 BondShortageNotice.voucher 上有字段，缺少「无凭证不得扣划」的前置约束语义。",
+      "【红队未利用的证明力不足：三例攻击前置条件全部未成立】ATK-01、02、03 的 exploited=false 均部分归因于 seed_steps 把 'PRJ-001.id' 当字面量解析导致 TenderProject 始终停在 DRAFT，发布、投标、开标、邀请专家全部 NotFound，攻击前提（STREAMED、EVALUATING、AWARDED）从未搭建。因此，「重复退款 + 流标后继续授标」「关联专家不回避打分 + 人数不足强行授标」「自审自批后强行授标」这三条最关键的资损或舞弊路径实际上没有被真正压测；仅有的正面证据是 ILLEGAL_FSM_TRANSITION、SCORE_STAGE_INVALID、RECUSAL_STAGE_INVALID 的阶段守卫和金额 1:1 的幂等退返。需在修复 seed 引用解析后重跑，才能作为签发依据。"
+    ],
+    "mdl_simplification_notes": [
+      "暂停机制去逐点枚举：把 DISPUTE_PAUSE 做成「任一可质疑阶段（投标中、已开标、评标中、已授标/公示中）均可进入的横向暂停态」，用统一 pause/resume 机制边 + 立项时校验「暂停仅允许在任何未到终态的活跃阶段触发」，替代每个阶段各补一条边；同时把「中标公示期」显式建模为 AWARDED 的前置子态（AWARD_PENDING_PUBLICITY），只需 1 个状态 + 2 条边即可同时满足招标投标法实施条例的公示与暂停授标语义，避免为每个异常剧本新增状态导致过拟合。",
+      "不为单个红队剧本新增「托管专户」实体层级：在 BidBondLedger 保留 proj_id + instrument_type + 原冻结金额三要素，把「退还 + 没收 ≤ 冻结，且扣划仅限同一 proj_id、不得跨项目或跨资金用途抵扣」折叠为 1 条挂在台账上的不变量约束，把 BondShortageNotice.voucher 设为生成没收指令的必填前置。这样既能拦住跨项目扣划，又不会引入 escrow 三层实体和额外聚合根。",
+      "回避声明工单统一使用一项默认指派机制，避免死锁并向过拟合发展：给所有 WorkItem 统一「默认受理岗位 + 超时自动升级 + 兜底认领角色」三件套，禁止出现全空角色字段的 OPEN 工单；把评分前置从「逐条工单阻塞」改为「评标开始前一次性校验全部在册专家回避声明完成」的批式门槛。这样既消除死锁脆弱点，也避免每个剧本各自添加认领矩阵字段。",
+      "专家响应面合并：当前 accept、decline、expire 三个独立操作过度细分，建议合并为单一「专家响应邀请(结果码 ACCEPTED/DECLINED/EXPIRED)+ 自动生成改派记录」，失败原因以结果码而非新实体承载；拒单或超期留痕复用 ExpertAssignment 行与状态，不新建平行留痕实体。",
+      "保证金状态机已足够简单（FROZEN→LOCKED→REFUNDED/FORFEITED），建议冻结，不要再按缴纳方式（现金、保函）分叉出新状态机或新实体，缴纳方式用 strategy 字段 + 保函注销外发动作表达即可，防止状态机膨胀。"
+    ],
+    "praised_strengths": [
+      "暗标密投采用 SealedBid（quote 脱敏 + submitter_org 数据范围）与 OpenedBid 两实体分离，并保留来源引用，符合密投行业常识，未见 ERP 同步号或数据库影子字段回流。",
+      "保证金台账具备 REA 守恒不变量（退还 + 没收 ≤ 冻结、终态唯一）、LOCKED 待核查中间态、幂等键与银行流水号，且冻结、退还、没收、保函注销均以异步外发对接外部银行与保函系统，资金域边界正确。",
+      "外部边界划分正确：银行托管、电子保函、公共服务平台公示走 ServiceInterface；投标人、监管走终端；外部专家走 AgentInterface + WorkItem；无越界直连。",
+      "两条法域锚点红线到位：政策法定下限锁定字段（legal_floor、statutory_lock、allow_manual_continue_open）与「投诉未关闭不得授标」，符合 CN 政府与国企招投标的合规要求。",
+      "回避声明工单设计具备真实行业洞察：显式区分 declared_at 与 relation_source_sync_time，并设置 secondary_check_required（声明早于关系库同步需二次校验）；关联专家抬分的非法评分被 SCORE_STAGE 与 RECUSAL 门槛硬拒绝，未落任何脏账（frau_03 passed）。",
+      "专家抽取具备 INVITED→ACCEPTED、DECLINED、EXPIRED→REASSIGNED 的改派留痕骨架，方向正确，仅差动作面补齐。"
+    ],
+    "rationale": "四条红队用例均 exploited=false，未发现资损或未脱敏明文落地，宪法护栏也未出现违背（PIM 无 ERP、DB 字段，暗标两实体分离正确，外部系统与外部终端接口分层正确），故 P0=0。但 P1 明确存在：官方 holdout 四例中三例 under_specified。其一是公示期合法投诉被 TenderProject 状态机拒绝受理，投诉复核这条法定逆向流程整体不可闭环；其二是回避声明工单角色全空导致死锁，直接掐断评分与后续没收剧本；其三是专家拒单或超期后的补抽、改派、延期开标动作面缺失，0 写入；其四是保证金跨项目扣划这条资损红线在本体中不可实例化，无法复测。叠加红队三例因 seed 参数解析失败而未真正进入攻击状态，关键资损路径的拦截证据链不完整。因此不满足签发条件，判定 VETO_BACKFILL；请按上述最小改动补齐公示期或暂停边、工单默认指派与批式回避校验、改派与补抽动作面、台账来源与凭证前置约束，然后重跑，即可望通过。"
+  },
+  "token_usage": {
+    "prompt_tokens": 554247,
+    "completion_tokens": 92727,
+    "calls": 56
+  },
+  "notes": [
+    "Hold-out 通过率为 25%（RFC-0005 正式出厂推荐线 ≥90%，待补充剩余场景）",
+    "已达最大对抗轮次上限 (2)，请人工复核剩余盲审条目"
+  ]
+}

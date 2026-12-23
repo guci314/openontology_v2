@@ -30,6 +30,7 @@ class CardActor(BaseModel):
     role: str
     display_name: str = ""
     rls_tags: dict[str, str] = Field(default_factory=dict)
+    rls_labels: dict[str, str] = Field(default_factory=dict)
 
 
 class CardExecution(BaseModel):

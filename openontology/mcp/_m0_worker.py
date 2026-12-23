@@ -139,6 +139,7 @@ class M0SessionWorker:
             role = "__public__"
             actor_id = str(init_cfg.get("actor_id") or "ext:guest")
             rls_tags = {str(k): str(v) for k, v in dict(init_cfg.get("rls_tags") or {}).items()}
+            self.actor_display_name = "公众访客"
             self.actor = Actor(actor_id=actor_id, role=role, rls_tags=rls_tags, unmasked=False)
             self.sdk = self.runtime.osdk(self.actor)
             self.gateway = RuntimeGateway(self.runtime, resolve_actor=lambda _ctx: self.actor)
@@ -233,11 +234,18 @@ class M0SessionWorker:
             self._all_masked.update(ecls.__oo_masked__)
 
     def _card_actor(self) -> CardActor:
+        rls_labels: dict[str, str] = {}
+        if self.actor.rls_tags:
+            flat_fl = self._all_flat_field_labels()
+            for k in self.actor.rls_tags:
+                if k in flat_fl and flat_fl[k]:
+                    rls_labels[k] = flat_fl[k]
         return CardActor(
             actor_id=self.actor.actor_id,
             role=self.actor.role,
             display_name=self.actor_display_name,
             rls_tags=dict(self.actor.rls_tags),
+            rls_labels=rls_labels,
         )
 
     def _actor_labels_map(self) -> dict[str, str]:
@@ -1284,8 +1292,14 @@ class M0SessionWorker:
         exc: Exception,
         field_labels: Mapping[str, str] | None = None,
         state_labels: Mapping[str, str] | None = None,
+        entity_labels: Mapping[str, str] | None = None,
     ) -> tuple[str, str]:
-        return _friendly_error_helper(exc, field_labels=field_labels, state_labels=state_labels)
+        return _friendly_error_helper(
+            exc,
+            field_labels=field_labels,
+            state_labels=state_labels,
+            entity_labels=entity_labels,
+        )
 
     def _query_ref_options(
         self, entity_name: str, limit: int = 100, *, ref_where: Mapping[str, Any] | None = None,
@@ -1833,7 +1847,12 @@ class M0SessionWorker:
             "service_op" if (aspec is not None and aspec.service_cls is not None) else "entity_action"
         )
         st_lbls = {k: v for c in self.runtime.ontology.entities.values() for k, v in (getattr(c, "__oo_state_labels__", None) or {}).items()}
-        err_code, err_msg = self._friendly_error(exc, field_labels=self._all_flat_field_labels(), state_labels=st_lbls)
+        err_code, err_msg = self._friendly_error(
+            exc,
+            field_labels=self._all_flat_field_labels(),
+            state_labels=st_lbls,
+            entity_labels=self._entity_labels_map(),
+        )
         return build_service_card(
             **self._svc_card_base(),
             phase="rejected",

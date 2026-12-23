@@ -1,0 +1,157 @@
+[
+  {
+    "rule_id": "R_cons_01",
+    "statement": "保证金退还操作必须基于唯一台账记录执行幂等校验：同一保证金记录（以投标人+项目+标段为唯一键）的累计退还金额不得超过原冻结金额，且每笔退还必须关联银行接口返回的交易流水号；重复退还请求应被系统拒绝并生成异常告警。",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant(REA: sum(refund) <= frozen_amount) + idempotency_key(bidder+project+lot) + bank_serial_binding + FSM reject_with_alert",
+    "default_parameter_hint": {},
+    "justification": "资金不超退与幂等键属于REA守恒底线，同法域内任何合法企业均不可自由修改；重复退还只能硬拒绝并告警，不存在阈值或自由裁量空间。"
+  },
+  {
+    "rule_id": "R_cons_02",
+    "statement": "在质疑投诉暂停授标期间，所有保证金退还及没收操作应被系统锁定，仅允许投诉处理专员在出具《复核结论书》后解锁；解锁后操作仍需遵循原路退还及金额守恒规则。",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "FSM state(dispute_pause) lock guard + @invariant(fund_state_frozen) + Role(投诉处理专员) unlock WorkItem(复核结论书) + 原路退还约束继承",
+    "default_parameter_hint": {},
+    "justification": "争议未决期间资金状态必须锁定，这是资金守恒与程序正义的结构不变式；解锁条件锚定《复核结论书》凭证与特定角色，属不可妥协的符号层守卫而非阈值参数。"
+  },
+  {
+    "rule_id": "R_cons_03",
+    "statement": "保证金退还必须按缴纳方式路由：现金保证金通过银行托管接口原路退还并生成《保证金退还回单》；电子保函通过保函验证接口发起注销并生成《保函注销确认函》。流标时，所有保证金应全额释放，不得扣划任何费用。",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "FSM branch(instrument_type: CASH|E_GUARANTEE) + @invariant(原路退还, 流标全额释放/禁止扣费) + WorkItem(退还回单/保函注销确认函)",
+    "default_parameter_hint": {},
+    "justification": "按缴纳方式分流是不可改的结构路径（资金与保函两套守恒路径），流标全额释放不得扣费属法定守恒底线，企业无权自设扣费开关。"
+  },
+  {
+    "rule_id": "R_cons_04",
+    "statement": "保证金没收必须严格限定于本项目对应的保证金台账记录，扣划金额不得超过该记录原冻结金额；若余额不足，应生成《保证金不足通知单》并记录差额，禁止从其他项目保证金或同一投标人其他标的保证金中跨项目扣划。",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant(per_project_ledger_bound: forfeit <= this_frozen) + 拒绝跨项目扣划 + WorkItem(保证金不足通知单, 记录差额)",
+    "default_parameter_hint": {},
+    "justification": "禁止跨项目挪用资金是资金独立守恒的硬性不变式，任何企业不得放开；余额不足只能留痕开单，不存在可调参数。"
+  },
+  {
+    "rule_id": "R_cons_05",
+    "statement": "保证金没收操作必须关联《弃标认定书》或《串标认定书》等不可变商业凭证，且需经合规复核岗复核确认；未经复核的没收指令应被系统拒绝。",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant(voucher_anchor: immutable 认定书) + SoD(合规复核岗复核) + FSM reject_without_review",
+    "default_parameter_hint": {},
+    "justification": "没收是对财产权的减损，必须以不可变凭证锚定并强制权责分离复核；拒收未复核指令是符号层守卫，不可由企业改成软提示。"
+  },
+  {
+    "rule_id": "R_frau_01",
+    "statement": "暗标标书在开标时间戳到达前必须保持密封与提交人RLS隔离、报价字段脱敏；任何解封/预览动作仅允许开标主持人角色在开标时间戳之后、凭双人授权令牌原子执行，制单岗或借用的他人账号发起的一律硬拒绝并升级监管人员终端留痕。",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "rls_tag(submitter) + masked(quote_fields) + FSM edge guard(now >= open_timestamp AND dual_token AND role=开标主持人) + SoD(制单岗排除) + escalate(监管人员终端留痕)",
+    "default_parameter_hint": {},
+    "justification": "未解封暗标隔离与开标时间戳屏障是暗标两实体分离的硬不变量；角色互斥与双人令牌授权属结构性硬拒绝，不可通过配置放宽或降级为提醒。"
+  },
+  {
+    "rule_id": "R_frau_02",
+    "statement": "同一笔保证金冻结流水仅允许一个终态（原路退还或依法没收），退还/没收指令必须携带唯一幂等键并绑定银行交易流水号；累计退还加没收金额不得超过冻结金额，重复退还、改道非原路账户或对未认定串标/弃标者执行没收的请求必须拒绝并冻结台账。",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant(terminal_state_unique + sum(refund+forfeit) <= frozen) + idempotency_key + bank_serial_binding + FSM ledger_freeze_on_violation",
+    "default_parameter_hint": {},
+    "justification": "终态唯一、金额守恒、原路退还与幂等键绑定构成REA资金守恒硬核，同法域企业无从修改；违规请求必须拒绝并冻结台账。"
+  },
+  {
+    "rule_id": "R_frau_03",
+    "statement": "评标专家回避声明是评分提交的前置强制WorkItem，声明必须与投标人关键人员亲属/社保/股权关联库交叉校验；校验命中关联或声明不实的，其评分硬拒绝入账、标记无效并剔除，须补充抽取专家重新独立评审，虚假声明留痕移交追责。",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant(利益回避) + WorkItem(回避声明, 前置门禁) + 关联库交叉校验 + 评分入账硬拒绝/剔除 + FSM(补充抽取→重新独立评审) + 追责留痕",
+    "default_parameter_hint": {},
+    "justification": "利益回避是霍菲尔德法权下的专家义务，同法域内任何招标人不得自行豁免或放宽；命中关联即评分无效并剔除，属不可协商的符号层硬规则。"
+  },
+  {
+    "rule_id": "R_frau_04",
+    "statement": "开标前必须校验有效投标人数量是否达到法定最低3家；未达法定家数必须强制流标，禁止通过补录、伪造投标人终端或虚构保证金流水凑足家数后强行开标授标，也禁止在流标原因未闭合前启动任何授标流程。",
+    "category": "policy_entity",
+    "q1_universal_conservation_or_law": false,
+    "q2_parameter_only_variation": true,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "PolicyEntity(min_valid_bidders=3, legal_floor=3, 不可下调) + FSM guard(未达家数→强制流标) + @invariant(no_fabricated_bidder, no_award_before_cause_closed)",
+    "default_parameter_hint": {
+      "min_valid_bidders": 3,
+      "legal_floor": 3,
+      "legal_ref": "招标投标法第28条 / 实施条例第44条",
+      "variable_part": "阈值字段可承载但受法定下限锁定",
+      "no_fabricated_bidder": true,
+      "award_blocked_until_streaming_cause_closed": true
+    },
+    "justification": "规则的可变量是『最低有效投标人家数』阈值（法定下限3家），结构不变；伪造投标人/未闭合前授标部分以不可变不变量形式锁入符号层，不因参数化而软化。"
+  },
+  {
+    "rule_id": "R_frau_05",
+    "statement": "中标通知书与合同签订阶段必须校验合同价与中标价一致；任何未经合规复核岗与招标人终端确认的降价、加价、暂列金替换或阴阳合同条款修改一律硬拒绝，并冻结授标确认动作升级监管人员终端。",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant(contract_price == award_price) + SoD(合规复核岗 + 招标人终端双确认) + FSM freeze(授标确认) + escalate(监管人员终端)",
+    "default_parameter_hint": {},
+    "justification": "合同价与中标价一致是防腐与实质公平的硬约束，阴阳合同条款修改不存在可调阈值；只能硬拒绝并冻结动作。"
+  },
+  {
+    "rule_id": "R_frau_06",
+    "statement": "同一标段内多家投标人出现保证金同源账户、同一投标人终端设备或同一法定代表人的，系统须在开标前标记疑似串标并暂停开标，升级投诉处理专员与监管人员复核；复核未认定前不得退还或没收任何关联保证金。",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant(复核未认定前关联保证金零结算) + FSM pause(开标) + 同源账户/同设备/同法代确定性比对 + WorkItem(Role @sop 串标复核, 说理回执) + escalate(监管人员)",
+    "default_parameter_hint": {},
+    "justification": "虽然串标认定需人工说理（以 WorkItem/@sop 承接），但规则强制的是暂停开标与关联资金零结算的安全底线，属符号层硬守卫，不能退化为提示。"
+  },
+  {
+    "rule_id": "R_temp_01",
+    "statement": "开标前有效投标人计数低于法定最低家数（默认3家）时，系统必须硬阻断原子开标与授标流程，仅允许流标并原路退还全部保证金；任何人工“继续开标”指令均须被拒绝并推送监管人员终端。",
+    "category": "policy_entity",
+    "q1_universal_conservation_or_law": false,
+    "q2_parameter_only_variation": true,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "PolicyEntity(min_valid_bidders=3, legal_floor=3) + FSM guard(硬阻断原子开标/授标) + FSM(流标) + @invariant(原路全额退还) + reject_and_escalate",
+    "default_parameter_hint": {
+      "min_valid_bidders": 3,
+      "legal_floor": 3,
+      "allow_manual_continue_open": false,
+      "on_fail": "force_streaming_then_original_route_refund"
+    },
+    "justification": "可变部分仅是『法定最低家数』阈值（默认3家，受法定下限锁定），流程结构固定为阻断开标→流标→原路退款；人工继续开标开关恒为关闭。"
+  },
+  {
+    "rule_id": "R_temp_02",
+    "statement": "中标公示期内存在未关闭的质疑投诉复核工单时，系统必须暂停授标与签约，中标通知书不得发出；招标人终端的签约指令须被拦截并提示复核未完毕。",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "FSM edge guard(open_complaint_workitem → block award/contract) + @invariant(no_award_notice_emitted) + intercept(招标人终端签约指令)",
+    "default_parameter_hint": {},
+    "justification": ""
+  }
+]

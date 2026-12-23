@@ -1,0 +1,23 @@
+archetype_slug: public_bidding
+industry_name: "政府与国企工程招投标与暗标评标治理"
+version: 1.0.0
+jurisdiction: CN
+operating_model: "G2B（政府/国企作为招标方，企业作为投标方）"
+primary_domain_focus: "暗标密投与原子开标域"
+domain_entry: domain/public_bidding_domain.py
+source_sha256: 35c1276c25ee85d51157aa41c79312e1fcd1e36b8b061da3ba9e7c7d61db8fc1
+recommended_l0_patterns:
+  - "double-entry-ledger"
+  - "collective-decision"
+  - "policy-governance"
+  - "commitment-exchange"
+external_service_contracts:
+  - "银行保证金托管接口：提供保证金冻结、退还、没收的原子操作，返回交易流水号"
+  - "电子保函验证接口：验证投标保函真伪及有效性"
+  - "专家库随机抽取接口：按专业领域随机抽取评标专家，返回专家列表"
+  - "公共服务平台公示接口：发布招标公告、中标公示，接收质疑投诉"
+external_agent_contracts:
+  - "招标人终端：提交立项申请、确认招标文件、发起开标、确认中标结果"
+  - "投标人终端：缴纳保证金、提交暗标标书、参与开标、提出质疑投诉"
+  - "评标专家终端：进行回避声明、独立打分、签署评标报告"
+  - "监管人员终端：监督开标过程、处理投诉复核"

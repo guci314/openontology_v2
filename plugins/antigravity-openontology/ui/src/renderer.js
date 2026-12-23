@@ -748,22 +748,46 @@ export function createM0CardController({ root, doc, bridge }) {
           ctrl.setAttribute("readonly", "readonly");
         }
       } else {
+        const isDateTimeField = Boolean(
+          fschema &&
+            (fschema.format === "date-time" ||
+              (Array.isArray(fschema.anyOf) && fschema.anyOf.some((s) => s && s.format === "date-time")))
+        );
         const initText =
           rawInit !== undefined && rawInit !== null
             ? typeof rawInit === "object"
               ? JSON.stringify(rawInit)
               : String(rawInit)
             : "";
-        const useTextarea = !isLocked && (LONG_TEXT_FIELD_RE.test(fname) || initText.length > 24);
-        if (useTextarea) {
-          fieldBox.className = "oo-field oo-field-wide";
-          ctrl = el("textarea", "oo-input oo-textarea");
-          ctrl.rows = 3;
-          if (initText) ctrl.value = initText;
-        } else {
+        if (isDateTimeField && !isLocked) {
           ctrl = el("input", "oo-input");
-          ctrl.type = "text";
-          if (initText) ctrl.value = initText;
+          ctrl.type = "datetime-local";
+          if (initText) {
+            const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/.test(initText);
+            if (hasTz) {
+              const dtObj = new Date(initText);
+              if (!Number.isNaN(dtObj.getTime())) {
+                const pad = (n) => String(n).padStart(2, "0");
+                ctrl.value = `${dtObj.getFullYear()}-${pad(dtObj.getMonth() + 1)}-${pad(dtObj.getDate())}T${pad(dtObj.getHours())}:${pad(dtObj.getMinutes())}`;
+              }
+            }
+            if (!ctrl.value) {
+              const mDt = initText.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+              ctrl.value = mDt ? `${mDt[1]}T${mDt[2]}` : initText;
+            }
+          }
+        } else {
+          const useTextarea = !isLocked && (LONG_TEXT_FIELD_RE.test(fname) || initText.length > 24);
+          if (useTextarea) {
+            fieldBox.className = "oo-field oo-field-wide";
+            ctrl = el("textarea", "oo-input oo-textarea");
+            ctrl.rows = 3;
+            if (initText) ctrl.value = initText;
+          } else {
+            ctrl = el("input", "oo-input");
+            ctrl.type = "text";
+            if (initText) ctrl.value = initText;
+          }
         }
         if (isLocked) {
           ctrl.readOnly = true;
@@ -935,6 +959,19 @@ export function createM0CardController({ root, doc, bridge }) {
           }
           continue;
         }
+        if (meta.ctrl.type === "datetime-local" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(rawStr)) {
+          const localDt = new Date(rawStr);
+          if (!Number.isNaN(localDt.getTime())) {
+            const offMin = -localDt.getTimezoneOffset();
+            const sign = offMin >= 0 ? "+" : "-";
+            const absM = Math.abs(offMin);
+            const hh = String(Math.floor(absM / 60)).padStart(2, "0");
+            const mm = String(absM % 60).padStart(2, "0");
+            const withSec = rawStr.length === 16 ? `${rawStr}:00` : rawStr;
+            values[fname] = `${withSec}${sign}${hh}:${mm}`;
+            continue;
+          }
+        }
         if (meta.ftype === "integer") {
           const parsed = parseInt(rawStr, 10);
           if (Number.isNaN(parsed)) {
@@ -1057,10 +1094,11 @@ export function createM0CardController({ root, doc, bridge }) {
               const grp = el("div", "oo-bool-group");
               grp.setAttribute("data-oo-result-field", rk);
               let picked = typeof rs?.default === "boolean" ? rs.default : null;
-              const yesBtn = el("button", "oo-bool-opt", "✓ 是 / 同意");
+              const isApprovalField = /(?:^approved$|^is_approved$|^agree$|^accepted$|审批通过|同意)/i.test(`${rk} ${lbl}`);
+              const yesBtn = el("button", "oo-bool-opt", isApprovalField ? "✓ 是 / 同意" : "✓ 是");
               yesBtn.type = "button";
               yesBtn.setAttribute("data-oo-bool-choice", "true");
-              const noBtn = el("button", "oo-bool-opt", "✕ 否 / 驳回");
+              const noBtn = el("button", "oo-bool-opt", isApprovalField ? "✕ 否 / 驳回" : "✕ 否");
               noBtn.type = "button";
               noBtn.setAttribute("data-oo-bool-choice", "false");
               const syncBoolStyle = () => {
@@ -2410,6 +2448,8 @@ export function createM0CardController({ root, doc, bridge }) {
           wrapTbl.appendChild(tbl);
           body.appendChild(wrapTbl);
         }
+      } else if (Array.isArray(p.return_value) && p.return_value.length === 0) {
+        body.appendChild(el("div", "oo-kv", "当前暂无符合条件的记录"));
       } else {
         body.appendChild(el("div", "oo-kv", formatValue(p.return_value)));
       }
@@ -2647,10 +2687,18 @@ export function createM0CardController({ root, doc, bridge }) {
     const sub = el("div", "oo-subbar");
     const ontoDisp = cardPayload.ontology_label || card.ontology || "";
     const roleDisplay = formatRoleLabel(actor.role, cardRoleLabels) || formatActorRole(actor.role);
-    sub.appendChild(el("span", "", roleDisplay ? `${ontoDisp} · ${roleDisplay}` : ontoDisp));
+    const subLeft = roleDisplay ? `${ontoDisp} · ${roleDisplay}` : ontoDisp;
+    if (!(isPublicCard && card.title && card.title === subLeft)) {
+      sub.appendChild(el("span", "", subLeft));
+    } else {
+      sub.appendChild(el("span", "", "面向社会公众与外部单位的只读公开信息查询"));
+    }
     if (actor.rls_tags && Object.keys(actor.rls_tags).length > 0) {
+      const rlsLabels =
+        (actor.rls_labels && typeof actor.rls_labels === "object" ? actor.rls_labels : null) ||
+        (cardPayload.field_labels && typeof cardPayload.field_labels === "object" ? cardPayload.field_labels : null);
       const rlsText = Object.entries(actor.rls_tags)
-        .map(([k, v]) => `${formatFieldLabel(k)}=${formatStatus(v)}`)
+        .map(([k, v]) => `${formatFieldLabel(k, (rlsLabels && rlsLabels[k]) || "", rlsLabels)}：${formatStatus(v)}`)
         .join("，");
       sub.appendChild(el("span", "oo-badge", `数据范围：${rlsText}`));
     }
@@ -2659,7 +2707,8 @@ export function createM0CardController({ root, doc, bridge }) {
         (card.ontology &&
           card.subtitle.includes(card.ontology) &&
           (card.subtitle.includes("LIVE") || card.subtitle.includes("SANDBOX"))) ||
-        (actor.display_name && (card.subtitle === `操作员：${actor.display_name}` || card.subtitle === `经办人：${actor.display_name}`));
+        (actor.display_name && (card.subtitle === `操作员：${actor.display_name}` || card.subtitle === `经办人：${actor.display_name}`)) ||
+        (isPublicCard && card.subtitle.startsWith("操作员："));
       if (!dupMeta) sub.appendChild(el("span", "", formatSubtitle(card.subtitle, cardPayload.state_labels || null)));
     }
     if (card.session_id) {

@@ -1625,6 +1625,13 @@ def create_m0_mcp_server(
             "focus_seq": rec.focus_seq,
             "switcher_mode": mgr.switcher_mode,
         }
+        if mgr.switcher_mode == "directory" and rec.init_cfg.get("surface", "role") == "role":
+            try:
+                dir_info = mgr.get_identity_directory(target_sid)
+                if dir_info.get("roster") is not None:
+                    out["roster"] = dir_info["roster"]
+            except Exception:
+                pass
         if card is not None:
             out["card"] = card
         return out

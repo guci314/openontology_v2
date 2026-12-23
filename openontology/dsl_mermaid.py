@@ -59,17 +59,19 @@ def wrap_cjk(text: str, *, max_cols: int = 24, max_lines: int = 3) -> str:
     lines: list[str] = []
     cur: list[str] = []
     cols = 0
-    for ch in clean:
+    consumed = 0
+    for idx, ch in enumerate(clean):
         w = 2 if unicodedata.east_asian_width(ch) in ("F", "W") else 1
         if cols + w > max_cols and cur:
             lines.append("".join(cur).strip())
             cur = []
             cols = 0
             if len(lines) >= max_lines - 1:
+                consumed = idx
                 break
         cur.append(ch)
         cols += w
-    consumed = sum(len(l) for l in lines) + len(cur)
+        consumed = idx + 1
     if cur:
         lines.append("".join(cur).strip())
     if consumed < len(clean):

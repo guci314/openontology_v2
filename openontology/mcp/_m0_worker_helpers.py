@@ -10,6 +10,7 @@ import inspect
 import json
 import re
 import textwrap
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Callable, Mapping, Sequence, get_args, get_origin
 
@@ -227,10 +228,10 @@ def format_object_label(
         ):
             continue
         val = row.get(fname)
-        if val is None or val == "" or isinstance(val, (dict, list, bool, int, float, Decimal)):
+        if val is None or val == "" or isinstance(val, (dict, list, bool, int, float, Decimal, datetime, date)):
             continue
         sval = str(val).strip()
-        if not sval or sval == pk_str:
+        if not sval or sval == pk_str or re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", sval):
             continue
         ch_lbls = getattr(fmeta, "choice_labels", None) or {}
         if sval in ch_lbls:
@@ -309,6 +310,7 @@ def friendly_error(
     exc: Exception,
     field_labels: Mapping[str, str] | None = None,
     state_labels: Mapping[str, str] | None = None,
+    entity_labels: Mapping[str, str] | None = None,
 ) -> tuple[str, str]:
     raw_code = str(getattr(exc, "code", type(exc).__name__))
     raw_msg = str(exc)
@@ -324,6 +326,10 @@ def friendly_error(
         return ("DUPLICATE_KEY", "编号或唯一字段已存在，无法重复创建（请更换编号，或留空由系统自动生成）。")
     if "not null constraint failed" in low:
         return ("MISSING_REQUIRED_FIELD", "缺少必填字段，请补全后重试。")
+    m_nf = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):([^\s]+)\s+not found$", raw_msg.strip())
+    if m_nf:
+        elbl = (entity_labels or {}).get(m_nf.group(1), m_nf.group(1))
+        return ("NOT_FOUND", f"未找到编号为「{m_nf.group(2)}」的{elbl}，请先创建或重新选择。")
     flat_fld_labels = dict(field_labels or {})
     val_zh = {
         "low": "低",
@@ -369,6 +375,7 @@ def friendly_error(
                 ("Input should be a valid decimal", "请输入有效数字"),
                 ("Input should be a valid number", "请输入有效数字"),
                 ("Input should be a valid integer", "请输入整数"),
+                ("Input should be a valid datetime", "请输入有效日期时间（如 2025-01-01 09:00）"),
                 ("Field required", "不能为空"),
             ):
                 r_zh = r_zh.replace(en, zh)

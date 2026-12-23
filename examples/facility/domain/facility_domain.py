@@ -19,8 +19,9 @@ Matrix layout
 RepairTicket FSM
 ----------------
 ``open -> dispatched -> in_progress -> resolved -> closed``
-plus ``dispatched -> open`` (return to open for re-dispatch) and ``cancelled``
-from ``open`` / ``dispatched`` / ``in_progress``.
+plus ``dispatched -> open`` (return to open for re-dispatch),
+``in_progress -> dispatched`` (system revert after post-start technician rejection or release),
+and ``cancelled`` from ``open`` / ``dispatched`` / ``in_progress``.
 
 Governed dynamics (every write is a ledgered ``@action``)
 ---------------------------------------------------------
@@ -31,10 +32,17 @@ Governed dynamics (every write is a ledgered ``@action``)
 3. ``dispatch`` requires an ``open`` ticket and a named technician, flips the ticket
    to ``dispatched`` and always emits a ``DispatchWorkOrder`` WorkItem targeted at
    ``FieldTechnicianOrgan`` (urgent dispatch is marked ``【紧急】`` in the summary).
-   ``FieldTechnicianOrgan`` owns starting/completing/rejecting the ``DispatchWorkOrder``.
-4. ``start_repair`` and ``resolve`` are **system-only** receipt-gated transitions
-   (not exposed on ``DispatcherRole``):
+   ``reassign`` allows one-step technician replacement while ``dispatched`` (blocking
+   any ``IN_PROGRESS`` order and rejecting reassigning to the same technician).
+   ``return_to_open`` also blocks ``IN_PROGRESS`` orders.
+   ``FieldTechnicianOrgan`` owns starting/releasing/completing/rejecting the ``DispatchWorkOrder``.
+4. ``start_repair``, ``revert_after_rejection``, ``revert_after_release``, and ``resolve``
+   are **system-only** receipt-gated transitions (not exposed on ``DispatcherRole``):
    - ``start_repair`` requires an ``IN_PROGRESS`` ``DispatchWorkOrder`` receipt.
+   - ``revert_after_rejection`` reverts ``in_progress -> dispatched`` after an active
+     order is rejected and no ``IN_PROGRESS`` order remains.
+   - ``revert_after_release`` reverts ``in_progress -> dispatched`` after a claimed
+     order is released back to ``OPEN`` and no ``IN_PROGRESS`` order remains.
    - ``resolve`` requires a ``COMPLETED`` ``DispatchWorkOrder`` receipt and a non-empty
      technician note (evidence, not a bare status flip).
    - ``close`` is only legal from ``resolved`` and is still owned by ``DispatcherRole``.
@@ -65,8 +73,22 @@ facility = Ontology("facility_repair", description="园区设施报修")
 
 PRIORITIES = ("low", "normal", "urgent")
 UNIT_TYPES = ("shop", "equipment")
+PRIORITY_LABELS: dict[str, str] = {"low": "低", "normal": "普通", "urgent": "紧急"}
+UNIT_TYPE_LABELS: dict[str, str] = {"shop": "商铺", "equipment": "设备"}
+TICKET_STATE_LABELS: dict[str, str] = {
+    "open": "待处理",
+    "dispatched": "已派单",
+    "in_progress": "处理中",
+    "resolved": "已完工待验收",
+    "closed": "已关单",
+    "cancelled": "已取消",
+}
 
 _TECH_TARGET = "FieldTechnicianOrgan"
+
+
+def _status_label(status: str) -> str:
+    return TICKET_STATE_LABELS.get(status, status)
 
 
 # =====================================================================
@@ -80,7 +102,11 @@ class AssetUnit(Entity):
     building: str = field(description="楼栋")
     tenant_name: str = field(description="租户名称")
     floor: str = field(default="", description="楼层")
-    unit_type: str = field(default="shop", description="单元类型")
+    unit_type: str = field(
+        default="shop",
+        description="单元类型",
+        choice_labels=UNIT_TYPE_LABELS,
+    )
 
 
 @facility.entity
@@ -90,16 +116,29 @@ class RepairTicket(Entity):
     __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
         "open": ("dispatched", "cancelled"),
         "dispatched": ("open", "in_progress", "resolved", "cancelled"),
-        "in_progress": ("resolved", "cancelled"),
+        "in_progress": ("dispatched", "resolved", "cancelled"),
         "resolved": ("closed",),
         "closed": (),
         "cancelled": (),
+    }
+    __state_labels__: ClassVar[dict[str, str]] = {
+        "open": "待处理",
+        "dispatched": "已派单",
+        "in_progress": "处理中",
+        "resolved": "已完工待验收",
+        "closed": "已关单",
+        "cancelled": "已取消",
     }
 
     ticket_id: str = field(primary_key=True, description="工单编号")
     unit_id: Ref[AssetUnit] = field(description="所属单元")
     description: str = field(description="故障描述")
-    priority: str = field(default="normal", index=True, description="优先级")
+    priority: str = field(
+        default="normal",
+        index=True,
+        description="优先级",
+        choice_labels=PRIORITY_LABELS,
+    )
     technician_note: str = field(default="", description="维修说明")
     technician_name: str = field(default="", description="指派维修工")
     cancel_reason: str = field(default="", description="取消原因")
@@ -107,7 +146,7 @@ class RepairTicket(Entity):
 
     @action(
         roles=("DispatcherRole",),
-        description="受控修改报修描述与优先级（仅 open/dispatched/in_progress 可改）。",
+        description="调整报修描述或工单优先级（仅待处理、已派单、处理中状态可修改）。",
     )
     def update_ticket(
         self,
@@ -118,12 +157,12 @@ class RepairTicket(Entity):
     ) -> None:
         if self.status not in ("open", "dispatched", "in_progress"):
             raise InvariantError(
-                f"Ticket {self.ticket_id} in status {self.status!r} is not updatable",
+                f"工单 {self.ticket_id} 当前为「{_status_label(self.status)}」，不可修改报修信息。",
                 code="TICKET_NOT_UPDATABLE",
             )
         if priority is None and description is None:
             raise InvariantError(
-                "update_ticket requires priority and/or description",
+                "请至少填写需要修改的优先级或故障描述。",
                 code="TICKET_UPDATE_EMPTY",
             )
 
@@ -132,7 +171,7 @@ class RepairTicket(Entity):
             normalized = priority.strip().lower()
             if normalized not in PRIORITIES:
                 raise InvariantError(
-                    f"Invalid priority {priority!r}; expected one of {PRIORITIES}",
+                    f"工单优先级「{priority}」无效，请选择：低、普通或紧急。",
                     code="INVALID_TICKET_PRIORITY",
                 )
             if normalized != self.priority:
@@ -142,7 +181,7 @@ class RepairTicket(Entity):
             normalized_description = description.strip()
             if not normalized_description:
                 raise InvariantError(
-                    "description must not be blank",
+                    "请填写故障描述，不能为空。",
                     code="TICKET_DESCRIPTION_REQUIRED",
                 )
             if normalized_description != self.description:
@@ -154,7 +193,7 @@ class RepairTicket(Entity):
 
     @action(
         roles=("DispatcherRole",),
-        description="派单给外勤维修工：open -> dispatched，并向 FieldTechnicianOrgan 投递 WorkItem。",
+        description="派单给外勤维修工：将维修任务推送至外勤终端。",
     )
     def dispatch(
         self,
@@ -165,13 +204,13 @@ class RepairTicket(Entity):
     ) -> str:
         if self.status != "open":
             raise InvariantError(
-                f"Ticket {self.ticket_id} must be open to dispatch (now {self.status!r})",
+                f"工单 {self.ticket_id} 当前为「{_status_label(self.status)}」，只有待处理工单才可直接派单；如需更换师傅请使用改派功能。",
                 code="TICKET_NOT_DISPATCHABLE",
             )
         technician = technician_name.strip()
         if not technician:
             raise InvariantError(
-                "dispatch requires a non-empty technician_name",
+                "请填写指派的维修师傅姓名。",
                 code="TECHNICIAN_REQUIRED",
             )
 
@@ -216,7 +255,89 @@ class RepairTicket(Entity):
 
     @action(
         roles=("DispatcherRole",),
-        description="退回待派：dispatched -> open，取消未完结派单 WorkItem 并清空维修工以便改派。",
+        description="改派外勤维修工（无需先退回待派，直接撤回未开工旧派单并改派给新师傅）。",
+    )
+    def reassign(
+        self,
+        tx: TxContext,
+        *,
+        technician_name: str,
+        reason: str,
+        work_item_id: str = "",
+    ) -> str:
+        if self.status != "dispatched":
+            raise InvariantError(
+                f"工单 {self.ticket_id} 当前为「{_status_label(self.status)}」，只有已派单状态的工单才可改派维修工。",
+                code="TICKET_NOT_DISPATCHED",
+            )
+        technician = technician_name.strip()
+        if not technician:
+            raise InvariantError(
+                "请填写指派的维修师傅姓名。",
+                code="TECHNICIAN_REQUIRED",
+            )
+        normalized_reason = reason.strip()
+        if not normalized_reason:
+            raise InvariantError(
+                "请填写改派原因，不能为空。",
+                code="REASSIGN_REASON_REQUIRED",
+            )
+        if _has_in_progress_dispatch_order(tx, self.ticket_id):
+            raise InvariantError(
+                "外勤维修工已到场开工，不可直接改派；请先联系外勤确认，或按取消报修流程处理。",
+                code="TICKET_REPAIR_IN_PROGRESS",
+            )
+        if technician == self.technician_name.strip():
+            raise InvariantError(
+                f"当前工单已指派给「{technician}」，改派请填写其他维修师傅姓名。",
+                code="REASSIGN_SAME_TECHNICIAN",
+            )
+
+        unit = tx.follow(self, "unit_id")
+        pending_orders = _pending_dispatch_orders(tx, self.ticket_id)
+        explicit_id = work_item_id.strip()
+        if explicit_id:
+            item_id = explicit_id
+            _ensure_work_items_available(tx, item_id)
+        else:
+            item_id = _next_dispatch_work_item_id(tx, self.ticket_id)
+
+        for item in pending_orders:
+            item.cancel(reason=f"改派他人：{normalized_reason}")
+
+        self.technician_name = technician
+
+        urgent_prefix = "【紧急】" if self.priority == "urgent" else ""
+        tx.add(
+            DispatchWorkOrder(
+                item_id=item_id,
+                from_role=tx.actor.role,
+                to_target=_TECH_TARGET,
+                operation="receive_dispatch",
+                summary=(
+                    f"{urgent_prefix}维修派单 {self.ticket_id} / "
+                    f"{unit.building} {unit.unit_code} / {self.description}"
+                ),
+                payload={
+                    "ticket_id": self.ticket_id,
+                    "unit_code": unit.unit_code,
+                    "building": unit.building,
+                    "tenant_name": unit.tenant_name,
+                    "priority": self.priority,
+                    "description": self.description,
+                    "technician_name": technician,
+                },
+                ticket_id=self.ticket_id,
+                unit_code=unit.unit_code,
+                priority=self.priority,
+                technician_name=technician,
+            )
+        )
+        return item_id
+
+    @action(
+        roles=("DispatcherRole",),
+        description="退回待派：撤回未开工的外勤派单，清空已指派师傅，便于重新安排。",
     )
     def return_to_open(
         self,
@@ -226,17 +347,21 @@ class RepairTicket(Entity):
     ) -> None:
         if self.status != "dispatched":
             raise InvariantError(
-                f"Ticket {self.ticket_id} must be dispatched to return to open "
-                f"(now {self.status!r})",
+                f"工单 {self.ticket_id} 当前为「{_status_label(self.status)}」，只有已派单状态的工单才可退回待派。",
                 code="TICKET_NOT_DISPATCHED",
+            )
+        if _has_in_progress_dispatch_order(tx, self.ticket_id):
+            raise InvariantError(
+                "外勤维修工已到场开工，不可直接退回待派；请先联系外勤确认，或按取消报修流程处理。",
+                code="TICKET_REPAIR_IN_PROGRESS",
             )
         normalized_reason = reason.strip()
         if not normalized_reason:
             raise InvariantError(
-                "return_to_open requires a non-empty reason",
+                "请填写退回待派原因，不能为空。",
                 code="RETURN_REASON_REQUIRED",
             )
-        open_orders = _open_dispatch_orders(tx, self.ticket_id)
+        open_orders = _pending_dispatch_orders(tx, self.ticket_id)
 
         self.status = "open"
         self.technician_name = ""
@@ -245,7 +370,7 @@ class RepairTicket(Entity):
 
     @action(
         roles=("system",),
-        description="系统回执推进到场开工：dispatched -> in_progress（必须已收到外勤 IN_PROGRESS 回执）。",
+        description="系统回执推进到场开工：收到外勤已开工回执后，工单进入处理中。",
     )
     def start_repair(
         self,
@@ -255,14 +380,12 @@ class RepairTicket(Entity):
     ) -> None:
         if self.status != "dispatched":
             raise InvariantError(
-                f"Ticket {self.ticket_id} must be dispatched before repair starts "
-                f"(now {self.status!r})",
+                f"工单 {self.ticket_id} 当前为「{_status_label(self.status)}」，只有已派单状态的工单才可标记到场开工。",
                 code="TICKET_NOT_DISPATCHED",
             )
         if not _has_in_progress_dispatch_order(tx, self.ticket_id):
             raise InvariantError(
-                f"Ticket {self.ticket_id} requires an IN_PROGRESS DispatchWorkOrder receipt "
-                f"from {_TECH_TARGET} before starting repair",
+                f"工单 {self.ticket_id} 尚未收到外勤维修工到场开工回执，不可推进为处理中。",
                 code="DISPATCH_START_RECEIPT_REQUIRED",
             )
 
@@ -273,7 +396,61 @@ class RepairTicket(Entity):
 
     @action(
         roles=("system",),
-        description="系统回执推进完工：dispatched/in_progress -> resolved（必须已收到外勤 COMPLETED 回执与维修说明）。",
+        description="系统回执退回改派：外勤开工后拒单退回，工单回退为已派单待改派。",
+    )
+    def revert_after_rejection(
+        self,
+        tx: TxContext,
+        *,
+        reason: str = "",
+    ) -> None:
+        if self.status != "in_progress":
+            raise InvariantError(
+                f"工单 {self.ticket_id} 当前为「{_status_label(self.status)}」，只有处理中的工单才可因外勤拒单回退改派。",
+                code="TICKET_NOT_IN_PROGRESS",
+            )
+        if _has_in_progress_dispatch_order(tx, self.ticket_id):
+            raise InvariantError(
+                "外勤维修工仍在场施工，不可回退为已派单待改派。",
+                code="TICKET_REPAIR_IN_PROGRESS",
+            )
+        if not _rejected_dispatch_orders(tx, self.ticket_id):
+            raise InvariantError(
+                f"工单 {self.ticket_id} 尚未收到外勤拒单退回回执，不可回退为已派单待改派。",
+                code="DISPATCH_REJECTION_RECEIPT_REQUIRED",
+            )
+
+        self.status = "dispatched"
+
+    @action(
+        roles=("system",),
+        description="系统回执退回待接单：外勤释放已认领派单回池后，工单回退为已派单待重新认领或改派。",
+    )
+    def revert_after_release(
+        self,
+        tx: TxContext,
+    ) -> None:
+        if self.status != "in_progress":
+            raise InvariantError(
+                f"工单 {self.ticket_id} 当前为「{_status_label(self.status)}」，只有处理中的工单才可因外勤释放回池退回已派单。",
+                code="TICKET_NOT_IN_PROGRESS",
+            )
+        if _has_in_progress_dispatch_order(tx, self.ticket_id):
+            raise InvariantError(
+                "外勤维修工仍在场施工，不可回退为已派单待接单。",
+                code="TICKET_REPAIR_IN_PROGRESS",
+            )
+        if not _pending_dispatch_orders(tx, self.ticket_id):
+            raise InvariantError(
+                f"工单 {self.ticket_id} 尚未存在待接单的外勤派单，不可因释放回池退回已派单。",
+                code="DISPATCH_OPEN_ORDER_REQUIRED",
+            )
+
+        self.status = "dispatched"
+
+    @action(
+        roles=("system",),
+        description="系统回执推进完工：收到外勤完工回执与维修说明后，工单进入已完工待验收。",
     )
     def resolve(
         self,
@@ -283,14 +460,13 @@ class RepairTicket(Entity):
     ) -> None:
         if self.status not in ("dispatched", "in_progress"):
             raise InvariantError(
-                f"Ticket {self.ticket_id} must be dispatched or in_progress to resolve (now {self.status!r})",
+                f"工单 {self.ticket_id} 当前为「{_status_label(self.status)}」，只有已派单或处理中的工单才可推进为已完工待验收。",
                 code="TICKET_NOT_IN_PROGRESS",
             )
         completed_orders = _completed_dispatch_orders(tx, self.ticket_id)
         if not completed_orders:
             raise InvariantError(
-                f"Ticket {self.ticket_id} requires a COMPLETED DispatchWorkOrder receipt "
-                f"from {_TECH_TARGET} before resolving",
+                f"工单 {self.ticket_id} 尚未收到外勤完工回执，不可推进为已完工待验收。",
                 code="DISPATCH_COMPLETION_RECEIPT_REQUIRED",
             )
         note = technician_note.strip()
@@ -298,25 +474,25 @@ class RepairTicket(Entity):
             note = _extract_completion_note(completed_orders[-1])
         if not note:
             raise InvariantError(
-                "resolve requires a non-empty technician_note",
+                "请填写外勤维修说明，不能为空。",
                 code="TECHNICIAN_NOTE_REQUIRED",
             )
 
         self.technician_note = note
         self.status = "resolved"
 
-    @action(roles=("DispatcherRole",), description="关单：resolved -> closed（终态）。")
+    @action(roles=("DispatcherRole",), description="验收关单：确认维修结果无误后正式结案。")
     def close(self, tx: TxContext) -> None:
         if self.status != "resolved":
             raise InvariantError(
-                f"Ticket {self.ticket_id} must be resolved before closing (now {self.status!r})",
+                f"工单 {self.ticket_id} 当前为「{_status_label(self.status)}」，只有已完工待验收的工单才可验收关单。",
                 code="TICKET_NOT_RESOLVED",
             )
         self.status = "closed"
 
     @action(
         roles=("DispatcherRole",),
-        description="取消报修：open/dispatched/in_progress -> cancelled，并取消未完结派单 WorkItem。",
+        description="取消报修：撤销尚未完工的报修工单，并同步撤回未完结的外勤派单。",
     )
     def cancel(
         self,
@@ -326,13 +502,13 @@ class RepairTicket(Entity):
     ) -> None:
         if self.status not in ("open", "dispatched", "in_progress"):
             raise InvariantError(
-                f"Ticket {self.ticket_id} in status {self.status!r} cannot be cancelled",
+                f"工单 {self.ticket_id} 当前为「{_status_label(self.status)}」，不可取消。",
                 code="TICKET_NOT_CANCELLABLE",
             )
         normalized_reason = reason.strip()
         if not normalized_reason:
             raise InvariantError(
-                "cancel requires a non-empty reason",
+                "请填写取消报修原因，不能为空。",
                 code="CANCELLATION_REASON_REQUIRED",
             )
         open_orders = _open_dispatch_orders(tx, self.ticket_id)
@@ -344,7 +520,7 @@ class RepairTicket(Entity):
 
 
 class DispatchCompletionReceipt(Value):
-    """外勤完工结构化回执（A2A DataPart，供 Mailbox 卡片与飞书卡片平级渲染）。"""
+    """外勤完工回执：记录维修说明与更换配件明细。"""
 
     technician_note: str = field(description="维修说明")
     parts_replaced: str = field(default="", description="更换配件")
@@ -358,13 +534,26 @@ class DispatchWorkOrder(WorkItem):
 
     ticket_id: Ref[RepairTicket] = field(description="关联报修单")
     unit_code: str = field(default="", description="单元编号")
-    priority: str = field(default="normal", description="优先级")
+    priority: str = field(
+        default="normal",
+        description="优先级",
+        choice_labels=PRIORITY_LABELS,
+    )
     technician_name: str = field(default="", description="指派维修工")
 
 
 def _dispatch_orders_for_ticket(tx: TxContext, ticket_id: str) -> list[DispatchWorkOrder]:
     """Return all dispatch orders linked to a ticket (read-only helper)."""
     return list(tx.query(DispatchWorkOrder, ticket_id=ticket_id))
+
+
+def _pending_dispatch_orders(tx: TxContext, ticket_id: str) -> list[DispatchWorkOrder]:
+    """Return dispatch orders still OPEN (not yet started) for a ticket."""
+    return [
+        item
+        for item in _dispatch_orders_for_ticket(tx, ticket_id)
+        if item.status == "OPEN"
+    ]
 
 
 def _open_dispatch_orders(tx: TxContext, ticket_id: str) -> list[DispatchWorkOrder]:
@@ -382,6 +571,15 @@ def _has_in_progress_dispatch_order(tx: TxContext, ticket_id: str) -> bool:
         item.status == "IN_PROGRESS"
         for item in _dispatch_orders_for_ticket(tx, ticket_id)
     )
+
+
+def _rejected_dispatch_orders(tx: TxContext, ticket_id: str) -> list[DispatchWorkOrder]:
+    """Return REJECTED dispatch orders for a ticket (read-only helper)."""
+    return [
+        item
+        for item in _dispatch_orders_for_ticket(tx, ticket_id)
+        if item.status == "REJECTED"
+    ]
 
 
 def _completed_dispatch_orders(tx: TxContext, ticket_id: str) -> list[DispatchWorkOrder]:
@@ -428,13 +626,13 @@ def _ensure_work_items_available(tx: TxContext, *item_ids: str) -> None:
             continue
         if key in seen:
             raise InvariantError(
-                f"WorkItem id {key!r} is used twice in one action",
+                f"外勤派单编号「{key}」在本次操作中重复，请更换编号。",
                 code="WORK_ITEM_ID_COLLISION",
             )
         seen.add(key)
         if tx.get(WorkItem, key) is not None:
             raise InvariantError(
-                f"WorkItem {key} already exists",
+                f"外勤派单编号「{key}」已存在，请更换其他编号或留空自动生成。",
                 code="WORK_ITEM_ALREADY_EXISTS",
             )
 
@@ -442,7 +640,7 @@ def _ensure_work_items_available(tx: TxContext, *item_ids: str) -> None:
 # =====================================================================
 # Governed cross-entity @actions (sole write gateway for creation)
 # =====================================================================
-@facility.action(roles=("DispatcherRole",), description="登记园区商铺/设备单元主数据。")
+@facility.action(roles=("DispatcherRole",), description="登记园区商铺或设备单元主数据。")
 def register_asset_unit(
     tx: TxContext,
     unit_code: str,
@@ -453,21 +651,21 @@ def register_asset_unit(
 ) -> str:
     code = unit_code.strip()
     if not code:
-        raise InvariantError("unit_code must not be blank", code="UNIT_CODE_REQUIRED")
+        raise InvariantError("请填写商铺或设备单元编号，不能为空。", code="UNIT_CODE_REQUIRED")
     if tx.get(AssetUnit, code) is not None:
-        raise InvariantError(f"AssetUnit {code} already exists", code="UNIT_ALREADY_EXISTS")
+        raise InvariantError(f"单元编号「{code}」已登记，请勿重复创建。", code="UNIT_ALREADY_EXISTS")
     normalized_type = unit_type.strip().lower()
     if normalized_type not in UNIT_TYPES:
         raise InvariantError(
-            f"Invalid unit_type {unit_type!r}; expected one of {UNIT_TYPES}",
+            f"单元类型「{unit_type}」无效，请选择：商铺或设备。",
             code="INVALID_UNIT_TYPE",
         )
     normalized_building = building.strip()
     normalized_tenant = tenant_name.strip()
     if not normalized_building:
-        raise InvariantError("building must not be blank", code="BUILDING_REQUIRED")
+        raise InvariantError("请填写所属楼栋，不能为空。", code="BUILDING_REQUIRED")
     if not normalized_tenant:
-        raise InvariantError("tenant_name must not be blank", code="TENANT_NAME_REQUIRED")
+        raise InvariantError("请填写租户或使用单位名称，不能为空。", code="TENANT_NAME_REQUIRED")
     tx.add(
         AssetUnit(
             unit_code=code,
@@ -490,21 +688,21 @@ def create_repair_ticket(
 ) -> str:
     ticket_key = ticket_id.strip()
     if not ticket_key:
-        raise InvariantError("ticket_id must not be blank", code="TICKET_ID_REQUIRED")
+        raise InvariantError("请填写报修工单编号，不能为空。", code="TICKET_ID_REQUIRED")
     if tx.get(RepairTicket, ticket_key) is not None:
-        raise InvariantError(f"RepairTicket {ticket_key} already exists", code="TICKET_ALREADY_EXISTS")
+        raise InvariantError(f"报修工单编号「{ticket_key}」已存在，请勿重复建单。", code="TICKET_ALREADY_EXISTS")
     tx.require(AssetUnit, unit_id)
 
     normalized_description = description.strip()
     if not normalized_description:
         raise InvariantError(
-            "description must not be blank",
+            "请填写故障描述，不能为空。",
             code="TICKET_DESCRIPTION_REQUIRED",
         )
     normalized_priority = priority.strip().lower()
     if normalized_priority not in PRIORITIES:
         raise InvariantError(
-            f"Invalid priority {priority!r}; expected one of {PRIORITIES}",
+            f"工单优先级「{priority}」无效，请选择：低、普通或紧急。",
             code="INVALID_TICKET_PRIORITY",
         )
     tx.add(
@@ -524,13 +722,14 @@ def create_repair_ticket(
 # =====================================================================
 @facility.role
 class DispatcherRole(Role):
-    """物业调度员：受理、定级、派单、退回改派、验收关单、取消。"""
+    """物业调度员：负责受理报修、定级派单、一键改派、退回重派、验收关单与取消报修。"""
 
     allowed_actions = (
         register_asset_unit,
         create_repair_ticket,
         RepairTicket.update_ticket,
         RepairTicket.dispatch,
+        RepairTicket.reassign,
         RepairTicket.return_to_open,
         RepairTicket.close,
         RepairTicket.cancel,
@@ -538,26 +737,19 @@ class DispatcherRole(Role):
     )
     can_delegate_to = (_TECH_TARGET,)
 
-    @sop(trigger="收到新报修 / 紧急工单升级 / 外勤完工回执 / 拒单或超时异常")
+    @sop(trigger="收到新报修 / 紧急工单升级 / 外勤完工回执 / 外勤拒单或超时未响应")
     def triage_and_dispatch(self) -> str:
-        """1. 核对 AssetUnit 后调用 create_repair_ticket 建单；priority 只允许 low/normal/urgent。
-           按工单编号查询派单任务时，必须查 DispatchWorkOrder（勿用 ticket_id 查通用 WorkItem）。
-        2. 需要改描述或升级优先级时只调用 RepairTicket.update_ticket，严禁直接改字段。
-        3. 调用 RepairTicket.dispatch 指定 technician_name；该动作自动向 FieldTechnicianOrgan
-           投递 DispatchWorkOrder（urgent 工单摘要带【紧急】标记），不得绕开 WorkItem 私自派活。
-           严禁在 dispatched 状态下直接再次调用 dispatch。
-        4. 到场开工与维修完工由外勤维修工终端（FieldTechnicianOrgan）通过 DispatchWorkOrder
-           回执自主推进（系统收到 IN_PROGRESS / COMPLETED 回执后自动校验并推进工单状态），
-           调度员不手动执行到场开工或完工动作。
-        5. 收到外勤完工回执、工单自动进入 resolved 后，核对维修说明并调用 RepairTicket.close 关单。
-        6. 外勤拒单（WorkItem.REJECTED）：若需改派他人，必须先调用 return_to_open(reason=...)
-           退回 open，再重新调用 dispatch 指派新维修工（不传 work_item_id 会自动生成不冲突序号；
-           若已明确替补维修工，应在同一轮立即完成退回与重新派单）；
-           若确认取消受理，则调用 cancel(reason=...)。
-        7. 外勤超时无响应（timeout）：严禁绕过回执直接关单，也严禁在 dispatched 状态下直接再次调用
-           dispatch；可向值班人工确认催办，或直接调用 return_to_open(reason=...) 退回待派后重新
-           dispatch 改派（可按需先 update_ticket 升级优先级）。
-        8. 需撤回时调用 cancel 并填写原因；未完结的派单 WorkItem 会在同一事务内取消。
+        """1. 受理建单：先核对商铺或设备单元是否已登记，再新建报修工单；按故障影响程度选择优先级（低、普通、紧急）。
+        2. 信息更正与升级：工单完工前如需补充故障描述或升级优先级，请使用「调整报修信息」功能，不要私下口头变更。
+        3. 首次派单：对待处理工单指派具体维修师傅；系统会自动向对应外勤终端推送维修任务（紧急报修会自动标注【紧急】），请勿线下私自派活。已派单工单不可重复执行首次派单。
+        4. 施工进度跟踪：外勤到场开工与维修完工均由外勤师傅在终端提交回执，系统核验后会自动推进工单状态；调度员无需也不可手动代填开工或完工。
+        5. 验收关单：收到外勤完工回执、工单变为「已完工待验收」后，核对维修说明与更换配件无误，执行验收关单。
+        6. 外勤拒单、释放回池或临时换人：
+           - 若外勤尚未开工（或外勤释放任务回池、开工后主动拒单退回，系统已自动将工单回退为「已派单」），可直接执行「改派维修工」一步指派其他师傅（系统会自动撤回未开工的旧派单并生成新任务，无需先退回待派），也可等待外勤重新认领；
+           - 若暂未确定接替师傅，可执行「退回待派」并填写原因，待确定人选后再重新派单；
+           - 注意：外勤已经到场施工中时，严禁直接退回待派或直接改派，必须先联系现场师傅确认，或按取消报修流程处理。
+        7. 外勤超时未响应：严禁在无完工回执的情况下直接关单；可先电话催办，必要时升级优先级后直接「改派维修工」或「退回待派」重新安排。
+        8. 取消报修：租户撤回或确认无需维修时，执行「取消报修」并如实填写取消原因，系统会同步撤回未完结的外勤派单。
         """
 
 
@@ -572,7 +764,7 @@ class DispatcherRole(Role):
 # =====================================================================
 @facility.agent_interface
 class FieldTechnicianOrgan(AgentInterface):
-    """外勤维修工终端（自家受控器官）：只接收普通派单 JSON，不理解本体论实体。"""
+    """外勤维修工终端：接收派单任务并回传到场、施工、完工或拒单结果。"""
 
     trust = "organ"
     protocol = "a2a/mobile-terminal"
@@ -594,7 +786,7 @@ def check_ticket_priority_domain(tx: TxContext) -> None:
     for ticket in tx.query(RepairTicket):
         if ticket.priority not in PRIORITIES:
             raise InvariantError(
-                f"Ticket {ticket.ticket_id} has invalid priority {ticket.priority!r}",
+                f"工单 {ticket.ticket_id} 的优先级「{ticket.priority}」无效，只能为低、普通或紧急。",
                 code="REPAIR_TICKET_PRIORITY_INVALID",
             )
 
@@ -606,7 +798,7 @@ def check_active_ticket_has_technician(tx: TxContext) -> None:
         if ticket.status in ("dispatched", "in_progress", "resolved", "closed"):
             if not ticket.technician_name.strip():
                 raise InvariantError(
-                    f"Ticket {ticket.ticket_id} is {ticket.status} without a technician",
+                    f"工单 {ticket.ticket_id} 已处于「{_status_label(ticket.status)}」，必须指派具体维修师傅。",
                     code="ACTIVE_TICKET_TECHNICIAN_REQUIRED",
                 )
 
@@ -617,32 +809,35 @@ def check_resolved_ticket_has_note(tx: TxContext) -> None:
     for ticket in tx.query(RepairTicket):
         if ticket.status in ("resolved", "closed") and not ticket.technician_note.strip():
             raise InvariantError(
-                f"Ticket {ticket.ticket_id} is {ticket.status} without a technician note",
+                f"工单 {ticket.ticket_id} 已处于「{_status_label(ticket.status)}」，必须留存外勤维修说明。",
                 code="RESOLVED_TICKET_NOTE_REQUIRED",
             )
 
 
 @facility.invariant(code="IN_PROGRESS_REQUIRES_START_RECEIPT")
 def check_in_progress_has_start_receipt(tx: TxContext) -> None:
-    """处理中的工单必须存在已开工（IN_PROGRESS）或刚完工（COMPLETED）的外勤派单回执。"""
+    """处理中的工单必须存在未取消的外勤派单记录。"""
     for ticket in tx.query(RepairTicket):
         if ticket.status == "in_progress":
             orders = _dispatch_orders_for_ticket(tx, ticket.ticket_id)
-            if not any(item.status in ("IN_PROGRESS", "COMPLETED") for item in orders):
+            if not any(
+                item.status in ("OPEN", "IN_PROGRESS", "COMPLETED", "REJECTED")
+                for item in orders
+            ):
                 raise InvariantError(
-                    f"Ticket {ticket.ticket_id} is in_progress without an IN_PROGRESS dispatch receipt",
+                    f"工单 {ticket.ticket_id} 当前处于处理中，必须保留有效的外勤派单记录。",
                     code="IN_PROGRESS_REQUIRES_START_RECEIPT",
                 )
 
 
 @facility.invariant(code="RESOLVED_REQUIRES_COMPLETION_RECEIPT")
 def check_resolved_has_completion_receipt(tx: TxContext) -> None:
-    """已完工或已关单的工单必须存在已完工（COMPLETED）的外勤派单回执。"""
+    """已完工待验收或已关单的工单必须存在已完工的外勤派单回执。"""
     for ticket in tx.query(RepairTicket):
         if ticket.status in ("resolved", "closed"):
             orders = _dispatch_orders_for_ticket(tx, ticket.ticket_id)
             if not any(item.status == "COMPLETED" for item in orders):
                 raise InvariantError(
-                    f"Ticket {ticket.ticket_id} is {ticket.status} without a COMPLETED dispatch receipt",
+                    f"工单 {ticket.ticket_id} 已处于「{_status_label(ticket.status)}」，必须存在外勤完工回执。",
                     code="RESOLVED_REQUIRES_COMPLETION_RECEIPT",
                 )

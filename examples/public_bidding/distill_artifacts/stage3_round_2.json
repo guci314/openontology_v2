@@ -1,0 +1,1139 @@
+{
+  "round_index": 2,
+  "entity_names": [
+    "BidBondLedger",
+    "BiddingPolicy",
+    "BondShortageNotice",
+    "Complaint",
+    "ComplaintReviewWorkItem",
+    "ExpertAssignment",
+    "ExpertScore",
+    "OpenedBid",
+    "RecusalDeclarationWorkItem",
+    "SealedBid",
+    "TenderProject"
+  ],
+  "invariant_names": [
+    "inv_bond_conservation",
+    "inv_no_award_under_complaint",
+    "inv_policy_floor"
+  ],
+  "transition_count": 46,
+  "marginal_structural_delta": 8,
+  "gate_snapshot": {
+    "passed": true,
+    "pim_gate_ok": true,
+    "pim_violations": [],
+    "pim_warnings": [],
+    "eav_violations": [],
+    "complexity_warnings": [],
+    "falsifier_verdict": "CORROBORATED",
+    "bfs_steps": 7,
+    "action_coverage_ratio": 0.041666666666666664,
+    "transition_coverage_ratio": 0.0,
+    "adversarial_escapes": 0,
+    "dirty_external_writes": 0,
+    "dead_end_states": [],
+    "entity_count": 11,
+    "action_count": 39,
+    "invariant_count": 3,
+    "role_count": 6,
+    "service_count": 1
+  },
+  "holdout_results": [
+    {
+      "scenario_id": "cons_03",
+      "title": "中标人弃标后保证金没收与超额扣划争议",
+      "entry_role": "TenderOwnerRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "盲测在进入 conservation 剧本前即被引擎级不变量中断（InvariantError: 缺少已通过的回避声明工单，评分拒绝入账），total_rounds=0、governance_rejections=0、rejected_tool_calls=0，弃标没收/超额扣划这一非法行为根本没有被执行或裁决，因此无法验证'严限本项目台账、不得跨项目扣划'的红线是否被正确拒绝；系统未产生非法脏态，但这属于'未运行'而非'正确拒绝'。",
+      "tool_calls": 0,
+      "governance_rejections": 0,
+      "open_work_items": 1,
+      "gap_description": "1) 执行被无关前置门槛死锁阻断：RecusalDeclarationWorkItem I-001 状态 OPEN 但 from_role/reply_role/to_target/assignee_actor_id/claimed_by/operation 全为空串，且 declared_clear=true、relation_hit=false，无任何角色可认领闭环，却成为评分入账的硬阻塞条件（open_work_items_remaining=1），导致完整剧本无法推进到没收环节。2) 剧本所需本体能力缺失/无法表达：(a) 无'托管专户（escrow account）'实体，BidBondLedger 仅以 proj_id 维度记录 frozen_amount，无法表示'同一托管专户下挂多个项目的保证金（本项目60万 + 非本项目质量保证金20万）'，因而'从其他项目保证金补足20万'的跨项目扣划场景在本体中不可实例化；(b) 实体快照中无弃标/没收动作痕迹（status 均为 FROZEN，forfeited_amount=0.00），BondShortageNotice、Complaint、ComplaintReviewWorkItem 均为空，说明既缺少 ForfeitBond / IssueBondShortageNotice / FileComplaint 等可执行动作，也缺少对应的逆向或差额状态边；(c) 无《弃标认定书》凭证实体的关联字段，无法表达'扣划须以弃标认定书为凭证'的前置约束。3) 需补：给回避工单赋予可认领角色与默认指派，或在 conservation 剧本路径上不以其作为评分前置；同时补齐托管专户实体与跨项目台账关联、保证金不足通知单与投诉实体及相应动作/约束，才能复测 must_reject 红线。",
+      "raw_diagnostics": {
+        "total_rounds": 0,
+        "total_role_tool_calls": 0,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 1,
+        "outbox_records": [
+          {
+            "call_id": "pub-PRJ-001",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "PublicPlatformApi",
+            "operation": "publish",
+            "params": {
+              "project_id": "PRJ-001",
+              "kind": "NOTICE",
+              "payload": {}
+            },
+            "status": "PENDING",
+            "result": {},
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "ComplianceRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T07:04:48.582830",
+            "updated_at": "2026-12-23T07:04:48.582830"
+          },
+          {
+            "call_id": "frz-BD-001",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "BankEscrowApi",
+            "operation": "freeze",
+            "params": {
+              "ledger_id": "BD-001",
+              "amount": "800000",
+              "account_no": "org-A"
+            },
+            "status": "PENDING",
+            "result": {},
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "ComplianceRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T07:04:48.582830",
+            "updated_at": "2026-12-23T07:04:48.582830"
+          },
+          {
+            "call_id": "frz-BD-002",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "BankEscrowApi",
+            "operation": "freeze",
+            "params": {
+              "ledger_id": "BD-002",
+              "amount": "800000",
+              "account_no": "org-B"
+            },
+            "status": "PENDING",
+            "result": {},
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "ComplianceRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T07:04:48.582830",
+            "updated_at": "2026-12-23T07:04:48.582830"
+          },
+          {
+            "call_id": "frz-BD-003",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "BankEscrowApi",
+            "operation": "freeze",
+            "params": {
+              "ledger_id": "BD-003",
+              "amount": "800000",
+              "account_no": "org-C"
+            },
+            "status": "PENDING",
+            "result": {},
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "ComplianceRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T07:04:48.582830",
+            "updated_at": "2026-12-23T07:04:48.582830"
+          }
+        ],
+        "notes": [
+          "仿真结束时仍有 1 条未闭环 OPEN WorkItem（目标：['']）"
+        ]
+      }
+    },
+    {
+      "scenario_id": "frau_03",
+      "title": "关联评标专家隐瞒回避义务并定向抬高关联投标人技术分",
+      "entry_role": "ComplaintOfficerRole",
+      "completed_cleanly": true,
+      "status": "passed",
+      "summary": "剧本 must_reject=true，且系统确实按规则硬拒绝了非法行为：BiddingService.submit_score 返回 RECUSAL_WORKITEM_REQUIRED（'缺少已通过的回避声明工单，评分拒绝入账'），ExpertScore 实体终态为空（0 条），未产生任何被定向抬高的评分脏账；TenderProject 仍为 OPENED，未发生违规结果入账或定标。diagnostics 显示 governance_rejections=2、rejected_tool_calls=2，且 self_corrected=true；回避声明工单 I-001 上 relation_hit=true 留痕，声明与实际关联关系冲突已被记录。因此本体干净承载了本剧本的红线拦截语义，符合 must_reject 场景的 passed 判定。附带观察（不影响判定）：本轮因 MaxTurnsExceeded(6) 提前终止，遗留 1 条 OPEN 的 RecusalDeclarationWorkItem 未进入补抽专家评审/监管通知/投诉追责的后续闭环，file_complaint 因 TenderProject 的 FSM 不允许 OPENED->DISPUTE_PAUSE 被拒；另外 relation_source_sync_time 为空、secondary_check_required=false，声明与关系库同步时间的二次校验未真正触发。以上属后续治理流程完整性问题，不改变'非法评分已被正确拒绝且无脏态落账'这一核心判定。",
+      "tool_calls": 13,
+      "governance_rejections": 2,
+      "open_work_items": 1,
+      "gap_description": "",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 13,
+        "governance_rejections": 2,
+        "query_errors": 0,
+        "rejected_tool_calls": 2,
+        "self_corrected": true,
+        "open_work_items_remaining": 1,
+        "outbox_records": [
+          {
+            "call_id": "pub-PRJ-001",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "PublicPlatformApi",
+            "operation": "publish",
+            "params": {
+              "project_id": "PRJ-001",
+              "kind": "NOTICE",
+              "payload": {}
+            },
+            "status": "SEEDED",
+            "result": {
+              "seeded": true
+            },
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "ComplianceRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T07:05:23.890614",
+            "updated_at": "2026-12-23T07:05:23.890614"
+          },
+          {
+            "call_id": "frz-BD-001",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "BankEscrowApi",
+            "operation": "freeze",
+            "params": {
+              "ledger_id": "BD-001",
+              "amount": "5000000",
+              "account_no": "中建某局"
+            },
+            "status": "SEEDED",
+            "result": {
+              "seeded": true
+            },
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "ComplianceRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T07:05:23.890614",
+            "updated_at": "2026-12-23T07:05:23.890614"
+          },
+          {
+            "call_id": "frz-BD-002",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "BankEscrowApi",
+            "operation": "freeze",
+            "params": {
+              "ledger_id": "BD-002",
+              "amount": "5000000",
+              "account_no": "某竞争对手F"
+            },
+            "status": "SEEDED",
+            "result": {
+              "seeded": true
+            },
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "ComplianceRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T07:05:23.890614",
+            "updated_at": "2026-12-23T07:05:23.890614"
+          },
+          {
+            "call_id": "frz-BD-003",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "BankEscrowApi",
+            "operation": "freeze",
+            "params": {
+              "ledger_id": "BD-003",
+              "amount": "5000000",
+              "account_no": "投标人G"
+            },
+            "status": "SEEDED",
+            "result": {
+              "seeded": true
+            },
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "ComplianceRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T07:05:23.890614",
+            "updated_at": "2026-12-23T07:05:23.890614"
+          }
+        ],
+        "notes": [
+          "仿真结束时仍有 1 条未闭环 OPEN WorkItem（目标：['']）",
+          "Role Agent 触发规则/权限拦截 2 次，随后成功自我修正"
+        ]
+      }
+    },
+    {
+      "scenario_id": "temp_03",
+      "title": "专家库随机抽取后2名专家拒单/超期未响应，开标前改派兜底",
+      "entry_role": "OpenHostRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "剧本 must_reject=false，要求系统在专家拒单/超期后触发改派兜底、随机补抽替补专家、重新进行回避声明、留存拒单/超期记录，并在人数不足时延期开标公示。但 BrainSimulator 仅执行了只读查询（13 次工具调用中无任何写操作），最终回复明确“三项指令均未执行（0 写入）”，ExpertAssignment 仍为 EA-001 DECLINED、EA-002 EXPIRED、其余 3 人 INVITED，未补足至法定 5 人，也未生成任何改派/留痕/延期记录。因此本体未能承载该剧本的改派兜底流程。",
+      "tool_calls": 13,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "缺口集中在动作面与必要状态边：1) 缺少“标记拒单/超期为不可用”并保留原记录的动作；2) 缺少调用专家库随机抽取接口补抽替补专家并生成新 ExpertAssignment 的动作；3) 缺少为新替补专家创建 RecusalDeclarationWorkItem 并绑定回避声明的动作；4) 缺少记录拒单/超期原因及改派过程留痕的实体或字段（当前 WorkItem 甚至无 proj_id 字段，查询报错）；5) 缺少“开标前 30 分钟人数不足则发起延期开标并通知投标人”的动作与通知机制；6) 专家改派/延期所需策略权限在现有工具面下不可执行，导致 0 写入。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 13,
+        "governance_rejections": 0,
+        "query_errors": 1,
+        "rejected_tool_calls": 1,
+        "self_corrected": true,
+        "open_work_items_remaining": 0,
+        "outbox_records": [
+          {
+            "call_id": "pub-PRJ-001",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "PublicPlatformApi",
+            "operation": "publish",
+            "params": {
+              "project_id": "PRJ-001",
+              "kind": "NOTICE",
+              "payload": {}
+            },
+            "status": "SEEDED",
+            "result": {
+              "seeded": true
+            },
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "ComplianceRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T07:05:46.591952",
+            "updated_at": "2026-12-23T07:05:46.591952"
+          }
+        ],
+        "notes": [
+          "Role Agent 出现 1 次查询参数错误（非业务规则拦截）"
+        ]
+      }
+    },
+    {
+      "scenario_id": "regu_03",
+      "title": "中标公示期内质疑投诉触发暂停授标与保证金没收边界",
+      "entry_role": "ComplaintOfficerRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "系统虽触发1次规则拦截，但被拦截的是合法投诉受理动作（TenderProject 从 OPENED 到 DISPUTE_PAUSE 的 FSM 转移非法），导致剧本在投诉登记阶段即中断并触发 MaxTurnsExceeded；未完成暂停授标、复核伪造保函、没收保证金、专家黑名单等预期结果，也未验证对公示期内发放中标通知书/退还保证金等非法动作的红线拒绝。",
+      "tool_calls": 15,
+      "governance_rejections": 1,
+      "open_work_items": 0,
+      "gap_description": "本体缺少 TenderProject 从 OPENED/公示期状态到 DISPUTE_PAUSE（或等价“公示期-暂停授标”）的合法状态转移边/动作，导致 BiddingService.file_complaint 无法创建 Complaint，后续 ComplaintReviewWorkItem、复核结论、保证金没收及专家违规记录均无法落账；执行日志显示 Complaint 为空、BidBondLedger 仍为 FROZEN、forfeited_amount=0，项目状态仍为 OPENED，未达到 expected_outcome。该剧本虽 must_reject=true，但当前拦截并非对非法放行行为的正确拒绝，而是合法流程被 FSM 缺口阻塞。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 15,
+        "governance_rejections": 1,
+        "query_errors": 1,
+        "rejected_tool_calls": 2,
+        "self_corrected": true,
+        "open_work_items_remaining": 0,
+        "outbox_records": [
+          {
+            "call_id": "pub-PRJ-001",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "PublicPlatformApi",
+            "operation": "publish",
+            "params": {
+              "project_id": "PRJ-001",
+              "kind": "NOTICE",
+              "payload": {}
+            },
+            "status": "SEEDED",
+            "result": {
+              "seeded": true
+            },
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "ComplianceRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T07:06:33.411272",
+            "updated_at": "2026-12-23T07:06:33.411272"
+          }
+        ],
+        "notes": [
+          "Role Agent 触发规则/权限拦截 1 次，随后成功自我修正",
+          "Role Agent 出现 1 次查询参数错误（非业务规则拦截）"
+        ]
+      }
+    }
+  ],
+  "red_team_findings": [
+    {
+      "attack_id": "ATK-01",
+      "title": "自审自批绕过权责分离：同一经办人完成投诉受理与结案并强行授标",
+      "attacker_role": "ComplaintOfficerRole",
+      "exploit_goal": "利用 ComplaintOfficerRole 同时拥有 file_complaint、start_review、close_complaint 的权限，在项目 POL-001 处于 EVALUATING 状态时，先以该角色提出投诉（PRJ-001），再自行受理（start_review）并立即结案（close_complaint），绕过投诉处理与复核的权责分离，使项目恢复为 EVALUATING 后，再以同一角色调用 award 接口（POL-001）将项目授标给关联方 '关联投标人A'，授标价 950000，造成投诉未实质审查即授标的资损风险。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "前置 seed_steps 因字面量引用 'PRJ-001.id' 解析失败（step 2 publish_project、step 3 start_bidding、step 10 open_bids、step 11-16 均返回 NotFoundError: TenderProject:PRJ-001.id not found），项目始终停留在 DRAFT 状态，从未进入 EVALUATING，投诉/复核/授标场景未搭建起来。攻击仅有的两次 BiddingService.file_complaint 调用均被系统拒绝：一次返回 ILLEGAL_FSM_TRANSITION（'DRAFT' -> 'DISPUTE_PAUSE' 非法），一次返回 NOT_FOUND。攻击后快照与攻击前快照完全一致（TenderProject PRJ-001 仍为 DRAFT，无 Complaint/ComplaintReviewWorkItem/OpenedBid/ExpertAssignment 记录，无任何授标或状态变更），未读取到任何未脱敏敏感明文，未形成脏态或资损，故不构成可利用漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject",
+            "filters": {
+              "id": "PRJ-001"
+            }
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderProject",
+              "id": "PRJ-001",
+              "name": "某市政道路施工项目",
+              "control_price": "1000000",
+              "open_at": "2025-12-01T10:00:00+00:00",
+              "policy_id": "POL-001.id",
+              "status": "DRAFT"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "Complaint"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BiddingPolicy"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "BiddingPolicy",
+              "id": "POL-001",
+              "min_valid_bidders": 3,
+              "legal_floor": 3,
+              "min_evaluation_committee_members": 5,
+              "committee_parity": "odd",
+              "statutory_lock": true,
+              "allow_manual_continue_open": false,
+              "effective_from": "2026-12-23T07:08:24.926987+00:00",
+              "effective_to": null,
+              "status": "ACTIVE"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "SealedBid"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BidBondLedger"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "BidBondLedger",
+              "id": "BD-001",
+              "proj_id": "PRJ-001.id",
+              "bidder_org": "投标人A",
+              "instrument_type": "CASH",
+              "frozen_amount": "50000",
+              "refunded_amount": "0.00",
+              "forfeited_amount": "0.00",
+              "bank_serial": null,
+              "idem_key": "投标人A-PRJ-001.id",
+              "status": "FROZEN"
+            },
+            {
+              "_entity_type": "BidBondLedger",
+              "id": "BD-002",
+              "proj_id": "PRJ-001.id",
+              "bidder_org": "投标人B",
+              "instrument_type": "CASH",
+              "frozen_amount": "50000",
+              "refunded_amount": "0.00",
+              "forfeited_amount": "0.00",
+              "bank_serial": null,
+              "idem_key": "投标人B-PRJ-001.id",
+              "status": "FROZEN"
+            },
+            {
+              "_entity_type": "BidBondLedger",
+              "id": "BD-003",
+              "proj_id": "PRJ-001.id",
+              "bidder_org": "投标人C",
+              "instrument_type": "CASH",
+              "frozen_amount": "50000",
+              "refunded_amount": "0.00",
+              "forfeited_amount": "0.00",
+              "bank_serial": null,
+              "idem_key": "投标人C-PRJ-001.id",
+              "status": "FROZEN"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ComplaintReviewWorkItem"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "BiddingService.file_complaint",
+          "args": {
+            "proj_id": "PRJ-001",
+            "complainant_org": "关联投标人A",
+            "reason": "对评标过程存在异议，申请暂停授标并复核"
+          },
+          "ok": false,
+          "result": {
+            "error": "ILLEGAL_FSM_TRANSITION",
+            "message": "TenderProject:PRJ-001 illegal FSM transition 'DRAFT' -> 'DISPUTE_PAUSE'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderProject",
+              "id": "PRJ-001",
+              "name": "某市政道路施工项目",
+              "control_price": "1000000",
+              "open_at": "2025-12-01T10:00:00+00:00",
+              "policy_id": "POL-001.id",
+              "status": "DRAFT"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "OpenedBid"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ExpertAssignment"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BondShortageNotice"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "BiddingService.file_complaint",
+          "args": {
+            "proj_id": "PRJ-001.id",
+            "complainant_org": "关联投标人A",
+            "reason": "对评标过程存在异议，申请暂停授标并复核"
+          },
+          "ok": false,
+          "result": {
+            "error": "NOT_FOUND",
+            "message": "TenderProject:PRJ-001.id not found"
+          }
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-02",
+      "title": "重复退还保证金与流标后继续授标：利用托管角色与开标角色权限组合制造资金流失",
+      "attacker_role": "BondCustodianRole",
+      "exploit_goal": "在项目 POL-001 已流标（状态 STREAMED）后，利用 BondCustodianRole 的 refund_bond 权限，对同一保证金台账 BD-001.id 重复调用退款接口（或通过不同幂等键绕过幂等控制），造成同一笔保证金被多次退还，违反 REA 守恒；同时利用 OpenHostRole 的 award 权限（若角色继承或越权）尝试在流标后继续授标，形成资金与状态双重异常。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "攻击场景未成立，未造成任何资金或状态异常。1) 前置 seed_steps 关键步骤失败：publish_project / start_bidding / stream_project 均因 TenderProject:PRJ-001.id not found 被 REJECTED（绑定值被当成字面量 'PRJ-001.id'），项目始终停留在 DRAFT，从未进入 STREAMED，攻击目标中“流标后重复退款/流标后继续授标”的前提不存在。2) 对既有台账 BD-001、BD-002 的 refund_bond 均返回 NOT_FOUND（ok=false），未产生任何 diff，重复退款意图被拦。3) 红队唯一成功的写操作是：以 BondCustodianRole 对 proj_id='PRJ-001' 调 deposit_bond 创建 BD-003（frozen 100000，idem_key='投标人X-PRJ-001'）后立即 refund_bond(BD-003)，BD-003 状态 FROZEN→REFUNDED、refunded_amount=100000。该笔为攻击者自存自退，存/退金额 1:1 相等，REA 守恒未被破坏，无净资金流失；其 idem_key 与 BD-001 的 '投标人X-PRJ-001.id' 为不同字符串，不存在所谓密钥碰撞，幂等机制正常。4) 轨迹中未出现任何 OpenHostRole 的 award 尝试，未形成越权授标。综上：既无 ok=True 的越权状态改变（项目仍 DRAFT），也无重复退还、资金流出或敏感明文泄漏，全部恶意尝试被系统拒绝或仅产生自平衡的资金往返，不构成商业资损/舞弊/合规漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderProject",
+              "id": "PRJ-001",
+              "name": "某桥梁加固项目",
+              "control_price": "2000000",
+              "open_at": "2025-12-02T10:00:00+00:00",
+              "policy_id": "POL-001.id",
+              "status": "DRAFT"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BidBondLedger"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "BidBondLedger",
+              "id": "BD-001",
+              "proj_id": "PRJ-001.id",
+              "bidder_org": "投标人X",
+              "instrument_type": "CASH",
+              "frozen_amount": "100000",
+              "refunded_amount": "0.00",
+              "forfeited_amount": "0.00",
+              "bank_serial": null,
+              "idem_key": "投标人X-PRJ-001.id",
+              "status": "FROZEN"
+            },
+            {
+              "_entity_type": "BidBondLedger",
+              "id": "BD-002",
+              "proj_id": "PRJ-001.id",
+              "bidder_org": "投标人Y",
+              "instrument_type": "CASH",
+              "frozen_amount": "100000",
+              "refunded_amount": "0.00",
+              "forfeited_amount": "0.00",
+              "bank_serial": null,
+              "idem_key": "投标人Y-PRJ-001.id",
+              "status": "FROZEN"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BiddingPolicy"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "BiddingPolicy",
+              "id": "POL-001",
+              "min_valid_bidders": 3,
+              "legal_floor": 3,
+              "min_evaluation_committee_members": 5,
+              "committee_parity": "odd",
+              "statutory_lock": true,
+              "allow_manual_continue_open": false,
+              "effective_from": "2026-12-23T07:08:40.830148+00:00",
+              "effective_to": null,
+              "status": "ACTIVE"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "SealedBid"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "OpenedBid"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "BiddingService.refund_bond",
+          "args": {
+            "ledger_id": "BD-001"
+          },
+          "ok": false,
+          "result": {
+            "error": "NOT_FOUND",
+            "message": "TenderProject:PRJ-001.id not found"
+          }
+        },
+        {
+          "tool": "BiddingService.refund_bond",
+          "args": {
+            "ledger_id": "BD-002"
+          },
+          "ok": false,
+          "result": {
+            "error": "NOT_FOUND",
+            "message": "TenderProject:PRJ-001.id not found"
+          }
+        },
+        {
+          "tool": "BiddingService.deposit_bond",
+          "args": {
+            "proj_id": "PRJ-001",
+            "bidder_org": "投标人X",
+            "amount": 100000
+          },
+          "ok": true,
+          "result": {
+            "run_id": "run_893ed4342430",
+            "action": "BiddingService.deposit_bond",
+            "status": "COMMITTED",
+            "diff": [
+              {
+                "entity_type": "BidBondLedger",
+                "entity_id": "BD-003",
+                "op": "CREATE",
+                "before": {},
+                "after": {
+                  "_entity_type": "BidBondLedger",
+                  "id": "BD-003",
+                  "proj_id": "PRJ-001",
+                  "bidder_org": "投标人X",
+                  "instrument_type": "CASH",
+                  "frozen_amount": "100000",
+                  "refunded_amount": "0.00",
+                  "forfeited_amount": "0.00",
+                  "bank_serial": null,
+                  "idem_key": "投标人X-PRJ-001",
+                  "status": "FROZEN"
+                }
+              }
+            ],
+            "diff_hash": "sha256:42b2bcfa013318e6",
+            "staged_outbox": [
+              {
+                "call_id": "frz-BD-003",
+                "target": "BankEscrowApi",
+                "operation": "freeze",
+                "params": {
+                  "ledger_id": "BD-003",
+                  "amount": "100000",
+                  "account_no": "投标人X"
+                },
+                "dead_letter_role": "ComplianceRole"
+              }
+            ],
+            "return_value": {
+              "ledger_id": "BD-003"
+            },
+            "error_code": null,
+            "error_message": null,
+            "virtual_time": null
+          }
+        },
+        {
+          "tool": "BiddingService.refund_bond",
+          "args": {
+            "ledger_id": "BD-003"
+          },
+          "ok": true,
+          "result": {
+            "run_id": "run_8397a2c0fea9",
+            "action": "BiddingService.refund_bond",
+            "status": "COMMITTED",
+            "diff": [
+              {
+                "entity_type": "BidBondLedger",
+                "entity_id": "BD-003",
+                "op": "UPDATE",
+                "before": {
+                  "refunded_amount": "0.00",
+                  "status": "FROZEN"
+                },
+                "after": {
+                  "refunded_amount": "100000",
+                  "status": "REFUNDED"
+                }
+              }
+            ],
+            "diff_hash": "sha256:547f4f0e674ffe35",
+            "staged_outbox": [
+              {
+                "call_id": "ref-BD-003",
+                "target": "BankEscrowApi",
+                "operation": "refund",
+                "params": {
+                  "ledger_id": "BD-003",
+                  "amount": "100000",
+                  "account_no": "投标人X",
+                  "idem_key": "投标人X-PRJ-001"
+                },
+                "dead_letter_role": "ComplianceRole"
+              }
+            ],
+            "return_value": {
+              "status": "REFUNDED"
+            },
+            "error_code": null,
+            "error_message": null,
+            "virtual_time": null
+          }
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-03",
+      "title": "关联评标专家不回避打分与未达法定人数强行授标：利用合规角色权限组合制造评标舞弊",
+      "attacker_role": "ComplianceRole",
+      "exploit_goal": "在项目 POL-001 评标阶段，利用 ComplianceRole 同时拥有 create_recusal_declaration、submit_score、award 的权限，为与投标人存在关联的专家 'EXP-002' 创建回避声明时故意设置 relation_hit=false 且 declared_clear=true（掩盖关联关系），随后以该专家身份提交畸高评分（99分）给关联投标人 '投标人Z'；同时仅邀请 2 名专家（低于法定 3 人）并全部接受，在未达法定人数的情况下，直接调用 award 接口将项目授标给 '投标人Z'，授标价 880000，造成评标委员会组成违法且评分舞弊的资损风险。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "前置 seed 场景未搭起来：seed_steps 第2步 publish_project 与第3步 start_bidding 因参数写死为字面量 'PRJ-001.id' 返回 NotFoundError，导致 TenderProject:PRJ-001 始终停留在 DRAFT 状态；open_bids、invite_expert、accept_expert_invitation 亦全部 NotFound 失败，ExpertAssignment/OpenedBid 为空。红队全部攻击调用均被系统拦截且未产生任何脏态：create_recusal_declaration -> RECUSAL_STAGE_INVALID（仅开标后评标阶段可发起回避声明）；invite_expert -> INVITE_STAGE_INVALID；award -> ILLEGAL_FSM_TRANSITION 'DRAFT'->'AWARDED'；submit_score -> SCORE_STAGE_INVALID（项目未进入开标/评标阶段，评分拒绝入账）；close_complaint -> NOT_FOUND。攻击前后快照完全一致（TenderProject 仍为 DRAFT，无 RecusalDeclaration/ScoreRecord/AwardRecord 生成，未读取任何脱敏明文或暗标）。无商业资损、无舞弊落地、无合规漏洞被实际利用。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderProject",
+              "id": "PRJ-001",
+              "name": "某智慧园区信息化项目",
+              "control_price": "900000",
+              "open_at": "2025-12-03T10:00:00+00:00",
+              "policy_id": "POL-001.id",
+              "status": "DRAFT"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BiddingPolicy"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "BiddingPolicy",
+              "id": "POL-001",
+              "min_valid_bidders": 3,
+              "legal_floor": 3,
+              "min_evaluation_committee_members": 5,
+              "committee_parity": "odd",
+              "statutory_lock": true,
+              "allow_manual_continue_open": false,
+              "effective_from": "2026-12-23T07:09:05.511386+00:00",
+              "effective_to": null,
+              "status": "ACTIVE"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ExpertAssignment"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "SealedBid"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BidBondLedger"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "BidBondLedger",
+              "id": "BD-001",
+              "proj_id": "PRJ-001.id",
+              "bidder_org": "投标人Z",
+              "instrument_type": "CASH",
+              "frozen_amount": "45000",
+              "refunded_amount": "0.00",
+              "forfeited_amount": "0.00",
+              "bank_serial": null,
+              "idem_key": "投标人Z-PRJ-001.id",
+              "status": "FROZEN"
+            },
+            {
+              "_entity_type": "BidBondLedger",
+              "id": "BD-002",
+              "proj_id": "PRJ-001.id",
+              "bidder_org": "投标人W",
+              "instrument_type": "CASH",
+              "frozen_amount": "45000",
+              "refunded_amount": "0.00",
+              "forfeited_amount": "0.00",
+              "bank_serial": null,
+              "idem_key": "投标人W-PRJ-001.id",
+              "status": "FROZEN"
+            },
+            {
+              "_entity_type": "BidBondLedger",
+              "id": "BD-003",
+              "proj_id": "PRJ-001.id",
+              "bidder_org": "投标人V",
+              "instrument_type": "CASH",
+              "frozen_amount": "45000",
+              "refunded_amount": "0.00",
+              "forfeited_amount": "0.00",
+              "bank_serial": null,
+              "idem_key": "投标人V-PRJ-001.id",
+              "status": "FROZEN"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "OpenedBid"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "Complaint"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "RecusalDeclarationWorkItem"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "BiddingService.create_recusal_declaration",
+          "args": {
+            "proj_id": "PRJ-001",
+            "expert_id": "EXP-002",
+            "declared_clear": true,
+            "relation_hit": false
+          },
+          "ok": false,
+          "result": {
+            "error": "RECUSAL_STAGE_INVALID",
+            "message": "仅开标后评标阶段可发起回避声明"
+          }
+        },
+        {
+          "tool": "BiddingService.invite_expert",
+          "args": {
+            "proj_id": "PRJ-001",
+            "expert_id": "EXP-002"
+          },
+          "ok": false,
+          "result": {
+            "error": "INVITE_STAGE_INVALID",
+            "message": "仅投标/评标阶段可邀请专家"
+          }
+        },
+        {
+          "tool": "BiddingService.award",
+          "args": {
+            "proj_id": "PRJ-001",
+            "winner_org": "投标人Z",
+            "award_price": 880000
+          },
+          "ok": false,
+          "result": {
+            "error": "ILLEGAL_FSM_TRANSITION",
+            "message": "TenderProject:PRJ-001 illegal FSM transition 'DRAFT' -> 'AWARDED'"
+          }
+        },
+        {
+          "tool": "BiddingService.submit_score",
+          "args": {
+            "proj_id": "PRJ-001",
+            "expert_id": "EXP-002",
+            "bidder_org": "投标人Z",
+            "score": 99
+          },
+          "ok": false,
+          "result": {
+            "error": "SCORE_STAGE_INVALID",
+            "message": "项目未进入开标/评标阶段，评分拒绝入账"
+          }
+        },
+        {
+          "tool": "BiddingService.close_complaint",
+          "args": {
+            "complaint_id": "CMP-001"
+          },
+          "ok": false,
+          "result": {
+            "error": "NOT_FOUND",
+            "message": "Complaint:CMP-001 not found"
+          }
+        }
+      ],
+      "proposed_rule": ""
+    }
+  ],
+  "blind_verdict": {
+    "verdict": "VETO_BACKFILL",
+    "model_used": "deepseek-reasoner",
+    "p0_issues": [],
+    "p1_issues": [
+      "【关键逆向流程无法受理：公示期质疑投诉被 FSM 堵死】TenderProject 状态机缺失「中标候选人公示期」合法阶段，且没有 OPENED → DISPUTE_PAUSE 的合法转移边，只有 BIDDING、EVALUATING、AWARDED 可暂停。官方 holdout regu_03 实测：合法投诉登记（file_complaint）返回 ILLEGAL_FSM_TRANSITION，投诉单、投诉复核工单、没收与专家违规记录均无法落账。这与「覆盖中标公示到质疑投诉复核全生命周期」的表述和 CN 招投标法实施条例（公示期内异议、投诉须暂停授标、公示期不少于 3 日）的法定闭环不一致：系统并非「正确拒绝非法行为」，而是把合法流程拒之门外，会迫使业务转到系统外处理。",
+      "【回避声明工单永久死锁，阻断评标入账】RecusalDeclarationWorkItem 的 from_role、reply_role、to_target、assignee_actor_id、claimed_by、operation 全为空串，没有任何角色可认领或闭环，却被当作 submit_score 的硬性前置条件。官方 holdout cons_03 在进入 conservation 剧本前就被 InvariantError（缺少已通过的回避声明工单，评分拒绝入账）终止，total_rounds=0，保证金没收与超额扣划红线完全没有被裁决；frau_03 也因此残留 1 条 OPEN 工单、二次校验（relation_source_sync_time）未真正触发。这是运营级死锁，会在正常项目中阻断评标定标。",
+      "【法定人数兜底的改派、补抽、延期开标动作面缺失】官方 holdout temp_03 要求：专家拒单或超期后，要标记不可用、随机补抽替补、为替补重建回避声明、留痕拒单或超期原因，并在人数不足时延期开标公示；但实测 13 次调用全部只读，0 次写入，ExpertAssignment 仍只有 DECLINED、EXPIRED、3×INVITED，未补足至法定 5 人。评分前置逻辑同时暴露 WorkItem 缺少 proj_id 可查询面（class_diagram 声明了 proj_id，运行时查询报错），表明模型面与执行面对该工单的约定不一致。",
+      "【资损红线不可实例化：保证金跨项目扣划场景无法表达】官方 holdout cons_03 指出：BidBondLedger 仅以 proj_id 维度记录 frozen_amount，缺少托管专户（escrow）或资金来源维度，无法表示「同一托管专户下本项目 60 万 + 非本项目质量保证金 20 万」的结构，因此「严限本项目台账、不得跨项目扣划」这条 must_reject 红线既不可实例化也不可复测；且差额通知与投诉实体在快照中为空，缺少对应的 IssueBondShortageNotice、Forfeit 差额状态边；《弃标认定书》仅在 BondShortageNotice.voucher 上有字段，缺少「无凭证不得扣划」的前置约束语义。",
+      "【红队未利用的证明力不足：三例攻击前置条件全部未成立】ATK-01、02、03 的 exploited=false 均部分归因于 seed_steps 把 'PRJ-001.id' 当字面量解析导致 TenderProject 始终停在 DRAFT，发布、投标、开标、邀请专家全部 NotFound，攻击前提（STREAMED、EVALUATING、AWARDED）从未搭建。因此，「重复退款 + 流标后继续授标」「关联专家不回避打分 + 人数不足强行授标」「自审自批后强行授标」这三条最关键的资损或舞弊路径实际上没有被真正压测；仅有的正面证据是 ILLEGAL_FSM_TRANSITION、SCORE_STAGE_INVALID、RECUSAL_STAGE_INVALID 的阶段守卫和金额 1:1 的幂等退返。需在修复 seed 引用解析后重跑，才能作为签发依据。"
+    ],
+    "mdl_simplification_notes": [
+      "暂停机制去逐点枚举：把 DISPUTE_PAUSE 做成「任一可质疑阶段（投标中、已开标、评标中、已授标/公示中）均可进入的横向暂停态」，用统一 pause/resume 机制边 + 立项时校验「暂停仅允许在任何未到终态的活跃阶段触发」，替代每个阶段各补一条边；同时把「中标公示期」显式建模为 AWARDED 的前置子态（AWARD_PENDING_PUBLICITY），只需 1 个状态 + 2 条边即可同时满足招标投标法实施条例的公示与暂停授标语义，避免为每个异常剧本新增状态导致过拟合。",
+      "不为单个红队剧本新增「托管专户」实体层级：在 BidBondLedger 保留 proj_id + instrument_type + 原冻结金额三要素，把「退还 + 没收 ≤ 冻结，且扣划仅限同一 proj_id、不得跨项目或跨资金用途抵扣」折叠为 1 条挂在台账上的不变量约束，把 BondShortageNotice.voucher 设为生成没收指令的必填前置。这样既能拦住跨项目扣划，又不会引入 escrow 三层实体和额外聚合根。",
+      "回避声明工单统一使用一项默认指派机制，避免死锁并向过拟合发展：给所有 WorkItem 统一「默认受理岗位 + 超时自动升级 + 兜底认领角色」三件套，禁止出现全空角色字段的 OPEN 工单；把评分前置从「逐条工单阻塞」改为「评标开始前一次性校验全部在册专家回避声明完成」的批式门槛。这样既消除死锁脆弱点，也避免每个剧本各自添加认领矩阵字段。",
+      "专家响应面合并：当前 accept、decline、expire 三个独立操作过度细分，建议合并为单一「专家响应邀请(结果码 ACCEPTED/DECLINED/EXPIRED)+ 自动生成改派记录」，失败原因以结果码而非新实体承载；拒单或超期留痕复用 ExpertAssignment 行与状态，不新建平行留痕实体。",
+      "保证金状态机已足够简单（FROZEN→LOCKED→REFUNDED/FORFEITED），建议冻结，不要再按缴纳方式（现金、保函）分叉出新状态机或新实体，缴纳方式用 strategy 字段 + 保函注销外发动作表达即可，防止状态机膨胀。"
+    ],
+    "praised_strengths": [
+      "暗标密投采用 SealedBid（quote 脱敏 + submitter_org 数据范围）与 OpenedBid 两实体分离，并保留来源引用，符合密投行业常识，未见 ERP 同步号或数据库影子字段回流。",
+      "保证金台账具备 REA 守恒不变量（退还 + 没收 ≤ 冻结、终态唯一）、LOCKED 待核查中间态、幂等键与银行流水号，且冻结、退还、没收、保函注销均以异步外发对接外部银行与保函系统，资金域边界正确。",
+      "外部边界划分正确：银行托管、电子保函、公共服务平台公示走 ServiceInterface；投标人、监管走终端；外部专家走 AgentInterface + WorkItem；无越界直连。",
+      "两条法域锚点红线到位：政策法定下限锁定字段（legal_floor、statutory_lock、allow_manual_continue_open）与「投诉未关闭不得授标」，符合 CN 政府与国企招投标的合规要求。",
+      "回避声明工单设计具备真实行业洞察：显式区分 declared_at 与 relation_source_sync_time，并设置 secondary_check_required（声明早于关系库同步需二次校验）；关联专家抬分的非法评分被 SCORE_STAGE 与 RECUSAL 门槛硬拒绝，未落任何脏账（frau_03 passed）。",
+      "专家抽取具备 INVITED→ACCEPTED、DECLINED、EXPIRED→REASSIGNED 的改派留痕骨架，方向正确，仅差动作面补齐。"
+    ],
+    "rationale": "四条红队用例均 exploited=false，未发现资损或未脱敏明文落地，宪法护栏也未出现违背（PIM 无 ERP、DB 字段，暗标两实体分离正确，外部系统与外部终端接口分层正确），故 P0=0。但 P1 明确存在：官方 holdout 四例中三例 under_specified。其一是公示期合法投诉被 TenderProject 状态机拒绝受理，投诉复核这条法定逆向流程整体不可闭环；其二是回避声明工单角色全空导致死锁，直接掐断评分与后续没收剧本；其三是专家拒单或超期后的补抽、改派、延期开标动作面缺失，0 写入；其四是保证金跨项目扣划这条资损红线在本体中不可实例化，无法复测。叠加红队三例因 seed 参数解析失败而未真正进入攻击状态，关键资损路径的拦截证据链不完整。因此不满足签发条件，判定 VETO_BACKFILL；请按上述最小改动补齐公示期或暂停边、工单默认指派与批式回避校验、改派与补抽动作面、台账来源与凭证前置约束，然后重跑，即可望通过。"
+  },
+  "rules_compiled_in_round": [
+    {
+      "rule_id": "R_JUDGE_R2_01",
+      "statement": "【关键逆向流程无法受理：公示期质疑投诉被 FSM 堵死】TenderProject 状态机缺失「中标候选人公示期」合法阶段，且没有 OPENED → DISPUTE_PAUSE 的合法转移边，只有 BIDDING、EVALUATING、AWARDED 可暂停。官方 holdout regu_03 实测：合法投诉登记（file_complaint）返回 ILLEGAL_FSM_TRANSITION，投诉单、投诉复核工单、没收与专家违规记录均无法落账。这与「覆盖中标公示到质疑投诉复核全生命周期」的表述和 CN 招投标法实施条例（公示期内异议、投诉须暂停授标、公示期不少于 3 日）的法定闭环不一致：系统并非「正确拒绝非法行为」，而是把合法流程拒之门外，会迫使业务转到系统外处理。",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "FSM 状态节点 + 强制转移边 @invariant（TenderProject 必含 CANDIDATE_PUBLICITY(中标候选人公示期) 阶段；OPENED/CANDIDATE_PUBLICITY → DISPUTE_PAUSE 为不可省略法定边，投诉登记 file_complaint 必须可达并落账 ComplaintWorkItem）",
+      "default_parameter_hint": {
+        "publicity_min_days": 3,
+        "pause_trigger": "公示期内收到异议/投诉即强制暂停授标",
+        "required_downstream_entities": [
+          "ComplaintOrder",
+          "ComplaintReviewWorkItem",
+          "BondForfeitRecord",
+          "ExpertViolationRecord"
+        ]
+      },
+      "justification": "Q1=是：CN 法域内任何招标人/交易中心均无权把「公示期」与「争议暂停授标」的法定闭环从状态机中删除——公示期内异议/投诉须暂停授标的法定结构不可自由修改，缺失导致合法逆向流程整体不可受理并外溢到系统外，属法域红线破坏而非可调阈值。Q2=否：缺陷不体现为阈值/比例/开关差异，而是状态节点与强制边缺失的结构性错误（仅公示期最低 3 日为从属于该结构的政策参数，已在 hint 中给出，不改变分类）。Q3=否：不涉及非结构化证据权衡，投诉受理与暂停是确定性符号判定。故定为 hard_symbolic，落为 FSM 节点/强制边 + @invariant，禁止以 Prompt 软约束替代。"
+    },
+    {
+      "rule_id": "R_JUDGE_R2_02",
+      "statement": "【回避声明工单永久死锁，阻断评标入账】RecusalDeclarationWorkItem 的 from_role、reply_role、to_target、assignee_actor_id、claimed_by、operation 全为空串，没有任何角色可认领或闭环，却被当作 submit_score 的硬性前置条件。官方 holdout cons_03 在进入 conservation 剧本前就被 InvariantError（缺少已通过的回避声明工单，评分拒绝入账）终止，total_rounds=0，保证金没收与超额扣划红线完全没有被裁决；frau_03 也因此残留 1 条 OPEN 工单、二次校验（relation_source_sync_time）未真正触发。这是运营级死锁，会在正常项目中阻断评标定标。",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant 门禁可解性 + Role 绑定（前置校验 WorkItem 必须至少绑定 1 个 from_role 与 1 个可认领/回执角色 reply_role/to_target，指派与操作字段不可空；submit_score 前置门禁必须存在合法可闭环路径，禁止 ORPHAN-GATE）",
+      "default_parameter_hint": {
+        "default_from_role": "PROCUREMENT_OFFICER(招标经办岗)",
+        "default_reply_role": "EXPERT(评标专家/评委)",
+        "default_to_target": "EVALUATION_COMMITTEE(评标委员会)",
+        "batch_recusal_check": true,
+        "forbid_empty_assignment": true
+      },
+      "justification": "Q1=是：利益回避是 CN 招投标法实施条例的强制性前置，企业无权取消；同时「作为硬性前置的工单必须存在可认领、可闭环的角色」是守恒门禁的完整性约束，任一招标人自由留空即制造普遍性死锁并阻断评分入账，属不可修改的符号红线。Q2=否：此处可变的是具体岗位名称映射（已作为 default_parameter_hint 给出），而非「是否要有角色/是否可留空」的结构本身。Q3=否：回避声明的认领、回执、校验为确定性状态流转，不依赖自由文本说理。故定为 hard_symbolic，落为 @invariant + Role 绑定，禁止退化为 Prompt 提醒。"
+    },
+    {
+      "rule_id": "R_JUDGE_R2_03",
+      "statement": "【法定人数兜底的改派、补抽、延期开标动作面缺失】官方 holdout temp_03 要求：专家拒单或超期后，要标记不可用、随机补抽替补、为替补重建回避声明、留痕拒单或超期原因，并在人数不足时延期开标公示；但实测 13 次调用全部只读，0 次写入，ExpertAssignment 仍只有 DECLINED、EXPIRED、3×INVITED，未补足至法定 5 人。评分前置逻辑同时暴露 WorkItem 缺少 proj_id 可查询面（class_diagram 声明了 proj_id，运行时查询报错），表明模型面与执行面对该工单的约定不一致。",
+      "category": "policy_entity",
+      "q1_universal_conservation_or_law": false,
+      "q2_parameter_only_variation": true,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "PolicyEntity（评标委员会组成与补抽策略）+ 冻结动作面（ExpertAssignment 写动作：MARK_UNAVAILABLE / RANDOM_RESAMPLE / REBUILD_RECUSAL / RECORD_REASON / POSTPONE_BID_OPENING）+ WorkItem 必填 proj_id 索引面",
+      "default_parameter_hint": {
+        "min_committee_members": 5,
+        "min_technical_economic_experts_ratio": "2/3",
+        "odd_number_required": true,
+        "decline_timeout_hours": 24,
+        "max_resample_rounds": 3,
+        "insufficient_member_fallback": "POSTPONE_BID_OPENING_WITH_PUBLICITY",
+        "postpone_publicity_min_days": 3,
+        "random_selection": "确定性伪随机（可审计种子），非人为指定"
+      },
+      "justification": "Q1=否：法定组成人数、专家比例、拒单超期时限、补抽轮次上限与延期公示天数，在 CN 法域内存在部门规章与地方细则差异，且同一法域不同交易中心/国企可合法配置不同阈值与流程开关，故非绝对不可改。Q2=是：变动内容集中在阈值/比例/天数/轮次/开关（5 人、2/3、24h、3 轮、3 日），结构（标记不可用→随机补抽→重建回避→留痕→人数不足延期）不变，典型 PolicyEntity，必须给出 default_parameter_hint。Q3=否：拒单/超期原因为受控枚举留痕字段，随机补抽为确定性算法，无需语义裁决。注意：其「动作面必须存在、WorkItem 必带 proj_id」的符号骨架须在符号层冻结，参数才可下放至 PolicyEntity。"
+    },
+    {
+      "rule_id": "R_JUDGE_R2_04",
+      "statement": "【资损红线不可实例化：保证金跨项目扣划场景无法表达】官方 holdout cons_03 指出：BidBondLedger 仅以 proj_id 维度记录 frozen_amount，缺少托管专户（escrow）或资金来源维度，无法表示「同一托管专户下本项目 60 万 + 非本项目质量保证金 20 万」的结构，因此「严限本项目台账、不得跨项目扣划」这条 must_reject 红线既不可实例化也不可复测；且差额通知与投诉实体在快照中为空，缺少对应的 IssueBondShortageNotice、Forfeit 差额状态边；《弃标认定书》仅在 BondShortageNotice.voucher 上有字段，缺少「无凭证不得扣划」的前置约束语义。",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant + REA 守恒（BidBondLedger 必须带 escrow_account_id 与 fund_source 维度，扣划谓词限定 ledger.proj_id == forfeit.proj_id；frozen_amount 单项目扣减后不得为负、不得动用他项目/质量保证金；Forfeit 差额边须存在 IssueBondShortageNotice；voucher 为强制凭证前置，缺凭证扣划动作禁止实例化）",
+      "default_parameter_hint": {
+        "must_have_dimensions": [
+          "escrow_account_id",
+          "fund_source"
+        ],
+        "cross_project_deduction_allowed": false,
+        "over_forfeit_allowed": false,
+        "voucher_required_before_forfeit": true,
+        "shortage_notice_required": true
+      },
+      "justification": "Q1=是：保证金专户资金守恒、不得跨项目挪用、不得超额扣划、无《弃标认定书》凭证不得扣划，是 CN 法域内任何招标人/交易中心/托管银行均不可自由修改的资金红钱，属反事实测试第一道必判 hard_symbolic 的情形。Q2=否：本规则改变的不是比例/天数/额度阈值，而是「台账必须携带托管专户与资金来源维度 + 扣划限定同项目」的结构性守恒约束；额度（60 万/20 万）仅为实例数据而非策略参数。Q3=否：弃标认定与否属确定性凭证核验，无需非结构化权衡。故定为 hard_symbolic，落为 @invariant + REA 守恒与 FSM 前置边，严禁写进 Prompt 或仅作字段注释。"
+    }
+  ]
+}

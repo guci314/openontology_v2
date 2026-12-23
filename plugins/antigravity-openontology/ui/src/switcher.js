@@ -315,15 +315,21 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
       let renderedAny = false;
       for (const grp of groups) {
         const allActors = Array.isArray(grp.actors) ? grp.actors : [];
+        const hasNamedActors = allActors.length > 0;
+        const effectiveActors = hasNamedActors
+          ? allActors
+          : grp.default_actor
+            ? [grp.default_actor]
+            : [];
         for (const a of allActors) namedAll.push({ ...a, ontology: curOnto, world_id: selWorld ? selWorld.world_id : "live", mode: selWorld ? selWorld.mode : "live" });
-        if (grp.default_actor) {
+        if (hasNamedActors && grp.default_actor) {
           defaultEntries.push({ ...grp.default_actor, ontology: curOnto, world_id: selWorld ? selWorld.world_id : "live", mode: selWorld ? selWorld.mode : "live" });
         }
-        const matchedActors = allActors.filter((a) => matchesQuery(a, q));
+        const matchedActors = effectiveActors.filter((a) => matchesQuery(a, q));
         const grpMatchesSelf = q && matchesQuery({ role: grp.role, role_label: grp.role_label }, q);
-        const actorsToShow = grpMatchesSelf && matchedActors.length === 0 ? allActors : matchedActors;
+        const actorsToShow = grpMatchesSelf && matchedActors.length === 0 ? effectiveActors : matchedActors;
         if (q && actorsToShow.length === 0) continue;
-        if (allActors.length === 0) continue;
+        if (effectiveActors.length === 0) continue;
         renderedAny = true;
 
         const gKey = `${curOnto}|${grp.surface}|${grp.role}`;
@@ -331,14 +337,15 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
           const m = sessionByKey.get(sessionKey(a));
           return m && m.session_id === state.activeSessionId;
         });
-        const defaultExpanded = Boolean(q) || hasCurInside || allActors.length <= AUTO_COLLAPSE_THRESHOLD;
+        const defaultExpanded = Boolean(q) || hasCurInside || effectiveActors.length <= AUTO_COLLAPSE_THRESHOLD;
         const isExpanded = ui.expandedGroups.has(gKey) ? Boolean(ui.expandedGroups.get(gKey)) : defaultExpanded;
 
         const gBox = el("div", "oo-switcher-group");
         const pendingParts = [];
         if (Number(grp.pool_pending || 0) > 0) pendingParts.push(`池内 ${grp.pool_pending} 待领`);
         else if (Number(grp.total_pending || 0) > 0) pendingParts.push(`${grp.total_pending} 在办`);
-        const gMeta = `${allActors.length} 人${pendingParts.length ? ` · ${pendingParts.join(" · ")}` : ""}`;
+        const countText = hasNamedActors ? `${allActors.length} 人` : "通用岗位";
+        const gMeta = `${countText}${pendingParts.length ? ` · ${pendingParts.join(" · ")}` : ""}`;
         const gBtn = el("button", "oo-switcher-group-head", `${isExpanded ? "▾" : "▸"} ${grp.role_label}（${gMeta}）`);
         gBtn.type = "button";
         gBtn.setAttribute("data-oo-switcher-group", grp.role);
@@ -422,6 +429,14 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
         for (const r of recentEntries) rSec.appendChild(makeActorRow(r, { showRoleSubtitle: true }));
         bodyBox.appendChild(rSec);
       }
+    }
+
+    if (!useRoster && state._switcherLoading) {
+      bodyBox.appendChild(el("div", "oo-kv", "正在加载全部岗位与人员名录…"));
+    } else if (!useRoster && state._switcherError) {
+      const errNotice = el("div", "oo-kv oo-switcher-notice", state._switcherError);
+      errNotice.setAttribute("data-oo-switcher-error", "1");
+      bodyBox.appendChild(errNotice);
     }
 
     renderGroupSection("内部岗位", internalGroups);
@@ -532,6 +547,15 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
         ui.selectedOnto = ontoSel.value;
         ui.selectedWorldId = "";
         paintPopover();
+        if (switcherMode === "directory" && typeof onLoadDirectory === "function") {
+          const nextPeer =
+            sessions.find((s) => (s.ontology || "") === ui.selectedOnto && s.surface !== "mailbox") ||
+            sessions.find((s) => (s.ontology || "") === ui.selectedOnto);
+          if (nextPeer) {
+            const nextWid = nextPeer.world_id || (nextPeer.mode === "sandbox" ? `sb_${String(nextPeer.session_id || "").slice(-6)}` : "live");
+            onLoadDirectory(nextWid, nextPeer.session_id);
+          }
+        }
       });
       scopeRow.appendChild(ontoSel);
     } else if (curOnto) {
@@ -551,7 +575,8 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
         ui.selectedWorldId = wSel.value;
         paintPopover();
         if (switcherMode === "directory" && typeof onLoadDirectory === "function") {
-          onLoadDirectory(wSel.value);
+          const nextW = worldEntries.find((w) => w.world_id === wSel.value);
+          onLoadDirectory(wSel.value, nextW ? nextW.peerSessionId : undefined);
         }
       });
       scopeRow.appendChild(wSel);
@@ -615,7 +640,7 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
       ui.activeRowIdx = -1;
       paintPopover();
       if (switcherMode === "directory" && typeof onLoadDirectory === "function") {
-        onLoadDirectory(activeWorldId);
+        onLoadDirectory(activeWorldId, active ? active.session_id : undefined);
       }
     }
   });
@@ -663,20 +688,35 @@ export function createSwitcherCallbacks({ state, bridge, extractToolPayload, inv
         } catch { /* best-effort refresh */ }
       }
     },
-    onLoadDirectory: async (targetWorldId) => {
-      if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function") return;
+    onLoadDirectory: async (targetWorldId, targetSessionId) => {
+      const sid = targetSessionId || state.activeSessionId;
+      if (!sid || !bridge || typeof bridge.callServerTool !== "function") return;
+      state._switcherLoading = true;
+      state._switcherError = "";
       try {
-        const dirArgs = { session_id: state.activeSessionId, op: "identity_directory", ui_initiated: true };
+        const dirArgs = { session_id: sid, op: "identity_directory", ui_initiated: true };
         if (targetWorldId) dirArgs.world_id = targetWorldId;
         const dres = extractToolPayload(
           await bridge.callServerTool({ name: "world_ops", arguments: dirArgs })
         );
-        const d = dres.data || {};
-        if (Array.isArray(d.sessions)) state.sessions = d.sessions;
-        if (d.switcher_mode) state.switcherMode = d.switcher_mode;
-        if (d.roster !== undefined) state.identityRoster = d.roster;
+        state._switcherLoading = false;
+        if (dres.error) {
+          state._switcherError = "当前仅显示已打开会话；未能拉取完整岗位与人员名录，请重启或重连工作台服务后重试。";
+        } else {
+          const d = dres.data || {};
+          if (Array.isArray(d.sessions) && (!targetSessionId || targetSessionId === state.activeSessionId)) {
+            state.sessions = d.sessions;
+          }
+          if (d.switcher_mode) state.switcherMode = d.switcher_mode;
+          if (d.roster !== undefined) state.identityRoster = d.roster;
+          state._switcherError = "";
+        }
         if (state._switcherOpen) render();
-      } catch { /* best-effort directory load */ }
+      } catch {
+        state._switcherLoading = false;
+        state._switcherError = "当前仅显示已打开会话；未能拉取完整岗位与人员名录，请重启或重连工作台服务后重试。";
+        if (state._switcherOpen) render();
+      }
     },
   };
 }

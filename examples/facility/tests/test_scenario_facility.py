@@ -205,15 +205,12 @@ def test_dispatcher_lifecycle_drives_ticket_and_dispatch_work_order_together() -
         assert "_entity_type" not in command.context
         assert not any(str(key).startswith("_") for key in command.context)
 
-        # -- technician arrival via ontology-unaware A2A WorkItem --
-        # Note: kernel _push_work_item_reply only fires on COMPLETED/REJECTED (not IN_PROGRESS),
-        # so the DispatchWorkOrder moves to IN_PROGRESS while RepairTicket stays dispatched until
-        # completion (or an explicit IN_PROGRESS reply delivery).
+        # -- technician arrival via ontology-unaware A2A WorkItem -> Post-Commit auto-starts repair --
         tech.work_items.start("WI-T-1")
         order = dispatcher.work_items.get("WI-T-1")
         assert order.status == "IN_PROGRESS"
         ticket = dispatcher.objects(RepairTicket).get("T-1")
-        assert ticket.status == "dispatched"
+        assert ticket.status == "in_progress"
         # Advancing an existing order must not re-push the organ inbox (no polling, no dupes).
         assert _dispatch_targets(runtime) == ["FieldTechnicianOrgan"]
         assert len(organ.pending_commands) == 1
@@ -257,10 +254,11 @@ def test_dispatcher_lifecycle_drives_ticket_and_dispatch_work_order_together() -
         assert ("RepairTicket.update_ticket", "COMMITTED") in actions
         assert ("RepairTicket.dispatch", "COMMITTED") in actions
         assert ("DispatchWorkOrder.start", "COMMITTED") in actions
+        assert ("RepairTicket.start_repair", "COMMITTED") in actions
         assert ("DispatchWorkOrder.complete", "COMMITTED") in actions
         assert ("RepairTicket.resolve", "COMMITTED") in actions
         assert ("RepairTicket.close", "COMMITTED") in actions
-        assert len(runtime.ledger(limit=50)) == 8
+        assert len(runtime.ledger(limit=50)) == 9
     finally:
         runtime.close()
 
@@ -359,6 +357,7 @@ def test_return_to_open_and_redispatch_preserves_order_history() -> None:
         tech.work_items.start("WI-T-1-2")
         assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1").status == "CANCELLED"
         assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1-2").status == "IN_PROGRESS"
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
 
         tech.work_items.complete(
             "WI-T-1-2",
@@ -521,7 +520,7 @@ def test_guards_reject_illegal_writes_with_deterministic_codes() -> None:
         ) == "DISPATCH_COMPLETION_RECEIPT_REQUIRED"
 
         tech.work_items.start("WI-T-1")
-        system.actions.invoke("RepairTicket.start_repair", ticket_id="T-1")
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
         assert _error_code(
             lambda: system.actions.invoke(
                 "RepairTicket.resolve", ticket_id="T-1", technician_note="修好了"
@@ -593,15 +592,16 @@ def test_receipt_relay_enforces_system_only_and_receipt_gates() -> None:
             )
         ) == "DISPATCH_COMPLETION_RECEIPT_REQUIRED"
 
-        # Simulated IN_PROGRESS reply delivery advances dispatched -> in_progress idempotently.
+        # WorkItem.start auto-advances dispatched -> in_progress via Post-Commit listener.
         tech.work_items.start("WI-T-1")
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
         handler = runtime.get_binding("DispatcherRole")
         in_progress_item = dispatcher.objects(DispatchWorkOrder).get("WI-T-1").to_dict()
+        ledger_before = len(runtime.ledger(limit=50))
+        # Re-delivering IN_PROGRESS reply is strictly idempotent (zero extra ledger commits).
         handler.handle_work_item_reply(runtime, in_progress_item)
         assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
-        # Re-delivering IN_PROGRESS is idempotent.
-        handler.handle_work_item_reply(runtime, in_progress_item)
-        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+        assert len(runtime.ledger(limit=50)) == ledger_before
 
         # Non-DispatchWorkOrder items are safely ignored by the relay.
         handler.handle_work_item_reply(
@@ -633,6 +633,429 @@ def test_receipt_relay_enforces_system_only_and_receipt_gates() -> None:
         assert dispatcher.objects(RepairTicket).get("T-1").status == "closed"
         handler.handle_work_item_reply(runtime, completed_item)
         assert dispatcher.objects(RepairTicket).get("T-1").status == "closed"
+    finally:
+        runtime.close()
+
+
+# ---------------------------------------------------------------------------
+# 4c. Permanent regression tests: auto start_repair, post-start reject -> reassign,
+#     and strict receipt replay idempotency
+# ---------------------------------------------------------------------------
+def test_technician_start_auto_advances_ticket_and_blocks_return_or_reassign() -> None:
+    runtime = build_runtime()
+    try:
+        dispatcher = _seed(runtime)
+        tech = _technician(runtime)
+
+        dispatcher.actions.invoke(
+            "RepairTicket.dispatch",
+            ticket_id="T-1",
+            technician_name="王师傅",
+            work_item_id="WI-T-1",
+        )
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "dispatched"
+
+        # dry_run of WorkItem.start must never trigger Post-Commit start_repair.
+        preview = tech.actions.dry_run("WorkItem.start", item_id="WI-T-1")
+        assert preview.status == "DRY_RUN"
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1").status == "OPEN"
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "dispatched"
+
+        # Real WorkItem.start immediately advances RepairTicket to in_progress Post-Commit.
+        tech.work_items.start("WI-T-1")
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1").status == "IN_PROGRESS"
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+
+        # Dispatcher cannot return_to_open or reassign while technician is working; active
+        # DispatchWorkOrder must stay IN_PROGRESS (never cancelled by mistake).
+        assert _error_code(
+            lambda: dispatcher.actions.invoke(
+                "RepairTicket.return_to_open",
+                ticket_id="T-1",
+                reason="误操作退回待派",
+            )
+        ) == "TICKET_NOT_DISPATCHED"
+        assert _error_code(
+            lambda: dispatcher.actions.invoke(
+                "RepairTicket.reassign",
+                ticket_id="T-1",
+                technician_name="赵师傅",
+                reason="误操作改派",
+            )
+        ) == "TICKET_NOT_DISPATCHED"
+
+        ticket = dispatcher.objects(RepairTicket).get("T-1")
+        order = dispatcher.objects(DispatchWorkOrder).get("WI-T-1")
+        assert ticket.status == "in_progress"
+        assert ticket.technician_name == "王师傅"
+        assert order.status == "IN_PROGRESS"
+    finally:
+        runtime.close()
+
+
+def test_post_start_rejection_auto_reverts_then_one_step_reassign_closes_loop() -> None:
+    runtime = build_runtime()
+    try:
+        dispatcher = _seed(runtime)
+        tech = _technician(runtime)
+        organ = runtime.get_binding("FieldTechnicianOrgan")
+
+        first_dispatch = dispatcher.actions.invoke(
+            "RepairTicket.dispatch",
+            ticket_id="T-1",
+            technician_name="王师傅",
+        )
+        assert first_dispatch.status == "COMMITTED"
+        assert first_dispatch.return_value == "WI-T-1"
+        assert [c.command_id for c in organ.pending_commands] == ["WI-T-1"]
+
+        # 1) Technician starts -> ticket auto-advances to in_progress.
+        tech.work_items.start("WI-T-1")
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+
+        # 2) Technician rejects after start -> auto-triggers RepairTicket.revert_after_rejection.
+        tech.work_items.reject(
+            "WI-T-1",
+            reason="现场需专用高压阀门配件，申请退回改派",
+        )
+        assert any(
+            r["item_id"] == "WI-T-1"
+            and r["status"] == "REJECTED"
+            and r["reply_role"] == "DispatcherRole"
+            and r["delivered_to_runner"] is True
+            for r in runtime.reply_log
+        )
+        first_order = dispatcher.objects(DispatchWorkOrder).get("WI-T-1")
+        assert first_order is not None
+        assert first_order.status == "REJECTED"
+        assert "高压阀门配件" in first_order.resolution
+
+        ticket = dispatcher.objects(RepairTicket).get("T-1")
+        assert ticket.status == "dispatched"
+        assert ticket.technician_name == "王师傅"
+
+        # 3) Dispatcher one-step reassigns to new technician -> immediate Post-Commit organ push
+        #    while historical REJECTED DispatchWorkOrder stays intact.
+        reassigned = dispatcher.actions.invoke(
+            "RepairTicket.reassign",
+            ticket_id="T-1",
+            technician_name="赵师傅",
+            reason="改派备有高压阀门配件的水暖专班",
+        )
+        assert reassigned.status == "COMMITTED"
+        assert reassigned.return_value == "WI-T-1-2"
+        assert [c.command_id for c in organ.pending_commands] == ["WI-T-1", "WI-T-1-2"]
+        assert organ.pending_commands[1].context["technician_name"] == "赵师傅"
+        assert _dispatch_targets(runtime) == ["FieldTechnicianOrgan", "FieldTechnicianOrgan"]
+
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1").status == "REJECTED"
+        second_order = dispatcher.objects(DispatchWorkOrder).get("WI-T-1-2")
+        assert second_order is not None
+        assert second_order.status == "OPEN"
+        assert second_order.technician_name == "赵师傅"
+
+        ticket = dispatcher.objects(RepairTicket).get("T-1")
+        assert ticket.status == "dispatched"
+        assert ticket.technician_name == "赵师傅"
+
+        # 4) New technician starts -> auto in_progress -> completes -> auto resolved -> close.
+        tech.work_items.start("WI-T-1-2")
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1-2").status == "IN_PROGRESS"
+
+        tech.work_items.complete(
+            "WI-T-1-2",
+            resolution="更换高压阀门并试压通过",
+            result_payload={"technician_note": "更换高压阀门并试压通过", "parts_replaced": "DN32高压阀x1"},
+        )
+        ticket = dispatcher.objects(RepairTicket).get("T-1")
+        assert ticket.status == "resolved"
+        assert ticket.technician_note == "更换高压阀门并试压通过"
+
+        close = dispatcher.actions.invoke("RepairTicket.close", ticket_id="T-1")
+        assert close.status == "COMMITTED"
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "closed"
+
+        orders = dispatcher.objects(DispatchWorkOrder).filter(ticket_id="T-1")
+        assert {o.item_id: o.status for o in orders} == {
+            "WI-T-1": "REJECTED",
+            "WI-T-1-2": "COMPLETED",
+        }
+        actions = _ledger_actions(runtime)
+        assert ("RepairTicket.start_repair", "COMMITTED") in actions
+        assert ("DispatchWorkOrder.reject", "COMMITTED") in actions
+        assert ("RepairTicket.revert_after_rejection", "COMMITTED") in actions
+        assert ("RepairTicket.reassign", "COMMITTED") in actions
+        assert ("RepairTicket.resolve", "COMMITTED") in actions
+        assert ("RepairTicket.close", "COMMITTED") in actions
+    finally:
+        runtime.close()
+
+
+def test_receipt_replay_is_strictly_idempotent_for_all_statuses() -> None:
+    runtime = build_runtime()
+    try:
+        dispatcher = _seed(runtime)
+        tech = _technician(runtime)
+        handler = runtime.get_binding("DispatcherRole")
+
+        # Ticket T-1: dispatch -> start -> reject -> reassign -> start -> complete -> close
+        dispatcher.actions.invoke(
+            "RepairTicket.dispatch",
+            ticket_id="T-1",
+            technician_name="王师傅",
+            work_item_id="WI-T-1",
+        )
+        tech.work_items.start("WI-T-1")
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+        in_progress_snapshot = dispatcher.objects(DispatchWorkOrder).get("WI-T-1").to_dict()
+
+        # Replaying IN_PROGRESS while already in_progress -> zero new ledger entries.
+        count = len(runtime.ledger(limit=100))
+        handler.handle_work_item_reply(runtime, in_progress_snapshot)
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+        assert len(runtime.ledger(limit=100)) == count
+
+        # Reject -> reverts to dispatched; replaying REJECTED while dispatched -> zero new entries.
+        tech.work_items.reject("WI-T-1", reason="配件不足")
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "dispatched"
+        rejected_snapshot = dispatcher.objects(DispatchWorkOrder).get("WI-T-1").to_dict()
+
+        count = len(runtime.ledger(limit=100))
+        handler.handle_work_item_reply(runtime, rejected_snapshot)
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "dispatched"
+        assert len(runtime.ledger(limit=100)) == count
+
+        # Return to open; replaying REJECTED on an open ticket is idempotent (no-op).
+        dispatcher.actions.invoke("RepairTicket.return_to_open", ticket_id="T-1", reason="待确认")
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "open"
+        count = len(runtime.ledger(limit=100))
+        handler.handle_work_item_reply(runtime, rejected_snapshot)
+        handler.handle_work_item_reply(runtime, in_progress_snapshot)
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "open"
+        assert len(runtime.ledger(limit=100)) == count
+
+        # Re-dispatch, start, complete, and replay COMPLETED / IN_PROGRESS / REJECTED on resolved & closed.
+        dispatcher.actions.invoke(
+            "RepairTicket.dispatch",
+            ticket_id="T-1",
+            technician_name="赵师傅",
+            work_item_id="WI-T-1-2",
+        )
+        tech.work_items.start("WI-T-1-2")
+        in_progress_2 = dispatcher.objects(DispatchWorkOrder).get("WI-T-1-2").to_dict()
+        tech.work_items.complete(
+            "WI-T-1-2",
+            resolution="已修复",
+            result_payload={"technician_note": "已修复", "parts_replaced": ""},
+        )
+        completed_2 = dispatcher.objects(DispatchWorkOrder).get("WI-T-1-2").to_dict()
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "resolved"
+
+        count = len(runtime.ledger(limit=100))
+        handler.handle_work_item_reply(runtime, completed_2)
+        handler.handle_work_item_reply(runtime, in_progress_2)
+        handler.handle_work_item_reply(runtime, rejected_snapshot)
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "resolved"
+        assert len(runtime.ledger(limit=100)) == count
+
+        dispatcher.actions.invoke("RepairTicket.close", ticket_id="T-1")
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "closed"
+
+        count = len(runtime.ledger(limit=100))
+        handler.handle_work_item_reply(runtime, completed_2)
+        handler.handle_work_item_reply(runtime, in_progress_2)
+        handler.handle_work_item_reply(runtime, rejected_snapshot)
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "closed"
+        assert len(runtime.ledger(limit=100)) == count
+
+        # Pre-start rejection (OPEN -> REJECTED while ticket is still dispatched) is also a clean no-op.
+        dispatcher.actions.invoke(
+            "create_repair_ticket",
+            ticket_id="T-2",
+            unit_id="A-101",
+            description="照明开关接触不良",
+            priority="normal",
+        )
+        dispatcher.actions.invoke(
+            "RepairTicket.dispatch",
+            ticket_id="T-2",
+            technician_name="李师傅",
+            work_item_id="WI-T-2",
+        )
+        tech.work_items.reject("WI-T-2", reason="暂无电工证无法接单")
+        assert dispatcher.objects(RepairTicket).get("T-2").status == "dispatched"
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-2").status == "REJECTED"
+    finally:
+        runtime.close()
+
+
+def test_technician_release_auto_reverts_ticket_for_first_dispatch_and_reassigned_order() -> None:
+    runtime = build_runtime()
+    try:
+        dispatcher = _seed(runtime)
+        tech = _technician(runtime)
+        organ = runtime.get_binding("FieldTechnicianOrgan")
+
+        # --- Path 1: First dispatch -> start -> dry_run release -> release -> reassign ---
+        first = dispatcher.actions.invoke(
+            "RepairTicket.dispatch",
+            ticket_id="T-1",
+            technician_name="王师傅",
+        )
+        assert first.status == "COMMITTED"
+        assert first.return_value == "WI-T-1"
+        assert [c.command_id for c in organ.pending_commands] == ["WI-T-1"]
+
+        tech.work_items.start("WI-T-1")
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1").status == "IN_PROGRESS"
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+
+        # dry_run of WorkItem.release must not trigger Post-Commit revert_after_release.
+        preview = tech.actions.dry_run("WorkItem.release", item_id="WI-T-1")
+        assert preview.status == "DRY_RUN"
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1").status == "IN_PROGRESS"
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+
+        # Real release: WI-T-1 -> OPEN, RepairTicket immediately auto-reverts to dispatched.
+        tech.work_items.release("WI-T-1")
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1").status == "OPEN"
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "dispatched"
+        # Releasing an existing order must not re-push the organ inbox.
+        assert [c.command_id for c in organ.pending_commands] == ["WI-T-1"]
+
+        # DispatcherRole cannot invoke system-only revert_after_release directly.
+        with pytest.raises(PermissionDeniedError) as exc:
+            dispatcher.actions.invoke("RepairTicket.revert_after_release", ticket_id="T-1")
+        assert exc.value.code == "PERMISSION_DENIED"
+
+        # Now dispatcher can one-step reassign to a new technician.
+        reassigned = dispatcher.actions.invoke(
+            "RepairTicket.reassign",
+            ticket_id="T-1",
+            technician_name="赵师傅",
+            reason="原师傅释放回池，改派赵师傅",
+        )
+        assert reassigned.status == "COMMITTED"
+        assert reassigned.return_value == "WI-T-1-2"
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1").status == "CANCELLED"
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1-2").status == "OPEN"
+        assert [c.command_id for c in organ.pending_commands] == ["WI-T-1", "WI-T-1-2"]
+
+        # --- Path 2: Reassigned order -> start -> release -> re-start -> complete -> close ---
+        tech.work_items.start("WI-T-1-2")
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+
+        tech.work_items.release("WI-T-1-2")
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1-2").status == "OPEN"
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "dispatched"
+        assert [c.command_id for c in organ.pending_commands] == ["WI-T-1", "WI-T-1-2"]
+
+        tech.work_items.start("WI-T-1-2")
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1-2").status == "IN_PROGRESS"
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "in_progress"
+
+        tech.work_items.complete(
+            "WI-T-1-2",
+            resolution="重新认领后完成管道维修",
+            result_payload={"technician_note": "重新认领后完成管道维修", "parts_replaced": "密封垫x1"},
+        )
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "resolved"
+        assert dispatcher.objects(RepairTicket).get("T-1").technician_note == "重新认领后完成管道维修"
+
+        close = dispatcher.actions.invoke("RepairTicket.close", ticket_id="T-1")
+        assert close.status == "COMMITTED"
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "closed"
+
+        # --- Path 3: Start -> release -> dispatcher return_to_open ---
+        dispatcher.actions.invoke(
+            "create_repair_ticket",
+            ticket_id="T-2",
+            unit_id="A-101",
+            description="走廊感应灯不亮",
+            priority="normal",
+        )
+        dispatcher.actions.invoke(
+            "RepairTicket.dispatch",
+            ticket_id="T-2",
+            technician_name="李师傅",
+            work_item_id="WI-T-2",
+        )
+        tech.work_items.start("WI-T-2")
+        assert dispatcher.objects(RepairTicket).get("T-2").status == "in_progress"
+
+        tech.work_items.release("WI-T-2")
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-2").status == "OPEN"
+        assert dispatcher.objects(RepairTicket).get("T-2").status == "dispatched"
+
+        returned = dispatcher.actions.invoke(
+            "RepairTicket.return_to_open",
+            ticket_id="T-2",
+            reason="外勤释放后暂缓维修，退回待派",
+        )
+        assert returned.status == "COMMITTED"
+        t2 = dispatcher.objects(RepairTicket).get("T-2")
+        assert t2.status == "open"
+        assert t2.technician_name == ""
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-2").status == "CANCELLED"
+
+        actions = _ledger_actions(runtime)
+        assert ("DispatchWorkOrder.release", "COMMITTED") in actions
+        assert ("RepairTicket.revert_after_release", "COMMITTED") in actions
+    finally:
+        runtime.close()
+
+
+def test_reassign_same_technician_is_rejected_without_side_effects() -> None:
+    runtime = build_runtime()
+    try:
+        dispatcher = _seed(runtime)
+        tech = _technician(runtime)
+        organ = runtime.get_binding("FieldTechnicianOrgan")
+
+        dispatcher.actions.invoke(
+            "RepairTicket.dispatch",
+            ticket_id="T-1",
+            technician_name="王师傅",
+            work_item_id="WI-T-1",
+        )
+        assert [c.command_id for c in organ.pending_commands] == ["WI-T-1"]
+        assert _dispatch_targets(runtime) == ["FieldTechnicianOrgan"]
+
+        # Reassigning to the same technician (exact or whitespace-padded) is rejected cleanly.
+        for same_name in ("王师傅", "  王师傅  "):
+            assert _error_code(
+                lambda name=same_name: dispatcher.actions.invoke(
+                    "RepairTicket.reassign",
+                    ticket_id="T-1",
+                    technician_name=name,
+                    reason="误选同一位师傅",
+                )
+            ) == "REASSIGN_SAME_TECHNICIAN"
+
+        # Original ticket, open DispatchWorkOrder, and OrganAdapter inbox remain untouched.
+        ticket = dispatcher.objects(RepairTicket).get("T-1")
+        assert ticket.status == "dispatched"
+        assert ticket.technician_name == "王师傅"
+        orders = dispatcher.objects(DispatchWorkOrder).filter(ticket_id="T-1")
+        assert {o.item_id: o.status for o in orders} == {"WI-T-1": "OPEN"}
+        assert [c.command_id for c in organ.pending_commands] == ["WI-T-1"]
+        assert _dispatch_targets(runtime) == ["FieldTechnicianOrgan"]
+
+        # Same guard still holds after start -> release -> dispatched.
+        tech.work_items.start("WI-T-1")
+        tech.work_items.release("WI-T-1")
+        assert dispatcher.objects(RepairTicket).get("T-1").status == "dispatched"
+        assert _error_code(
+            lambda: dispatcher.actions.invoke(
+                "RepairTicket.reassign",
+                ticket_id="T-1",
+                technician_name="王师傅",
+                reason="释放后仍误选原师傅",
+            )
+        ) == "REASSIGN_SAME_TECHNICIAN"
+        assert dispatcher.objects(DispatchWorkOrder).get("WI-T-1").status == "OPEN"
+        assert [c.command_id for c in organ.pending_commands] == ["WI-T-1"]
     finally:
         runtime.close()
 

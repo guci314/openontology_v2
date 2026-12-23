@@ -359,7 +359,7 @@ def test_facility_repair_deterministic_uml_swimlane_activity_diagram() -> None:
     assert 'subgraph LANE_DispatcherRole["👤 物业调度员"]' in bp
     assert 'subgraph LANE_FieldTechnicianOrgan["🏢 外勤维修工终端"]' in bp
     # Chinese action descriptions on nodes
-    assert "登记园区商铺/设备单元主数据" in bp
+    assert "登记园区商铺或设备单元主数据" in bp
     assert "派单给外勤维修工" in bp
     assert "系统回执推进到场开工" in bp
     assert "系统回执推进完工" in bp
@@ -369,7 +369,7 @@ def test_facility_repair_deterministic_uml_swimlane_activity_diagram() -> None:
     assert "待处理 → 已派单" in bp
     assert "已派单 → 处理中" in bp
     assert "处理中 → 已完工" in bp
-    assert "已完工 → 已关单" in bp
+    assert "已完工待验收 → 已关单" in bp
     assert 'BP_END_RepairTicket_closed(("结束<br/>已关单"))' in bp
     assert 'BP_END_RepairTicket_cancelled(("结束<br/>已取消"))' in bp
     # Prerequisite entity chain & cross-swimlane lifecycle chain

@@ -402,6 +402,11 @@ def verify_differential_falsification(
             tmp_dir_obj = tempfile.TemporaryDirectory(prefix="oo_falsify_")
             clone_p = Path(tmp_dir_obj.name) / "brain_clone.sqlite3"
             _clone_sqlite_readonly(src_p, clone_p)
+            src_adapters = src_p.parent / "adapters.sqlite3"
+            if src_adapters.exists():
+                _clone_sqlite_readonly(src_adapters, Path(tmp_dir_obj.name) / "adapters.sqlite3")
+            if "adapter_state_dir" in sig.parameters:
+                kwargs["adapter_state_dir"] = tmp_dir_obj.name
             db_url = f"sqlite:///{clone_p}"
             using_persistent_clone = True
         else:

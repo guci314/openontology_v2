@@ -110,7 +110,22 @@ class EntityDiff(BaseModel):
     after: dict[str, Any] = {}
 
 
-_VOLATILE_DIFF_FIELDS = frozenset({"created_at", "updated_at"})
+_VOLATILE_DIFF_FIELDS = frozenset(
+    {
+        "created_at",
+        "updated_at",
+        "effective_from",
+        "effective_to",
+        "opened_at",
+        "submitted_at",
+        "declared_at",
+        "audited_at",
+        "approved_at",
+        "published_at",
+        "closed_at",
+        "cancelled_at",
+    }
+)
 
 
 def compute_diff_hash(
@@ -120,10 +135,10 @@ def compute_diff_hash(
 ) -> str:
     """Compute a deterministic SHA-256 digest binding the exact pre/post state diffs (and staged outbox) of a dry_run preview.
 
-    Strips volatile auto-generated timestamps (``created_at``, ``updated_at``) on ``CREATE`` diffs
-    so an immediate commit after ``dry_run`` matches when no concurrent state drift occurred,
-    while any concurrent change to entity state (including masked fields) or outbound commands flips
-    the hash and aborts stale commits (TOCTOU guard).
+    Strips volatile auto-generated timestamps on ``CREATE`` diffs and normalizes newly auto-stamped
+    audit/lifecycle timestamps on ``UPDATE`` diffs so an immediate commit after ``dry_run`` matches
+    when no concurrent state drift occurred, while any concurrent change to entity state (including
+    masked fields) or outbound commands flips the hash and aborts stale commits (TOCTOU guard).
     """
     normalized: list[dict[str, Any]] = []
     for d in diffs:
@@ -141,6 +156,10 @@ def compute_diff_hash(
             after = dict(d.get("after") or {})
         if op == "CREATE":
             after = {k: v for k, v in after.items() if k not in _VOLATILE_DIFF_FIELDS}
+        elif op == "UPDATE":
+            for k in list(after.keys()):
+                if k in _VOLATILE_DIFF_FIELDS and after.get(k) is not None and after.get(k) != before.get(k):
+                    after[k] = "<AUTO_TIMESTAMP>"
         normalized.append(
             {
                 "op": op,
@@ -592,14 +611,37 @@ def _extract_ref_target(tp: Any) -> tuple[Any, str | None]:
     return base_tp, None
 
 
-def _find_concrete_parent(bases: tuple[type, ...]) -> type["Entity"] | None:
+def _find_concrete_parent(bases: tuple[type, ...], *, entity_name: str = "") -> type["Entity"] | None:
+    """Resolve the unique nearest concrete Entity parent, rejecting multiple unrelated concrete parents.
+
+    SQLAlchemy joined-table inheritance supports single concrete lineage only; allowing two unrelated
+    concrete Entity bases (e.g. ``AcmeInvoice(VatInvoice, ArchivedInvoice)``) would silently drop the
+    second parent's columns and bypass its invariants. Use 1:1 companion ``Ref[T]`` entities for
+    orthogonal multi-overlay composition instead.
+    """
+    candidates: list[type] = []
     for base in bases:
         for cls in base.__mro__:
             if cls is object:
                 continue
             if getattr(cls, "__oo_concrete__", False):
-                return cls  # type: ignore[return-value]
-    return None
+                if cls not in candidates:
+                    candidates.append(cls)
+                break
+    if not candidates:
+        return None
+    # Keep only maximal (most specific) concrete ancestors; drop any base that is a superclass of another
+    maximal = [
+        c for c in candidates if not any(other is not c and issubclass(other, c) for other in candidates)
+    ]
+    if len(maximal) > 1:
+        names = [c.__name__ for c in maximal]
+        raise TypeError(
+            f"Entity {entity_name or '<subclass>'!r} inherits from multiple unrelated concrete Entity parents "
+            f"{names}. Joined-table inheritance cannot merge multiple concrete parents without silently "
+            "dropping columns/invariants; model orthogonal overlays as 1:1 companion entities with Ref[Parent] instead."
+        )
+    return maximal[0]  # type: ignore[return-value]
 
 
 def _collect_abstract_fields(bases: tuple[type, ...]) -> dict[str, tuple[Any, FieldSpec]]:
@@ -647,7 +689,7 @@ class _EntityMeta(type):
             namespace["__oo_concrete__"] = False
             return super().__new__(mcs, name, bases, namespace)
 
-        parent_entity = _find_concrete_parent(bases)
+        parent_entity = _find_concrete_parent(bases, entity_name=name)
         if parent_entity is None:
             declared_raw = _collect_abstract_fields(bases)
             declared_raw.update(own_raw)
@@ -679,7 +721,24 @@ class _EntityMeta(type):
         indexed.update(namespace.get("__indexed_fields__", ()) or ())
         rls_fields.update(namespace.get("__rls_fields__", ()) or ())
         if "__transitions__" in namespace and namespace["__transitions__"] is not None:
-            transitions = {k: tuple(v) for k, v in namespace["__transitions__"].items()}
+            new_transitions = {k: tuple(v) for k, v in namespace["__transitions__"].items()}
+            if parent_entity is not None and parent_entity.__name__ != "WorkItem" and transitions:
+                # Additive-only FSM inheritance guard: M1 entity subclass may add states/edges, never silently drop parent edges
+                missing_states = [st for st in transitions if st not in new_transitions]
+                dropped_edges = [
+                    (src, dst)
+                    for src, dsts in transitions.items()
+                    if src in new_transitions
+                    for dst in dsts
+                    if dst not in new_transitions[src]
+                ]
+                if missing_states or dropped_edges:
+                    raise ValueError(
+                        f"Entity subclass {name!r} cannot silently drop parent {parent_entity.__name__!r} FSM "
+                        f"states/transitions (missing_states={missing_states}, dropped_edges={dropped_edges}). "
+                        "Subclass __transitions__ must be a superset preserving all inherited parent states and edges."
+                    )
+            transitions = new_transitions
 
         pk_name: str | None = namespace.get("__primary_key__")
         if parent_entity is not None:
@@ -2500,29 +2559,46 @@ class Ontology:
         self.role_modules: dict[str, str] = {}
         self.action_modules: dict[str, str] = {}
         self.invariant_modules: dict[str, str] = {}
+        self._inherited_invariants: set[str] = set()
 
         self.entity(WorkItem)
         for parent in extends:
             self.extend(parent)
 
+    @staticmethod
+    def _same_registration(kind: str, existing: Any, incoming: Any) -> bool:
+        if existing is incoming:
+            return True
+        if kind in ("actions", "invariants"):
+            return getattr(existing, "fn", existing) is getattr(incoming, "fn", incoming)
+        if kind in ("services", "roles", "service_interfaces", "agent_interfaces"):
+            return getattr(existing, "cls", existing) is getattr(incoming, "cls", incoming)
+        return existing == incoming
+
     def extend(self, parent: "Ontology") -> "Ontology":
         if parent is self or parent in self.parents:
             return self
         self.parents.append(parent)
-        for k, v in parent.entities.items():
-            self.entities.setdefault(k, v)
-        for k, v in parent.services.items():
-            self.services.setdefault(k, v)
-        for k, v in parent.roles.items():
-            self.roles.setdefault(k, v)
-        for k, v in parent.service_interfaces.items():
-            self.service_interfaces.setdefault(k, v)
-        for k, v in parent.agent_interfaces.items():
-            self.agent_interfaces.setdefault(k, v)
-        for k, v in parent.actions.items():
-            self.actions.setdefault(k, v)
-        for k, v in parent.invariants.items():
-            self.invariants.setdefault(k, v)
+
+        def _merge_strict(kind: str, target: dict[str, Any], source: Mapping[str, Any]) -> None:
+            for k, v in source.items():
+                if k in target:
+                    if not self._same_registration(kind, target[k], v):
+                        raise ValueError(
+                            f"Ontology {self.name!r}.extend({parent.name!r}) name conflict on {kind} {k!r}: "
+                            "multiple parents define distinct objects with the same name; resolve explicitly instead of silent override."
+                        )
+                else:
+                    target[k] = v
+
+        _merge_strict("entities", self.entities, parent.entities)
+        _merge_strict("services", self.services, parent.services)
+        _merge_strict("roles", self.roles, parent.roles)
+        _merge_strict("service_interfaces", self.service_interfaces, parent.service_interfaces)
+        _merge_strict("agent_interfaces", self.agent_interfaces, parent.agent_interfaces)
+        _merge_strict("actions", self.actions, parent.actions)
+        _merge_strict("invariants", self.invariants, parent.invariants)
+        self._inherited_invariants.update(parent.invariants.keys())
         for k, v in parent.schedules.items():
             self.schedules.setdefault(k, v)
         for k, v in parent.modules.items():
@@ -2814,6 +2890,11 @@ class Ontology:
     ) -> Any:
         def _decorator(func: Callable[[TxContext], Any]) -> Callable[[TxContext], Any]:
             inv_name = name or func.__name__
+            if inv_name in self._inherited_invariants and self.invariants[inv_name].fn is not func:
+                raise ValueError(
+                    f"Ontology {self.name!r} cannot overwrite inherited parent invariant {inv_name!r}; "
+                    "hard parent invariants are non-overridable. Register an additional distinct invariant name instead."
+                )
             self.invariants[inv_name] = InvariantSpec(
                 name=inv_name,
                 code=code,

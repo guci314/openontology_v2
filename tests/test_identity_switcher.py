@@ -81,6 +81,10 @@ def test_live_identity_dedup_lru_eviction_and_directory_pending_counts(tmp_path:
         assert sid1 in srv.session_manager._sessions
 
         # 3. Directory mode returns grouped internal_roles + external_organs + world_id without spawning extra workers
+        wb_res = srv.call_tool("open_m0_workbench", {"session_id": sid_admin})
+        assert wb_res["ok"] is True, wb_res
+        assert wb_res["data"].get("roster") is not None, "open_m0_workbench should pre-populate roster in directory mode"
+
         dir_res = srv.call_tool("world_ops", {"session_id": sid_admin, "op": "identity_directory"})
         assert dir_res["ok"] is True, dir_res
         d = dir_res["data"]

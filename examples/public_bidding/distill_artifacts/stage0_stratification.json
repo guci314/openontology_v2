@@ -1,0 +1,92 @@
+{
+  "slug": "public_bidding",
+  "collapsed_context": "聚焦中国大陆政府与国企工程招投标的暗标评标治理，以G2B交易模式为核心，覆盖从招标立项、保证金托管、暗标密封投标、原子开标、评标委员会合议、中标公示到质疑投诉复核的全生命周期。严格遵循法定最低投标人家数、保证金REA守恒、暗标两实体分离、利益回避与权责分离等权威锚点，剔除遗留ERP/微信影子字段，区分外部机器系统与人类组织终端。",
+  "jurisdiction": "CN",
+  "operating_model": "G2B（政府/国企作为招标方，企业作为投标方）",
+  "value_and_asset_flows": [
+    "投标保证金：投标人缴纳→托管冻结→未中标/流标原路退还→串标/弃标没收",
+    "标书文件：暗标密封提交→截止前RLS隔离→开标原子解封→公开评审",
+    "评标专家劳务费：评标完成后支付（可选）",
+    "中标通知书：公示无异议后发出，确立合同授予承诺"
+  ],
+  "recommended_l0_patterns": [
+    "double-entry-ledger",
+    "collective-decision",
+    "policy-governance",
+    "commitment-exchange"
+  ],
+  "autonomous_domains": [
+    {
+      "name": "招标立项与政策配置域",
+      "responsibility": "管理招标项目立项、招标文件模板、评标办法参数配置及政策版本生效，确保规则防溯及既往。",
+      "estimated_entities": 8,
+      "external_interfaces": [
+        "政策文档库（ServiceInterface）",
+        "招标人组织终端（AgentInterface）"
+      ]
+    },
+    {
+      "name": "保证金托管与退还域",
+      "responsibility": "管理投标保证金的缴纳、冻结、退还、没收全流程，遵循REA守恒，确保资金变动有凭证且非负。",
+      "estimated_entities": 7,
+      "external_interfaces": [
+        "银行托管系统（ServiceInterface）",
+        "投标人财务终端（AgentInterface）"
+      ]
+    },
+    {
+      "name": "暗标密投与原子开标域",
+      "responsibility": "处理暗标标书的密封提交、截止前RLS隔离与报价脱敏，以及截止后的原子解封与公开。",
+      "estimated_entities": 9,
+      "external_interfaces": [
+        "电子保函/加密服务（ServiceInterface）",
+        "投标人客户端（AgentInterface）"
+      ]
+    },
+    {
+      "name": "评标委员会合议与回避域",
+      "responsibility": "管理评标专家抽取、利益回避声明、合议打分、法定人数计票及评标报告生成。",
+      "estimated_entities": 10,
+      "external_interfaces": [
+        "专家库系统（ServiceInterface）",
+        "评标专家终端（AgentInterface）"
+      ]
+    },
+    {
+      "name": "中标公示与质疑投诉域",
+      "responsibility": "处理中标候选人公示、质疑投诉受理、复核暂停授标及最终中标通知书发出。",
+      "estimated_entities": 8,
+      "external_interfaces": [
+        "公共服务平台（ServiceInterface）",
+        "投标人/公众终端（AgentInterface）"
+      ]
+    }
+  ],
+  "primary_domain_focus": "暗标密投与原子开标域",
+  "explicit_non_goals": [
+    "不涉及招标代理机构的内部ERP管理",
+    "不处理微信/钉钉等即时通讯影子审批流",
+    "不包含合同签订后的履约管理（属后续域）",
+    "不涉及跨国招投标规则（仅限中国大陆）"
+  ],
+  "external_service_contracts": [
+    "银行保证金托管接口：提供保证金冻结、退还、没收的原子操作，返回交易流水号",
+    "电子保函验证接口：验证投标保函真伪及有效性",
+    "专家库随机抽取接口：按专业领域随机抽取评标专家，返回专家列表",
+    "公共服务平台公示接口：发布招标公告、中标公示，接收质疑投诉"
+  ],
+  "external_agent_contracts": [
+    "招标人终端：提交立项申请、确认招标文件、发起开标、确认中标结果",
+    "投标人终端：缴纳保证金、提交暗标标书、参与开标、提出质疑投诉",
+    "评标专家终端：进行回避声明、独立打分、签署评标报告",
+    "监管人员终端：监督开标过程、处理投诉复核"
+  ],
+  "internal_roles": [
+    "招标项目负责人（制单）",
+    "合规复核岗（复核，与制单分离）",
+    "开标主持人",
+    "评标委员会成员",
+    "保证金托管专员",
+    "投诉处理专员"
+  ]
+}
