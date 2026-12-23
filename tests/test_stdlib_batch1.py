@@ -29,6 +29,7 @@ import pytest
 
 from openontology import Actor, InvariantError
 from openontology.federation import (
+    PROTO_ATTESTATION_V1,
     PROTO_CLEARING_V1,
     PROTO_CUSTODY_V1,
     PROTO_EXCHANGE_V1,
@@ -62,6 +63,7 @@ from openontology_stdlib import (
     procure_to_pay,
     production_bom,
     public_treasury,
+    regulatory_audit,
     stdlib_prompt_catalog,
     workforce_payroll,
 )
@@ -111,7 +113,7 @@ def test_stdlib_pure_pim_isolation_gates_and_mermaid_dual_views() -> None:
 
     reg = default_stdlib_registry()
     entries = reg.list_packs()
-    assert len(entries) == 13
+    assert len(entries) == 14
     assert {e.pack_id for e in entries} == {
         "party_catalog",
         "inventory_ledger",
@@ -123,6 +125,7 @@ def test_stdlib_pure_pim_isolation_gates_and_mermaid_dual_views() -> None:
         "household_economy",
         "public_treasury",
         "capital_equity",
+        "regulatory_audit",
         "service_dispatch",
         "cn_vat_invoicing",
         "cn_e_archive",
@@ -146,6 +149,9 @@ def test_stdlib_pure_pim_isolation_gates_and_mermaid_dual_views() -> None:
     assert verify_protocol_conformance(clearing_bank, PROTO_CLEARING_V1, role="provider").ok
     assert verify_protocol_conformance(household_economy, PROTO_LABOR_V1, role="provider").ok
     assert verify_protocol_conformance(public_treasury, PROTO_FISCAL_V1, role="provider").ok
+    assert verify_protocol_conformance(regulatory_audit, PROTO_ATTESTATION_V1, role="provider").ok
+    assert verify_protocol_conformance(regulatory_audit, PROTO_CLEARING_V1, role="consumer").ok
+    assert verify_protocol_conformance(regulatory_audit, PROTO_FISCAL_V1, role="consumer").ok
     assert verify_protocol_conformance(procure_to_pay, PROTO_EXCHANGE_V1, role="consumer").ok
     assert verify_protocol_conformance(procure_to_pay, PROTO_CLEARING_V1, role="consumer").ok
     assert verify_protocol_conformance(order_to_cash, PROTO_CLEARING_V1, role="consumer").ok
@@ -541,7 +547,7 @@ def test_stdlib_registry_promotion_gate_and_prompt_catalog(tmp_path: Path) -> No
     assert cat["root_pack"] == "party_catalog"
     assert "openontology_stdlib.l1.party_catalog" in cat["root_import"]
     assert "openontology.protocols" in cat["protocol_import"]
-    assert len(cat["packs"]) == 13
+    assert len(cat["packs"]) == 14
 
 
 def test_service_dispatch_and_inventory_partial_receipt_and_red_reversal_audit() -> None:

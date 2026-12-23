@@ -205,6 +205,50 @@ class ClearingBankAdminService(Service):
         )
         return key
 
+    @op(roles=("ClearingOfficer", "admin"), description="凭合规稽核强制执行令扣划违法主体资金至公共财政，不足额则冻结其清算账户")
+    def execute_enforcement_levy(
+        self,
+        tx: TxContext,
+        levy_ref: str,
+        debtor_org: str,
+        treasury_org: str,
+        amount: Decimal,
+        currency: str = "CNY",
+    ) -> Decimal:
+        existing = tx.get(ClearingTransferRecord, levy_ref)
+        if existing is not None:
+            return existing.amount
+        amt = _q2(amount)
+        if amt <= Decimal("0.00"):
+            raise InvariantError("强制扣划金额必须大于零", code="INVALID_LEVY_AMOUNT")
+        if debtor_org == treasury_org:
+            raise InvariantError("被执行主体与国库收款主体不得相同", code="INVALID_LEVY_PARTIES")
+        ccy = currency.upper()
+        debtor = tx.require(ClearingAccount, _acct_key(debtor_org, ccy))
+        treasury = tx.require(ClearingAccount, _acct_key(treasury_org, ccy))
+        if debtor.status == "closed":
+            raise InvariantError(f"被执行账户 {debtor.account_key} 已销户", code="LEVY_DEBTOR_CLOSED")
+        if treasury.status != "active":
+            raise InvariantError(f"国库收款账户 {treasury.account_key} 非启用状态", code="LEVY_TREASURY_INACTIVE")
+        seized = _q2(min(debtor.available_balance, amt))
+        if seized > Decimal("0.00"):
+            debtor.available_balance = _q2(debtor.available_balance - seized)
+            treasury.available_balance = _q2(treasury.available_balance + seized)
+            tx.add(
+                ClearingTransferRecord(
+                    transfer_ref=levy_ref,
+                    commitment_ref=f"LEVY:{levy_ref}",
+                    from_org=debtor_org,
+                    to_org=treasury_org,
+                    currency=ccy,
+                    amount=seized,
+                    status="settled",
+                )
+            )
+        if seized < amt and debtor.status == "active":
+            debtor.status = "frozen"
+        return seized
+
 
 @mod_clearing.service
 class StdClearingHouseService(Service, ClearingHouseProtocol):
@@ -356,6 +400,7 @@ class ClearingOfficer(Role):
 
     allowed_actions = (
         ClearingBankAdminService.open_member_account,
+        ClearingBankAdminService.execute_enforcement_levy,
         ClearingAccount.freeze,
         ClearingAccount.unfreeze,
         ClearingAccount.close_account,

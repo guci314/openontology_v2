@@ -30,6 +30,7 @@ from .l1 import (
     procure_to_pay,
     production_bom,
     public_treasury,
+    regulatory_audit,
     service_dispatch,
     workforce_payroll,
 )
@@ -338,6 +339,21 @@ def default_stdlib_registry() -> StdlibRegistry:
             depends_on=("party_catalog",),
             uses_protocols=("proto-clearing@1.0.0", "proto-fiscal@1.0.0"),
             tags=("capital", "equity", "cit", "dividend", "mvcs"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="regulatory_audit",
+            layer="L1",
+            version="1.0.0",
+            ontology=regulatory_audit,
+            module_path=str(base_dir / "l1" / "regulatory_audit.py"),
+            description="标准合规稽核与信用认证：市场主体信用名录、抽查稽核罚没与 proto-attestation 标准核验服务",
+            depends_on=("party_catalog",),
+            implements_protocols=("proto-attestation@1.0.0",),
+            uses_protocols=("proto-clearing@1.0.0", "proto-fiscal@1.0.0"),
+            tags=("audit", "compliance", "attestation", "regulatory", "mvcs"),
             stability="draft",
         )
     )

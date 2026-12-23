@@ -77,6 +77,7 @@ from .procure_to_pay import (
     procure_to_pay,
 )
 from .production_bom import (
+    CapexUpgradeDoc,
     ProductionControlService,
     ProductionPlanner,
     ProductionRecipe,
@@ -91,6 +92,15 @@ from .public_treasury import (
     TaxAssessmentReceipt,
     TreasuryOfficer,
     public_treasury,
+)
+from .regulatory_audit import (
+    ComplianceAuditCase,
+    ComplianceAuditor,
+    EntityStandingRecord,
+    PenaltyAssessmentLedger,
+    RegulatoryAuditService,
+    StdAttestationRegistryService,
+    regulatory_audit,
 )
 from .service_dispatch import (
     DispatchCoordinator,
@@ -161,6 +171,7 @@ __all__ = [
     "production_bom",
     "ProductionRecipe",
     "ProductionWorkOrder",
+    "CapexUpgradeDoc",
     "ProductionControlService",
     "ProductionPlanner",
     "workforce_payroll",
@@ -190,6 +201,13 @@ __all__ = [
     "PublicTreasuryAdminService",
     "StdPublicFiscalService",
     "TreasuryOfficer",
+    "regulatory_audit",
+    "EntityStandingRecord",
+    "PenaltyAssessmentLedger",
+    "ComplianceAuditCase",
+    "RegulatoryAuditService",
+    "StdAttestationRegistryService",
+    "ComplianceAuditor",
     "service_dispatch",
     "FieldTechnicianOrgan",
     "ServiceDispatchWorkItem",

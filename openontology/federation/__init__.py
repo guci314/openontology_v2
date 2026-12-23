@@ -12,6 +12,14 @@ from .bus import (
     InProcessFederationBus,
     sign_federation_payload,
 )
+from .charter import (
+    EnforcementPolicy,
+    MacroIssueSignal,
+    MacroSustainabilityReport,
+    MacroVitalSigns,
+    SocietyCharter,
+    evaluate_macro_sustainability,
+)
 from .contracts import (
     ProtocolConformanceReport,
     ProtocolPackSpec,
@@ -204,4 +212,11 @@ __all__ = [
     "MultiPeriodSocietyReport",
     "MultiFirmMarketArena",
     "compute_hhi",
+    # Society Charter & 5D Macro Sustainability (RFC-0007)
+    "EnforcementPolicy",
+    "SocietyCharter",
+    "MacroVitalSigns",
+    "MacroIssueSignal",
+    "MacroSustainabilityReport",
+    "evaluate_macro_sustainability",
 ]

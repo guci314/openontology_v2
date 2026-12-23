@@ -6,7 +6,7 @@ commercial L1 standard packs (``inventory_ledger``, ``order_to_cash``, ``procure
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import ClassVar
 
 from openontology import (
@@ -172,6 +172,22 @@ class CashAccount(Entity):
     def unfreeze(self) -> None:
         self.status = "active"
 
+    @action(roles=("CatalogSteward", "admin"), description="登记监管或司法强制执行扣划银行出账")
+    def debit_enforcement_levy(self, amount: Decimal, levy_ref: str) -> None:
+        if self.status == "closed":
+            raise InvariantError(f"资金账户 {self.account_id} 已销户，不可扣划", code="ACCOUNT_CLOSED")
+        if not levy_ref.strip():
+            raise InvariantError("登记强制扣划必须提供执行文书编号", code="MISSING_LEVY_REF")
+        amt = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if amt <= Decimal("0.00"):
+            raise InvariantError("强制扣划金额必须大于零", code="INVALID_LEVY_AMOUNT")
+        if self.balance < amt:
+            raise InvariantError(
+                f"资金账户 {self.account_id} 余额 ({self.balance}) 不足扣划 ({amt})",
+                code="INSUFFICIENT_ACCOUNT_BALANCE",
+            )
+        self.balance = (self.balance - amt).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
     @action(roles=("CatalogSteward", "admin"), description="销户关闭余额为零的资金账户")
     def close_account(self) -> None:
         if self.balance != Decimal("0.00"):
@@ -305,6 +321,7 @@ class CatalogSteward(Role):
         StorageSite.archive,
         CashAccount.freeze,
         CashAccount.unfreeze,
+        CashAccount.debit_enforcement_levy,
         CashAccount.close_account,
     )
 

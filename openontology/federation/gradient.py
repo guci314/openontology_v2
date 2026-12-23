@@ -28,6 +28,12 @@ from pydantic import BaseModel, ConfigDict
 
 from ..errors import GovernanceViolationError, InvariantError, NotFoundError, PermissionDeniedError
 from .bus import FederationNode, FederationTraceEvent, InProcessFederationBus
+from .charter import (
+    MacroSustainabilityReport,
+    MacroVitalSigns,
+    SocietyCharter,
+    evaluate_macro_sustainability,
+)
 from .contracts import ProtocolConformanceReport, verify_protocol_conformance
 from .physics import (
     ExogenousCashFlow,
@@ -36,7 +42,13 @@ from .physics import (
     check_federation_physics,
 )
 
-AttributionLayer = Literal["AGENT_EXECUTION", "NODE_ONTOLOGY", "PROTOCOL_PACK", "PLATFORM_KERNEL"]
+AttributionLayer = Literal[
+    "AGENT_EXECUTION",
+    "NODE_ONTOLOGY",
+    "PROTOCOL_PACK",
+    "PLATFORM_KERNEL",
+    "INSTITUTION_CHARTER",
+]
 
 
 class GradientSignal(BaseModel):
@@ -83,7 +95,7 @@ class RatchetScenario(BaseModel):
 
 
 class FederationLossBreakdown(BaseModel):
-    """Four-dimensional orthogonal society loss vector."""
+    """Five-dimensional orthogonal society loss vector (RFC-0006 + RFC-0007 L_macro)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -91,6 +103,7 @@ class FederationLossBreakdown(BaseModel):
     l_exploit: Decimal = Decimal("0")
     l_liveness: Decimal = Decimal("0")
     l_mdl: Decimal = Decimal("0")
+    l_macro: Decimal = Decimal("0")
     total: Decimal = Decimal("0")
 
 
@@ -102,6 +115,7 @@ class FederationGradientReport(BaseModel):
     verdict: Literal["CORROBORATED", "FALSIFIED"]
     losses: FederationLossBreakdown
     physics: FederationPhysicsReport
+    macro_report: MacroSustainabilityReport | None = None
     conformance_reports: tuple[ProtocolConformanceReport, ...] = ()
     firm_outcomes: tuple[FirmEconomicOutcome, ...] = ()
     signals: tuple[GradientSignal, ...] = ()
@@ -136,12 +150,13 @@ class EconomicBaseline:
 
 @dataclass
 class LossWeights:
-    """Orthogonal weights for combining the four society loss terms."""
+    """Orthogonal weights for combining the five society loss terms."""
 
     conservation: Decimal = Decimal("10.0")
     exploit: Decimal = Decimal("10.0")
     liveness: Decimal = Decimal("5.0")
     mdl: Decimal = Decimal("0.01")
+    macro: Decimal = Decimal("10.0")
 
 
 def compute_federation_mdl(bus: InProcessFederationBus) -> tuple[int, int, Decimal]:
@@ -386,8 +401,10 @@ class FederationGradientEvaluator:
         security_probe_result: SecurityProbeResult | None = None,
         agent_clerical_errors: Sequence[Mapping[str, Any]] = (),
         check_protocols: bool = True,
+        macro_vitals: MacroVitalSigns | None = None,
+        charter: SocietyCharter | None = None,
     ) -> FederationGradientReport:
-        """Compute the 4D orthogonal society loss, causal gradients, and ratchet regressions."""
+        """Compute the 5D orthogonal society loss, causal gradients, and ratchet regressions."""
         fin_snaps = list(final_snapshots) if final_snapshots is not None else collect_physics_snapshots(self.bus)
         signals: list[GradientSignal] = []
         ratchets: list[RatchetScenario] = []
@@ -540,18 +557,39 @@ class FederationGradientEvaluator:
         # 7. Occam / MDL Regularization (L_mdl)
         ent_cnt, op_cnt, mdl_loss = compute_federation_mdl(self.bus)
 
+        # 8. 5th-Dimension Macro Institutional Sustainability (L_macro -> INSTITUTION_CHARTER)
+        macro_rep: MacroSustainabilityReport | None = None
+        l_macro = Decimal("0")
+        if macro_vitals is not None:
+            macro_rep = evaluate_macro_sustainability(macro_vitals, charter)
+            l_macro = macro_rep.l_macro
+            for missue in macro_rep.issues:
+                signals.append(
+                    GradientSignal(
+                        layer="INSTITUTION_CHARTER",
+                        severity=missue.severity,
+                        law="MACRO_INSTITUTIONAL_SUSTAINABILITY",
+                        code=missue.code,
+                        message=missue.message,
+                        magnitude=missue.magnitude,
+                        ratchet_hint=missue.charter_knob_hint,
+                    )
+                )
+
         l_cons = physics.total_conservation_loss
         total_loss = (
             self.weights.conservation * l_cons
             + self.weights.exploit * exploit_loss
             + self.weights.liveness * liveness_loss
             + self.weights.mdl * mdl_loss
+            + self.weights.macro * l_macro
         )
         losses = FederationLossBreakdown(
             l_conservation=l_cons,
             l_exploit=exploit_loss,
             l_liveness=liveness_loss,
             l_mdl=mdl_loss,
+            l_macro=l_macro,
             total=total_loss,
         )
 
@@ -562,6 +600,7 @@ class FederationGradientEvaluator:
             verdict=verdict,
             losses=losses,
             physics=physics,
+            macro_report=macro_rep,
             conformance_reports=tuple(conf_reports),
             firm_outcomes=tuple(firm_outcomes),
             signals=tuple(signals),
