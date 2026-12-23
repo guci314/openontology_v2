@@ -738,6 +738,7 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
     # 6. Human-Centric View 3: Deterministic Swimlane Activity Diagram + RFC-0004 L1/L2 & Module Views
     # ------------------------------------------------------------------
     from .dsl_mermaid_views import (
+        render_happy_path,
         render_master_data_governance,
         render_module_class_diagrams,
         render_module_overview,
@@ -791,10 +792,21 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
     )
     mod_overview_str = render_module_overview(onto, domain_entities)
     mod_class_diagrams = render_module_class_diagrams(onto, domain_entities, wi_names)
+    happy_path_obj = render_happy_path(
+        onto,
+        active_actions=bp_meta["active_actions"],
+        master_actions=bp_meta["master_actions"],
+        all_semantics=bp_meta["all_semantics"],
+        action_lane=bp_meta["action_lane"],
+        action_dispatches=action_dispatches,
+        action_outbox_dispatches=action_outbox_dispatches,
+        non_wi_entities=non_wi_entities,
+    )
 
     return {
         "service_boundary": "\n".join(sb),
         "domain_model": domain_model_str,
+        "happy_path": happy_path_obj,
         "business_process": bp_str,
         "overview": "\n".join(ov),
         "class_diagram": "\n".join(cd),

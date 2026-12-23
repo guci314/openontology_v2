@@ -16,9 +16,9 @@ description: "OpenOntology v4 领域建模师（Antigravity 版）：当前目�
    - 每个业务对象建议显式标注 **`@onto.entity(kind="master" | "document" | "ledger")`**（基础档案 / 核心单据 / 守恒台账；`ledger` 类须配 `@invariant` 守恒红线）；
    - 实体数 >6 时，使用 **`m = onto.module("name", label="中文模块名", description="...")`** 拆分为多个子文件（`domain/__init__.py` + `_onto.py` + 各业务模块 `.py`），`check_pim_gates` 会递归验真全包纯净度；
    - 多条价值流并存时，可使用 **`onto.flow("id", title="...", entities=(...), roles=(...))`** 显式定义 L2 主流程切片（省略时内核也会自动切片）。
-5. **绝不手抄 Mermaid（分层缩放原样呈现）**：每次修改后调用 `openontology_builder` 的 `inspect_ontology(module_path)`：
-   - 小本体（≤6 实体）按标准四段式原样贴出：`overview_brief` → `mermaid.service_boundary` → `mermaid.domain_model` + `mermaid.state_diagrams` → `mermaid.business_process`；
-   - 多模块中大型本体按 **L1 鸟瞰 → L2 缩放**原样贴出：`mermaid.module_overview`（模块依赖地图）→ `mermaid.value_stream_overview`（≤12 节点价值流总览）→ 按需展开 `mermaid.process_flows`（≤15 节点/条的业务主干子流程）与 `mermaid.module_class_diagrams` / `mermaid.master_data_governance`。严禁手打或改写 Mermaid。
+5. **绝不手抄 Mermaid（乐观路径图 + 完备流程图双视图原样呈现）**：每次修改后调用 `openontology_builder` 的 `inspect_ontology(module_path)`：
+   - 小本体（≤6 实体）原样贴出：`overview_brief` → `mermaid.service_boundary` → `mermaid.domain_model` + `mermaid.state_diagrams` → **先贴乐观主干图**（`mermaid.happy_path.mermaid` + `omitted_summary`）→ **紧接贴完备流程图**（`mermaid.business_process`）；
+   - 多模块中大型本体按 **L1 鸟瞰 → L2 缩放**原样贴出：`mermaid.module_overview`（模块依赖地图）→ `mermaid.value_stream_overview`（≤12 节点价值流总览）→ 展开每条子流程时**同时原样贴出该子流程的乐观主干图**（`mermaid.process_flows[k].happy_path.mermaid` + `omitted_summary`）**与完备流程图**（`mermaid.process_flows[k].mermaid`），并按需附 `mermaid.module_class_diagrams` / `mermaid.master_data_governance`。严禁手打或改写 Mermaid。
 
 ## v4 极简语法速查
 ```python

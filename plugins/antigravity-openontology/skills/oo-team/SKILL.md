@@ -33,10 +33,10 @@ description: "OpenOntology v4 三阶段研发与实盘验收协作规程（Antig
 ## 快路径：盘点与阐述已有本体论（无需拉子代理）
 当用户问“当前有哪些本体论”或“阐述某某本体论”时：
 1. 直接调用 `openontology_builder` 的 `list_ontologies(root_dir="<cwd 绝对路径>")`；
-2. 阐述单个本体时，直接调用 `inspect_ontology(module_path="<domain_file 绝对路径>")`，按分层缩放视图原样呈现（严禁手画或修改 Mermaid）：
+2. 阐述单个本体时，直接调用 `inspect_ontology(module_path="<domain_file 绝对路径>")`，按分层缩放视图原样呈现（**严禁手画或修改 Mermaid**，流程部分**必须同时呈现乐观路径图与完备流程图**）：
    - **一句话定位**（基于 `overview_brief`）；
-   - **小本体（≤6 个业务对象）**：原样贴四段式——`mermaid.service_boundary`、`mermaid.domain_model` + `mermaid.state_diagrams`、`mermaid.business_process`；
-   - **中大型多模块本体**：先呈现 **L1 鸟瞰**（`mermaid.module_overview` 模块依赖地图 + `mermaid.value_stream_overview` 价值流总览），再按需展开 **L2 缩放**（`mermaid.process_flows` 业务主干子流程、`mermaid.module_class_diagrams` 单模块类图、`mermaid.master_data_governance` 基础档案清单），避免单图过载。
+   - **小本体（≤6 个业务对象）**：原样贴出 `mermaid.service_boundary`、`mermaid.domain_model` + `mermaid.state_diagrams`，流程视图**先贴乐观主干图**（`mermaid.happy_path.mermaid` + 一行 `mermaid.happy_path.omitted_summary` 说明已省去的异常/退回/改派/档案分支，让客户 5 秒看懂主流程），**紧接着再原样贴出完备流程图**（`mermaid.business_process`，便于核对全部异常、退回与作废细节）；
+   - **中大型多模块本体**：先呈现 **L1 鸟瞰**（`mermaid.module_overview` 模块依赖地图 + `mermaid.value_stream_overview` 价值流总览），再按需展开 **L2 缩放**——展开每条业务子流程时**先贴该子流程的乐观主干图**（`mermaid.process_flows[k].happy_path.mermaid` + `omitted_summary`），**紧接着原样贴出该子流程的完备流程图**（`mermaid.process_flows[k].mermaid`），并按需附 `mermaid.module_class_diagrams` 与 `mermaid.master_data_governance`，既保证极低认知负担又不漏任何边界规则。
 3. 结尾简洁提示下一步：① 演进或新建本体进入研发协作；② 对已有本体开展「真实客户黑盒实盘验收」；③ 直接进入 `oo-run` 开办业务。
 4. **运行态人员名录与视图切换（禁止把测试代码桩当人员、禁止用脚本绕过运行态网关）**：
    - 当用户询问“某岗位有哪些人”或要求“添加某岗位员工/外勤师傅”（如刘德华、刘亦菲、张三、李四）时，**不要去翻测试文件、也不要修改业务蓝图 `domain/`、更不要用 `python -c` 直写数据库**，而是直接通过 `openontology_m0` 的 `world_ops(op="list_actors" | "register_actor" | "update_actor" | "disable_actor")` 管理运行态人员名录（`ActorDirectory`）；
@@ -53,7 +53,7 @@ description: "OpenOntology v4 三阶段研发与实盘验收协作规程（Antig
    - 必须通过 `check_pim_gates`、`inspect_ontology`、`simulate_scenario`、`run_domain_tests`；
    - 若用户要求验证 `@sop` 协同闭环，调用 `run_brain_simulation`（基于 DeepSeek 跑真实内部 Role + 枚举外部异常分支）；
    - 返回 `inspect_ontology` 的完整确定性 Mermaid 文本与测试报告。
-2. Leader 收到后，立即向用户呈现**自然语言摘要 + 四段式确定性 Mermaid 图**，并明确请用户拍板两件事后**暂停等待**：
+2. Leader 收到后，立即向用户呈现**自然语言摘要 + 确定性蓝图全景**（含服务边界图、领域模型与状态流转图，以及**乐观主干图 + 省略分支说明 + 完备流程图**双视图原样呈现；多模块本体按 L1 鸟瞰 + L2 子流程双视图展开），并明确请用户拍板两件事后**暂停等待**：
    - 业务蓝图（业务对象与状态流转、业务服务、业务岗位、外部系统与协作者边界）是否确认？
    - 每个外部接口是先做离线内存模拟，还是接入指定真实系统（如飞书、老 ERP/CRM）？
 

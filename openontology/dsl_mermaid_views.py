@@ -1,7 +1,8 @@
 """Pure-PIM Advanced Mermaid Blueprint Views (RFC-0004 · ZERO SQLAlchemy / ZERO IO).
 
-Provides cognitive-scale projections for medium/large ontologies:
+Provides cognitive-scale projections for all ontologies:
 * ``is_sync_glue_action`` / ``is_master_only_action`` -- Deterministic denoising classifiers
+* ``render_happy_path``                               -- Deterministic optimistic main-trunk swimlane + omitted branches
 * ``render_master_data_governance``                   -- Dedicated master-data lifecycle view
 * ``render_value_stream_overview``                    -- L1 Role x Core Document bird's-eye (<= 12 nodes)
 * ``render_process_flows``                            -- L2 End-to-end scenario swimlanes (auto or @onto.flow)
@@ -11,6 +12,7 @@ Provides cognitive-scale projections for medium/large ontologies:
 
 from __future__ import annotations
 
+from collections import deque
 from typing import TYPE_CHECKING, Any, Mapping
 
 if TYPE_CHECKING:
@@ -559,11 +561,22 @@ def render_process_flows(
                     targets.add(ename)
         return targets
 
-    def _select_flow_actions(fd: Mapping[str, Any]) -> tuple[dict[str, "ActionSpec"], set[str], set[str]]:
+    def _role_allows_action(rname: str, aname: str, aspec: "ActionSpec") -> bool:
+        rspec = onto.roles.get(rname)
+        if rspec is None:
+            return False
+        if aname in rspec.allowed_actions or aspec.name in rspec.allowed_actions:
+            return True
+        return bool(aspec.roles and rname in aspec.roles)
+
+    def _select_flow_actions(
+        fd: Mapping[str, Any],
+    ) -> tuple[dict[str, "ActionSpec"], set[str], set[str], dict[str, str]]:
         f_ents = set(fd["entities"])
         f_primary = set(fd.get("primary_docs", fd["entities"]))
         f_hubs = set(fd.get("hub_docs", ()))
-        f_roles = set(fd.get("roles", ()))
+        f_roles = list(fd.get("roles", ()))
+        f_role_set = set(f_roles)
         expanded_ents = set(f_ents)
         for ename, ecls in non_wi_entities.items():
             if ename not in expanded_ents and any(t in f_ents for t in ecls.__oo_refs__.values()):
@@ -571,9 +584,14 @@ def render_process_flows(
                     expanded_ents.add(ename)
 
         selected: dict[str, "ActionSpec"] = {}
+        flow_lane: dict[str, str] = {}
         for aname, aspec in active_actions.items():
-            if f_roles and action_lane.get(aname) not in f_roles:
-                continue
+            eff_lane = action_lane.get(aname, "CORE_FLOW")
+            if f_role_set and eff_lane not in f_role_set:
+                matched_role = next((r for r in f_roles if _role_allows_action(r, aname, aspec)), None)
+                if matched_role is None:
+                    continue
+                eff_lane = matched_role
             sem = semantics.get(aname, {})
             touched = set(_action_primary_entities(aspec, sem, non_wi_entities))
             reqs = set(sem.get("requires", ()))
@@ -581,25 +599,29 @@ def render_process_flows(
             other_flow_docs = (touched & all_flow_primary_entities) - f_primary
             if touched & f_primary:
                 selected[aname] = aspec
+                flow_lane[aname] = eff_lane
             elif touched & expanded_ents:
                 if touched & f_hubs:
                     if (reqs & f_primary) or (aspec.entity_cls is not None and aspec.method_name in ("audit", "approve", "confirm", "complete", "settle")):
                         selected[aname] = aspec
+                        flow_lane[aname] = eff_lane
                 else:
                     selected[aname] = aspec
+                    flow_lane[aname] = eff_lane
             elif aspec.service_cls is not None and not other_flow_docs and ((reqs & f_primary) or (ref_tgts & f_primary)):
                 # Include core Service.@ops (e.g. review/approve/apply_receipt) operating on this flow's primary docs
                 selected[aname] = aspec
-        return selected, f_primary, expanded_ents
+                flow_lane[aname] = eff_lane
+        return selected, f_primary, expanded_ents, flow_lane
 
     # Compute role -> flows map across all flows for exact cross-flow attribution
-    preselected: dict[str, tuple[dict[str, "ActionSpec"], set[str], set[str]]] = {}
+    preselected: dict[str, tuple[dict[str, "ActionSpec"], set[str], set[str], dict[str, str]]] = {}
     role_to_flow_titles: dict[str, list[str]] = {}
     for fd in flow_defs:
-        sel, f_prim, exp_ents = _select_flow_actions(fd)
-        preselected[fd["name"]] = (sel, f_prim, exp_ents)
+        sel, f_prim, exp_ents, f_lane = _select_flow_actions(fd)
+        preselected[fd["name"]] = (sel, f_prim, exp_ents, f_lane)
         for aname in sel:
-            r = action_lane.get(aname)
+            r = f_lane.get(aname) or action_lane.get(aname)
             if r:
                 rb = role_to_flow_titles.setdefault(r, [])
                 if fd["title"] not in rb:
@@ -607,13 +629,15 @@ def render_process_flows(
 
     results: dict[str, dict[str, Any]] = {}
     for fd in flow_defs:
-        selected_actions, f_primary, expanded_ents = preselected[fd["name"]]
+        raw_flow_actions, f_primary, expanded_ents, flow_lane = preselected[fd["name"]]
+        effective_action_lane = {**action_lane, **flow_lane}
+        selected_actions = dict(raw_flow_actions)
         if not selected_actions:
             continue
 
         # Budget strict <= 15 total nodes (action nodes + external/hop receive nodes + optional start node)
         def _count_extra_nodes(acts: Mapping[str, "ActionSpec"]) -> int:
-            lanes_in_flow = {action_lane.get(a) for a in acts}
+            lanes_in_flow = {effective_action_lane.get(a) for a in acts}
             ext_tgts: set[str] = set()
             for a in acts:
                 ob_s = set(action_outbox_dispatches.get(a, []))
@@ -686,7 +710,7 @@ def render_process_flows(
 
         nids: dict[str, str] = {}
         for aname, aspec in selected_actions.items():
-            lid = action_lane.get(aname, "CORE_FLOW")
+            lid = effective_action_lane.get(aname, "CORE_FLOW")
             nid = _safe_id(onto, "FL_OP", aname)
             nids[aname] = nid
             sem = semantics.get(aname, {})
@@ -764,7 +788,7 @@ def render_process_flows(
         # 3. Async dispatches (WorkItem & Outbox) + accurate intra-flow vs cross-flow handoff
         lanes_with_actions: dict[str, list[str]] = {}
         for aname in selected_actions:
-            lanes_with_actions.setdefault(action_lane.get(aname, "CORE_FLOW"), []).append(aname)
+            lanes_with_actions.setdefault(effective_action_lane.get(aname, "CORE_FLOW"), []).append(aname)
         existing_lane_links: set[tuple[str, str]] = set()
         for ed in edges:
             parts = ed.strip().split()
@@ -861,6 +885,18 @@ def render_process_flows(
         lines.extend(edges)
 
         total_nodes = total_lane_nodes + (1 if has_start else 0)
+        flow_happy_path = render_happy_path(
+            onto,
+            active_actions=raw_flow_actions,
+            master_actions={},
+            all_semantics=semantics,
+            action_lane=effective_action_lane,
+            action_dispatches=action_dispatches,
+            action_outbox_dispatches=action_outbox_dispatches,
+            non_wi_entities=non_wi_entities,
+            scope_entities=expanded_ents,
+            include_master_in_omitted=False,
+        )
         results[fd["name"]] = {
             "title": fd["title"],
             "description": fd["description"],
@@ -868,6 +904,7 @@ def render_process_flows(
             "node_count": total_nodes,
             "edge_count": len(edges),
             "mermaid": "\n".join(lines),
+            "happy_path": flow_happy_path,
         }
 
     return results
@@ -1003,3 +1040,718 @@ def render_module_class_diagrams(
         out[mname] = "\n".join(dm)
 
     return out
+
+
+# =====================================================================
+# Deterministic Optimistic Main-Trunk (Happy-Path) Swimlane Projection
+# =====================================================================
+_NEG_STATE_TOKENS: tuple[str, ...] = (
+    "cancel",
+    "void",
+    "reject",
+    "abort",
+    "fail",
+    "denied",
+    "force_close",
+    "terminat",
+    "expir",
+    "revok",
+    "block",
+    "suspend",
+    "rolled_back",
+    "disput",
+    "forfeit",
+    "confiscat",
+    "overdue",
+    "delayed",
+    "breach",
+    "defaulted",
+    "escalat",
+    "penalt",
+)
+_ABORT_METHOD_TOKENS: tuple[str, ...] = (
+    "cancel",
+    "void",
+    "abort",
+    "force_close",
+    "reject",
+    "deny",
+    "withdraw",
+    "terminate",
+    "revoke",
+    "delete",
+    "remove",
+    "forfeit",
+    "mark_overdue",
+    "escalat",
+)
+_ROLLBACK_METHOD_TOKENS: tuple[str, ...] = (
+    "unaudit",
+    "unapprove",
+    "revert",
+    "rollback",
+    "return_to",
+    "reopen",
+    "undo",
+    "reverse",
+    "recall",
+    "release_back",
+)
+_EDIT_METHOD_TOKENS: tuple[str, ...] = (
+    "reassign",
+    "update_",
+    "edit_",
+    "modify_",
+    "revise_",
+    "adjust_",
+    "patch_",
+    "amend_",
+    "change_",
+    "correct_",
+)
+
+
+def _compute_positive_fsm_ranks(
+    ecls: type["Entity"],
+) -> tuple[str | None, dict[str, int], set[str], int]:
+    """Compute shortest positive hop distance from initial state on ``ecls.__oo_transitions__``."""
+    trans = ecls.__oo_transitions__ or {}
+    if not trans:
+        return None, {}, set(), 0
+    all_states: set[str] = set(trans.keys()) | {d for dsts in trans.values() for d in dsts}
+    neg_states: set[str] = {
+        s for s in all_states if any(tok in str(s).lower() for tok in _NEG_STATE_TOKENS)
+    }
+
+    st_field = ecls.__oo_fields__.get(ecls.__oo_status_field__)
+    default_st = st_field.default if (st_field is not None and isinstance(st_field.default, str)) else None
+    if default_st and default_st in all_states:
+        init_st = default_st
+    else:
+        in_deg: dict[str, int] = {s: 0 for s in all_states}
+        for src, dsts in trans.items():
+            for d in dsts:
+                if d != src:
+                    in_deg[d] = in_deg.get(d, 0) + 1
+        roots = [s for s in trans.keys() if in_deg.get(s, 0) == 0 and s not in neg_states]
+        init_st = roots[0] if roots else next(iter(trans.keys()))
+
+    dist: dict[str, int] = {init_st: 0}
+    q: deque[str] = deque([init_st])
+    while q:
+        cur = q.popleft()
+        for nxt in trans.get(cur, ()):
+            if nxt in neg_states or nxt in dist:
+                continue
+            dist[nxt] = dist[cur] + 1
+            q.append(nxt)
+    max_pos = max(dist.values()) if dist else 0
+    return init_st, dist, neg_states, max_pos
+
+
+def _is_master_or_ledger_only_action(
+    onto: "Ontology",
+    aspec: "ActionSpec",
+    sem: Mapping[str, Any],
+    non_wi_entities: Mapping[str, type["Entity"]],
+) -> bool:
+    """Return True iff every entity touched by ``aspec`` is ``master`` or ``ledger`` (no ``document``)."""
+    touched: set[str] = set()
+    if aspec.entity_cls is not None and aspec.entity_cls.__name__ in non_wi_entities:
+        touched.add(aspec.entity_cls.__name__)
+    for ename, _ in sem.get("creates", ()):
+        if ename in non_wi_entities:
+            touched.add(ename)
+    for ename, _, _ in sem.get("transitions", ()):
+        if ename in non_wi_entities:
+            touched.add(ename)
+    for ename, _ in sem.get("updates", ()):
+        if ename in non_wi_entities:
+            touched.add(ename)
+    if not touched:
+        return False
+    return all(onto.resolve_entity_kind(e) in ("master", "ledger") for e in touched)
+
+
+def _classify_happy_path_action(
+    onto: "Ontology",
+    aname: str,
+    aspec: "ActionSpec",
+    sem: Mapping[str, Any],
+    action_dispatches: Mapping[str, list[tuple[str, str]]],
+    non_wi_entities: Mapping[str, type["Entity"]],
+    fsm_info: Mapping[str, tuple[str | None, dict[str, int], set[str], int]],
+    *,
+    has_documents: bool,
+) -> tuple[bool, str | None]:
+    """Deterministically decide whether ``aspec`` belongs on the optimistic happy path.
+
+    Returns ``(keep, omitted_category_zh)``.
+    """
+    if has_documents and _is_master_or_ledger_only_action(onto, aspec, sem, non_wi_entities):
+        return False, "基础档案与台账维护"
+
+    stem = (aspec.method_name or aname.split(".")[-1]).lower()
+    creates = sem.get("creates", ())
+    transitions = sem.get("transitions", ())
+    updates = sem.get("updates", ())
+    dispatches = action_dispatches.get(aname, ())
+
+    # 1. Negative / abort / cancel / reject / force_close / overdue / escalation transitions
+    if transitions:
+        all_neg = True
+        for t_ent, _f_sts, t_st in transitions:
+            _, _, neg_s, _ = fsm_info.get(t_ent, (None, {}, set(), 0))
+            if t_st not in neg_s and not any(tok in str(t_st).lower() for tok in _NEG_STATE_TOKENS):
+                all_neg = False
+                break
+        if all_neg:
+            return False, "作废与异常分支"
+    elif not creates and any(tok in stem for tok in _ABORT_METHOD_TOKENS):
+        return False, "作废与异常分支"
+
+    # 2. Rollback / unaudit / revert / return-to-previous transitions
+    if transitions:
+        if any(tok in stem for tok in _ROLLBACK_METHOD_TOKENS):
+            return False, "退回与反审"
+        all_backward = True
+        has_checked = False
+        for t_ent, f_sts, t_st in transitions:
+            _, dist_m, neg_s, _ = fsm_info.get(t_ent, (None, {}, set(), 0))
+            if t_st in neg_s:
+                continue
+            valid_froms = [dist_m[f] for f in f_sts if f in dist_m]
+            if valid_froms and t_st in dist_m:
+                has_checked = True
+                if dist_m[t_st] >= min(valid_froms):
+                    all_backward = False
+                    break
+        if has_checked and all_backward:
+            return False, "退回与反审"
+    elif not creates and any(tok in stem for tok in _ROLLBACK_METHOD_TOKENS):
+        return False, "退回与反审"
+
+    # 3. Side edits, self-loops (e.g. reassign), and auxiliary-only dispatches
+    if not creates:
+        if transitions:
+            all_self_loop = all(bool(f_sts) and set(f_sts) == {t_st} for _, f_sts, t_st in transitions)
+            if all_self_loop or any(tok in stem for tok in ("reassign",)):
+                return False, "修改与改派"
+        else:
+            if any(tok in stem for tok in _EDIT_METHOD_TOKENS) or stem in ("update", "edit", "modify", "revise"):
+                return False, "修改与改派"
+            if dispatches:
+                return False, "可选协作分支"
+            # Preserve top-level / Service.@op progression actions that advance a document (e.g. complete_*, apply_*_receipt)
+            doc_touched = {
+                e for e in (set(sem.get("requires", ())) | {u[0] for u in updates})
+                if e in non_wi_entities and onto.resolve_entity_kind(e) == "document"
+            }
+            if doc_touched and any(
+                tok in stem
+                for tok in (
+                    "complete",
+                    "finish",
+                    "close",
+                    "deliver",
+                    "approve",
+                    "confirm",
+                    "audit",
+                    "settle",
+                    "fulfill",
+                    "apply",
+                    "receipt",
+                    "accept",
+                    "submit",
+                    "dispatch",
+                    "ship",
+                    "receive",
+                    "pay",
+                    "award",
+                    "publish",
+                    "start",
+                    "resolve",
+                )
+            ):
+                return True, None
+            return False, "修改与改派"
+
+    return True, None
+
+
+def _transitive_reduce(
+    nodes: list[str],
+    edges: list[tuple[str, str, str]],
+) -> list[tuple[str, str, str]]:
+    """Remove redundant shortcut edges (``-->`` and ``-.->|回执推进|``) when a longer directed path exists."""
+    adj: dict[str, set[str]] = {n: set() for n in nodes}
+    for u, _arrow, v in edges:
+        adj.setdefault(u, set()).add(v)
+
+    def _reachable_via_other_path(start: str, target: str) -> bool:
+        visited: set[str] = {start}
+        q: deque[str] = deque()
+        for nxt in adj.get(start, ()):
+            if nxt == target:
+                continue
+            visited.add(nxt)
+            q.append(nxt)
+        while q:
+            cur = q.popleft()
+            if cur == target:
+                return True
+            for nxt in adj.get(cur, ()):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    q.append(nxt)
+        return False
+
+    reduced: list[tuple[str, str, str]] = []
+    for u, arrow, v in edges:
+        if arrow in ("-->", "-.->|回执推进|") and _reachable_via_other_path(u, v):
+            continue
+        reduced.append((u, arrow, v))
+    return reduced
+
+
+def render_happy_path(
+    onto: "Ontology",
+    *,
+    active_actions: Mapping[str, "ActionSpec"],
+    master_actions: Mapping[str, "ActionSpec"],
+    all_semantics: Mapping[str, Mapping[str, Any]],
+    action_lane: Mapping[str, str],
+    action_dispatches: Mapping[str, list[tuple[str, str]]],
+    action_outbox_dispatches: Mapping[str, list[tuple[str, str]]],
+    non_wi_entities: Mapping[str, type["Entity"]],
+    scope_entities: set[str] | None = None,
+    include_master_in_omitted: bool = True,
+) -> dict[str, Any]:
+    """Render a deterministic, ultra-low-cognitive-load optimistic main-trunk swimlane flowchart.
+
+    Zero LLM hallucination:
+    * Automatically filters master-data CRUD, side edits/reassignments, rollbacks/unaudits, and cancel/reject branches.
+    * Connects document creation -> approval/submission -> downstream creation -> completion with transitive edge reduction.
+    * Emits external WorkItem dispatches and return-receipt progression arrows faithfully.
+    * Always reports an exact deterministic ``omitted_branches`` inventory alongside the diagram.
+    """
+    from .dsl_mermaid import FLOWCHART_INIT, _short_title_cjk, wrap_cjk
+
+    fsm_info: dict[str, tuple[str | None, dict[str, int], set[str], int]] = {
+        ename: _compute_positive_fsm_ranks(ecls)
+        for ename, ecls in non_wi_entities.items()
+        if ecls.__oo_transitions__
+    }
+    has_documents = any(onto.resolve_entity_kind(e) == "document" for e in non_wi_entities)
+
+    kept_actions: dict[str, "ActionSpec"] = {}
+    omitted_buckets: dict[str, list[str]] = {}
+
+    def _record_omit(cat: str, aspec: "ActionSpec", fallback: str) -> None:
+        lbl = _short_title_cjk(onto, aspec.description, fallback=fallback, max_cols=22)
+        bucket = omitted_buckets.setdefault(cat, [])
+        if lbl not in bucket:
+            bucket.append(lbl)
+
+    if include_master_in_omitted:
+        for mname, mspec in master_actions.items():
+            _record_omit("基础档案与台账维护", mspec, mname)
+
+    for aname, aspec in active_actions.items():
+        sem = all_semantics.get(aname, {})
+        keep, cat = _classify_happy_path_action(
+            onto,
+            aname,
+            aspec,
+            sem,
+            action_dispatches,
+            non_wi_entities,
+            fsm_info,
+            has_documents=has_documents,
+        )
+        if keep:
+            kept_actions[aname] = aspec
+        elif cat:
+            _record_omit(cat, aspec, aname)
+
+    # Graceful fallback if every action was filtered (e.g. pure WorkItem-only or master-only ontology)
+    if not kept_actions and active_actions:
+        kept_actions = dict(active_actions)
+        omitted_buckets = {}
+
+    if not kept_actions:
+        return {
+            "mermaid": "",
+            "node_count": 0,
+            "edge_count": 0,
+            "omitted_branches": [],
+            "omitted_summary": "",
+        }
+
+    eff_ents = scope_entities if scope_entities is not None else set(non_wi_entities.keys())
+
+    # Map actions to clean node IDs & swimlanes
+    lanes: dict[str, tuple[str, list[str], set[str]]] = {}
+
+    def _ensure_lane(lid: str) -> None:
+        if lid in lanes:
+            return
+        if lid == "PUB_SVC":
+            title = "⚡ 公开服务"
+        elif lid in onto.roles:
+            rs = onto.roles[lid]
+            icon = "💬" if rs.public else "👤"
+            title = f"{icon} {_short_title_cjk(onto, rs.description, fallback=lid, max_cols=18)}"
+        elif lid in onto.agent_interfaces:
+            as_a = onto.agent_interfaces[lid]
+            icon = "🏢" if as_a.trust == "organ" else ("🤝" if as_a.trust == "counterparty" else "🤖")
+            title = f"{icon} {_short_title_cjk(onto, as_a.description, fallback=lid, max_cols=18)}"
+        elif lid in onto.service_interfaces:
+            ss_i = onto.service_interfaces[lid]
+            title = f"🔌 {_short_title_cjk(onto, ss_i.description, fallback=lid, max_cols=18)}"
+        else:
+            title = f"⚙ {_short_title_cjk(onto, onto.description, fallback=onto.name, max_cols=18)}"
+        lanes[lid] = (title, [], set())
+
+    def _add_node(lid: str, nid: str, decl: str) -> None:
+        _ensure_lane(lid)
+        _, decls, seen = lanes[lid]
+        if nid not in seen:
+            seen.add(nid)
+            decls.append(decl)
+
+    nids: dict[str, str] = {}
+    node_decls: dict[str, tuple[str, str]] = {}
+    for aname, aspec in kept_actions.items():
+        lid = action_lane.get(aname, "CORE_FLOW")
+        nid = _safe_id(onto, "HP_OP", aname)
+        nids[aname] = nid
+        sem = all_semantics.get(aname, {})
+        title = wrap_cjk(_short_title_cjk(onto, aspec.description, fallback=aname, max_cols=28), max_cols=24, max_lines=2)
+        sub = ""
+        # Pick the primary positive transition label for clean node subtitle
+        pos_trans = [
+            (t_ent, f_sts, t_st)
+            for t_ent, f_sts, t_st in sem.get("transitions", ())
+            if t_st not in fsm_info.get(t_ent, (None, {}, set(), 0))[2]
+        ]
+        if pos_trans:
+            # Prefer non-pending optimistic target state when an action can either straight-through approve or wait
+            best_tr = next(
+                (tr for tr in pos_trans if "pending" not in str(tr[2]).lower() and "wait" not in str(tr[2]).lower()),
+                pos_trans[0],
+            )
+            t_ent, f_sts, t_st = best_tr
+            t_cls = non_wi_entities.get(t_ent)
+            t_zh = onto._mm_state_label(t_st, t_cls)
+            pos_froms = [f for f in f_sts if f not in fsm_info.get(t_ent, (None, {}, set(), 0))[2]]
+            if len(pos_froms) == 1:
+                sub = f"{onto._mm_state_label(pos_froms[0], t_cls)} → {t_zh}"
+            elif len(pos_froms) > 1:
+                # Pick highest-rank preceding state on the happy path for crisp linear readability
+                dist_m = fsm_info.get(t_ent, (None, {}, set(), 0))[1]
+                best_f = max(pos_froms, key=lambda s: dist_m.get(s, 0))
+                sub = f"{onto._mm_state_label(best_f, t_cls)} → {t_zh}"
+            else:
+                sub = f"→ {t_zh}"
+        elif sem.get("creates"):
+            c_ent, c_st = sem["creates"][0]
+            c_cls = non_wi_entities.get(c_ent)
+            if c_st:
+                sub = f"初始：{onto._mm_state_label(c_st, c_cls)}"
+        lbl = f"⚡ {title}" + (f"<br/>{sub}" if sub else "")
+        node_decls[nid] = (lid, f'{nid}["{lbl}"]')
+
+    raw_edges: list[tuple[str, str, str]] = []
+    seen_edges: set[tuple[str, str, str]] = set()
+
+    def _push_edge(u: str, arrow: str, v: str) -> None:
+        if u == v:
+            return
+        key = (u, arrow, v)
+        if key not in seen_edges:
+            seen_edges.add(key)
+            raw_edges.append(key)
+
+    # 1. Positive state producer -> consumer edges on each document
+    producers: dict[tuple[str, str], list[str]] = {}
+    consumers: dict[tuple[str, str], list[str]] = {}
+    doc_ready_actions: dict[str, list[str]] = {}
+    doc_creators: dict[str, list[str]] = {}
+
+    for aname in kept_actions:
+        sem = all_semantics.get(aname, {})
+        for c_ent, init_st in sem.get("creates", ()):
+            if c_ent in eff_ents:
+                doc_creators.setdefault(c_ent, []).append(aname)
+                if init_st:
+                    producers.setdefault((c_ent, init_st), []).append(aname)
+        for t_ent, f_sts, t_st in sem.get("transitions", ()):
+            if t_ent not in eff_ents:
+                continue
+            _, dist_m, neg_s, _ = fsm_info.get(t_ent, (None, {}, set(), 0))
+            if t_st in neg_s:
+                continue
+            producers.setdefault((t_ent, t_st), []).append(aname)
+            for f_st in f_sts:
+                if f_st not in neg_s:
+                    consumers.setdefault((t_ent, f_st), []).append(aname)
+            # Track forward-advancing actions on t_ent so downstream doc creators link AFTER approval/submission
+            if dist_m.get(t_st, 0) >= 1:
+                doc_ready_actions.setdefault(t_ent, []).append(aname)
+
+    # Identify external async dispatches so dispatch -> waiting_state -> receipt_action routes cleanly via external lane!
+    external_dispatch_by_action: dict[str, list[tuple[str, str, bool]]] = {}
+    for aname in kept_actions:
+        ob_set = set(action_outbox_dispatches.get(aname, []))
+        for tgt, op_lbl in action_dispatches.get(aname, ()):
+            is_ob = (tgt, op_lbl) in ob_set
+            if tgt in onto.agent_interfaces:
+                external_dispatch_by_action.setdefault(aname, []).append((tgt, op_lbl, False))
+            elif tgt in onto.service_interfaces and is_ob:
+                external_dispatch_by_action.setdefault(aname, []).append((tgt, op_lbl, True))
+
+    routed_via_external: set[tuple[str, str]] = set()
+    ext_recv_nodes: dict[str, tuple[str, str]] = {}
+
+    for (ent_n, st), prods in producers.items():
+        _, dist_m, _, _ = fsm_info.get(ent_n, (None, {}, set(), 0))
+        for pr in prods:
+            for co in consumers.get((ent_n, st), ()):
+                if pr == co:
+                    continue
+                # Ensure strictly forward or equal-rank non-cycling progress (avoid loop back to creator)
+                co_sem = all_semantics.get(co, {})
+                co_targets = [
+                    t_st
+                    for te, f_sts, t_st in co_sem.get("transitions", ())
+                    if te == ent_n and st in f_sts and t_st not in fsm_info.get(ent_n, (None, {}, set(), 0))[2]
+                ]
+                if not co_targets:
+                    continue
+                if all(dist_m.get(ct, 0) < dist_m.get(st, 0) for ct in co_targets):
+                    continue
+                # If pr dispatched to an external AgentInterface, route pr ==> ext -.-> co instead of direct pr --> co
+                ext_list = external_dispatch_by_action.get(pr, [])
+                agent_tgts = [(t, op_l) for t, op_l, is_ob in ext_list if not is_ob]
+                if agent_tgts:
+                    for tgt, op_l in agent_tgts:
+                        rnid = _safe_id(onto, "HP_RECV", tgt)
+                        as_a = onto.agent_interfaces[tgt]
+                        icon = "🏢" if as_a.trust == "organ" else "🤖"
+                        disp = _short_title_cjk(onto, as_a.description, fallback=tgt, max_cols=16)
+                        ext_recv_nodes[rnid] = (tgt, f'{rnid}["{icon} {disp}"]')
+                        _push_edge(nids[pr], "==>|异步派单|", rnid)
+                        _push_edge(rnid, "-.->|回执推进|", nids[co])
+                        routed_via_external.add((pr, co))
+                else:
+                    _push_edge(nids[pr], "-->", nids[co])
+
+    # Emit any remaining external dispatches that didn't have an explicit continuation action
+    for pr, ext_list in external_dispatch_by_action.items():
+        for tgt, op_l, is_ob in ext_list:
+            rnid = _safe_id(onto, "HP_RECV", tgt)
+            if not is_ob and tgt in onto.agent_interfaces:
+                if rnid not in ext_recv_nodes:
+                    as_a = onto.agent_interfaces[tgt]
+                    icon = "🏢" if as_a.trust == "organ" else "🤖"
+                    disp = _short_title_cjk(onto, as_a.description, fallback=tgt, max_cols=16)
+                    ext_recv_nodes[rnid] = (tgt, f'{rnid}["{icon} {disp}"]')
+                _push_edge(nids[pr], "==>|异步派单|", rnid)
+            elif is_ob and tgt in onto.service_interfaces:
+                if rnid not in ext_recv_nodes:
+                    ss_i = onto.service_interfaces[tgt]
+                    disp = _short_title_cjk(onto, ss_i.description, fallback=tgt, max_cols=16)
+                    ext_recv_nodes[rnid] = (tgt, f'{rnid}["🔌 {disp}"]')
+                _push_edge(nids[pr], "==>|异步外发|", rnid)
+
+    # 2. Upstream document -> downstream document creator / progression links
+    def _required_ref_targets_of(aspec: "ActionSpec") -> set[str]:
+        tgts: set[str] = set()
+        if aspec.params_model is None:
+            return tgts
+        for pname, finfo in aspec.params_model.model_fields.items():
+            if not finfo.is_required():
+                continue
+            for meta in getattr(finfo, "metadata", ()) or ():
+                t = getattr(meta, "target", None)
+                if t is not None:
+                    tn = t.__name__ if isinstance(t, type) else str(t)
+                    if tn in eff_ents:
+                        tgts.add(tn)
+            for en, ec in non_wi_entities.items():
+                if en in eff_ents and pname == ec.__oo_pk__:
+                    tgts.add(en)
+        return tgts
+
+    def _effective_req_docs(
+        aspec: "ActionSpec",
+        sem: Mapping[str, Any],
+        created_here: set[str],
+    ) -> set[str]:
+        """Resolve upstream document dependencies while ignoring cross-module optional Ref links."""
+        opt_cross_mod: set[str] = set()
+        if scope_entities is None and created_here and aspec.params_model is not None and onto.entity_modules:
+            created_mods = {onto.entity_modules.get(c) for c in created_here if onto.entity_modules.get(c)}
+            if created_mods:
+                for _pname, finfo in aspec.params_model.model_fields.items():
+                    if finfo.is_required():
+                        continue
+                    for meta in getattr(finfo, "metadata", ()) or ():
+                        t = getattr(meta, "target", None)
+                        if t is not None:
+                            tn = t.__name__ if isinstance(t, type) else str(t)
+                            t_mod = onto.entity_modules.get(tn)
+                            if t_mod and t_mod not in created_mods:
+                                opt_cross_mod.add(tn)
+        return ((set(sem.get("requires", ())) - opt_cross_mod) | _required_ref_targets_of(aspec)) & eff_ents
+
+    for aname, aspec in kept_actions.items():
+        sem = all_semantics.get(aname, {})
+        created_here = {c for c, _ in sem.get("creates", ())}
+        req_docs = _effective_req_docs(aspec, sem, created_here)
+
+        if created_here:
+            for up_doc in req_docs:
+                if up_doc in created_here or onto.resolve_entity_kind(up_doc) in ("master", "ledger"):
+                    continue
+                # Prefer linking from the upstream doc's forward approval/submit actions rather than raw draft creation
+                up_sources = [a for a in doc_ready_actions.get(up_doc, ()) if a != aname]
+                if not up_sources:
+                    up_sources = [a for a in doc_creators.get(up_doc, ()) if a != aname]
+                for src_act in up_sources:
+                    if any(u == nids[aname] and v == nids[src_act] for u, _, v in raw_edges):
+                        continue
+                    _push_edge(nids[src_act], "-->", nids[aname])
+        elif not sem.get("transitions"):
+            # Top-level / Service.@op progression action (e.g. complete_delivery / apply_approval_receipt)
+            # Link from the action's required document creator/ready step (or external organ if it is a receipt handler)
+            stem_low = (aspec.method_name or aname.split(".")[-1]).lower()
+            is_receipt_handler = any(tok in stem_low for tok in ("receipt", "callback", "apply_approval"))
+            linked_ext = False
+            if is_receipt_handler and ext_recv_nodes:
+                for rnid in ext_recv_nodes:
+                    _push_edge(rnid, "-.->|回执推进|", nids[aname])
+                    linked_ext = True
+            for up_doc in req_docs:
+                if onto.resolve_entity_kind(up_doc) in ("master", "ledger"):
+                    continue
+                if linked_ext:
+                    # Also connect downstream doc creators of up_doc AFTER this receipt handler,
+                    # strictly forbidding cycles back into creators of any doc handled by this receipt.
+                    for other_a, other_spec in kept_actions.items():
+                        if other_a == aname:
+                            continue
+                        other_sem = all_semantics.get(other_a, {})
+                        other_created = {c for c, _ in other_sem.get("creates", ())}
+                        if not other_created or (other_created & req_docs):
+                            continue
+                        other_reqs = _effective_req_docs(other_spec, other_sem, other_created)
+                        if up_doc in other_reqs:
+                            _push_edge(nids[aname], "-->", nids[other_a])
+                    continue
+                up_sources = [a for a in doc_creators.get(up_doc, ()) if a != aname]
+                if not up_sources:
+                    up_sources = [a for a in doc_ready_actions.get(up_doc, ()) if a != aname]
+                for src_act in up_sources:
+                    if any(u == nids[aname] and v == nids[src_act] for u, _, v in raw_edges):
+                        continue
+                    _push_edge(nids[src_act], "-->", nids[aname])
+
+    # 3. Transitive reduction to eliminate redundant shortcut edges (keeps happy path crisp and linear!)
+    all_node_ids = list(node_decls.keys()) + list(ext_recv_nodes.keys())
+    reduced_edges = _transitive_reduce(all_node_ids, raw_edges)
+
+    # Topological order of nodes for chronological swimlane & node layout
+    in_deg: dict[str, int] = {nid: 0 for nid in all_node_ids}
+    out_deg: dict[str, int] = {nid: 0 for nid in all_node_ids}
+    adj_order: dict[str, list[str]] = {nid: [] for nid in all_node_ids}
+    for u, _arrow, v in reduced_edges:
+        if u in out_deg:
+            out_deg[u] += 1
+        if v in in_deg:
+            in_deg[v] += 1
+        if u in adj_order:
+            adj_order[u].append(v)
+
+    topo_order: list[str] = []
+    q_topo: deque[str] = deque([nid for nid in all_node_ids if in_deg[nid] == 0])
+    rem_in = dict(in_deg)
+    while q_topo:
+        cur = q_topo.popleft()
+        topo_order.append(cur)
+        for nxt in adj_order.get(cur, ()):
+            rem_in[nxt] -= 1
+            if rem_in[nxt] == 0:
+                q_topo.append(nxt)
+    for nid in all_node_ids:
+        if nid not in topo_order:
+            topo_order.append(nid)
+
+    # Populate swimlanes in chronological topological order
+    for nid in topo_order:
+        if nid in node_decls:
+            lid, decl = node_decls[nid]
+            _add_node(lid, nid, decl)
+        elif nid in ext_recv_nodes:
+            lid, decl = ext_recv_nodes[nid]
+            _add_node(lid, nid, decl)
+
+    non_empty_lanes = [lid for lid, (_, decls, _) in lanes.items() if decls]
+    roots = [nid for nid in topo_order if nid in node_decls and in_deg.get(nid, 0) == 0]
+    sinks = [nid for nid in topo_order if nid in node_decls and out_deg.get(nid, 0) == 0]
+    if not sinks:
+        sinks = [nid for nid in topo_order if out_deg.get(nid, 0) == 0]
+
+    total_inner_nodes = len(all_node_ids)
+    direction = "LR" if (len(non_empty_lanes) <= 3 and total_inner_nodes <= 10) else "TB"
+
+    lines: list[str] = [FLOWCHART_INIT, f"flowchart {direction}"]
+    final_edges: list[str] = [f"    {u} {arrow} {v}" for u, arrow, v in reduced_edges]
+    extra_markers = 0
+    if roots:
+        lines.append('    HP_START(("● 开始"))')
+        extra_markers += 1
+        for rn in roots[:6]:
+            final_edges.insert(0, f"    HP_START --> {rn}")
+
+    for lid in non_empty_lanes:
+        title, decls, _ = lanes[lid]
+        lines.append(f'    subgraph {_safe_id(onto, "HP_LANE", lid)}["{title}"]')
+        for d in decls:
+            lines.append(f"        {d}")
+        lines.append("    end")
+
+    if sinks:
+        lines.append('    HP_END(("● 结束"))')
+        extra_markers += 1
+        for sn in sinks[:6]:
+            final_edges.append(f"    {sn} --> HP_END")
+
+    lines.extend(final_edges)
+    if sinks:
+        lines.append("    classDef hpEndNode stroke-width:3px;")
+        lines.append("    class HP_END hpEndNode;")
+
+    cat_order = ("修改与改派", "退回与反审", "作废与异常分支", "可选协作分支", "基础档案与台账维护")
+    omitted_list: list[dict[str, Any]] = []
+    for cat in cat_order:
+        acts = omitted_buckets.get(cat)
+        if acts:
+            omitted_list.append({"category": cat, "actions": acts})
+    for cat, acts in omitted_buckets.items():
+        if cat not in cat_order and acts:
+            omitted_list.append({"category": cat, "actions": acts})
+
+    omitted_summary = (
+        "已省略非主干分支：" + "；".join(f"{it['category']}（{'、'.join(it['actions'])}）" for it in omitted_list)
+        if omitted_list
+        else ""
+    )
+    return {
+        "mermaid": "\n".join(lines),
+        "node_count": total_inner_nodes + extra_markers,
+        "edge_count": len(final_edges),
+        "omitted_branches": omitted_list,
+        "omitted_summary": omitted_summary,
+    }
