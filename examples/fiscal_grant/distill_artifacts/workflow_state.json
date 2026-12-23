@@ -1,0 +1,6 @@
+{
+  "slug": "fiscal_grant",
+  "stage": "STAGE_B_DONE",
+  "domain_file": "/Users/guci/work/openontology_v2/examples/fiscal_grant/domain/fiscal_grant_domain.py",
+  "runtime_file": "/Users/guci/work/openontology_v2/examples/fiscal_grant/runtime/fiscal_grant_runtime.py"
+}

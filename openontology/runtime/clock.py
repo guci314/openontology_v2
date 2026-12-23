@@ -227,12 +227,49 @@ class Clock:
             delta = delta + timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
         return self.advance_to(self.now + delta)
 
-    def sync_wall_clock(self, now: datetime | None = None) -> list[ActionResult]:
-        """Catch logical time up to current wall-clock time (never moves backwards)."""
-        target = now or datetime.now(timezone.utc)
-        if target <= self.now:
+    def _normalize_to_clock_tz(self, dt: datetime) -> datetime:
+        """Align ``dt`` timezone awareness to match ``self.now`` so comparisons never raise TypeError."""
+        if self.now.tzinfo is None:
+            if dt.tzinfo is not None:
+                return dt.astimezone(timezone.utc).replace(tzinfo=None)
+            return dt
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(self.now.tzinfo)
+
+    def sync_wall_clock(self, now: datetime | None = None, *, persist: bool = True) -> list[ActionResult]:
+        """Catch logical time up to current wall-clock time and persisted multi-worker watermark (monotonic).
+
+        Re-reads ``clock_now`` from ``ontology_registry`` so long-lived sibling worker processes sharing
+        the same SQLite database never emit timestamps earlier than another worker's committed writes.
+        Pass ``persist=False`` for read-only previews (e.g. ``dry_run``) to align ``self.now`` in memory
+        without writing to SQLite or firing scheduled jobs.
+        """
+        saved = self._load_persisted_state()
+        persisted_now: datetime | None = None
+        if saved:
+            if saved.get("clock_now"):
+                try:
+                    persisted_now = self._normalize_to_clock_tz(datetime.fromisoformat(str(saved["clock_now"])))
+                except ValueError:
+                    persisted_now = None
+            if isinstance(saved.get("jobs"), dict):
+                self._saved_jobs = {str(k): dict(v) for k, v in saved["jobs"].items() if isinstance(v, dict)}
+
+        wall_target = self._normalize_to_clock_tz(now or datetime.now(timezone.utc))
+        effective_target = max(self.now, wall_target)
+        if persisted_now is not None and persisted_now > effective_target:
+            effective_target = persisted_now
+
+        if not persist:
+            self.now = effective_target
             return []
-        return self.advance_to(target)
+
+        if effective_target > self.now:
+            return self.advance_to(effective_target)
+        if persisted_now is None or persisted_now < self.now:
+            self._persist_state()
+        return []
 
     def status(self) -> dict[str, Any]:
         """Return deterministic snapshot of current logical time and scheduled jobs."""

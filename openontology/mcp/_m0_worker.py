@@ -275,7 +275,7 @@ class M0SessionWorker:
         return out
 
     def _all_state_labels_map(self) -> dict[str, str]:
-        out: dict[str, str] = {}
+        out: dict[str, str] = dict(getattr(WorkItem, "__oo_state_labels__", {}) or {})
         for ecls in self.runtime.ontology.entities.values():
             for st, lbl in getattr(ecls, "__oo_state_labels__", {}).items():
                 if st not in out and lbl:
@@ -472,6 +472,11 @@ class M0SessionWorker:
                     if desc:
                         labels[str(rk)] = desc
         return labels
+
+    def _sync_live_clock(self, *, persist: bool) -> None:
+        """Align live worker clock with wall-clock and cross-process persisted watermark (sandbox untouched)."""
+        if self.mode == "live":
+            self.runtime.clock.sync_wall_clock(persist=persist)
 
     def _card_clock_now(self) -> str:
         """Return live wall-clock time (never behind entity created_at) or deterministic sandbox clock."""
@@ -1910,6 +1915,7 @@ class M0SessionWorker:
                         code="PARAMS_HASH_MISMATCH",
                     )
             before_n = len(self.runtime.dispatch_log)
+            self._sync_live_clock(persist=True)
             if self.surface == "public" and self.gateway is not None:
                 aspec_pub = self.runtime.ontology.actions.get(action_name)
                 assert aspec_pub is not None and aspec_pub.service_cls is not None
@@ -2030,6 +2036,7 @@ class M0SessionWorker:
         action_params = self._fill_auto_id_params(action_name, action_params)
         try:
             self._assert_public_action_allowed(action_name)
+            self._sync_live_clock(persist=False)
             res = self.sdk.actions.dry_run(action_name, **action_params)
         except Exception as exc:
             if self.emit_cards:
@@ -2260,6 +2267,8 @@ class M0SessionWorker:
                     f"WorkItem {item_id!r} does not belong to Mailbox target {self.actor.role!r}",
                     code="PERMISSION_DENIED",
                 )
+        if op in ("start", "release", "complete", "reject", "cancel"):
+            self._sync_live_clock(persist=True)
         if op == "start":
             res = self.sdk.work_items.start(item_id)
             out_s: dict[str, Any] = {"result": res.model_dump(mode="json")}

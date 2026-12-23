@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -273,7 +274,7 @@ def test_resolve_simulation_model_prefers_deepseek_when_key_present(monkeypatch:
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
 
     model = resolve_simulation_model()
-    assert model.model == "deepseek-chat"
+    assert model.model == "deepseek-flash"
     assert "api.deepseek.com" in str(model._client.base_url)
 
 
@@ -287,11 +288,27 @@ def test_antigravity_plugin_bundle_manifest_and_skills() -> None:
     for key in ("builder", "fde", "m0"):
         assert mcp_cfg["mcpServers"][key]["args"] == ["-m", "openontology.mcp", key]
 
-    for skill_name in ("oo-builder", "oo-fde", "oo-run", "oo-team"):
+    for skill_name in ("oo-builder", "oo-fde", "oo-run", "oo-team", "oo-distill"):
         skill_file = PLUGIN_DIR / "skills" / skill_name / "SKILL.md"
         assert skill_file.is_file(), f"Missing {skill_file}"
         text = skill_file.read_text(encoding="utf-8")
         assert f"name: {skill_name}" in text
+
+    distill_wf = PLUGIN_DIR / "skills" / "oo-distill" / "scripts" / "distill_and_accept.py"
+    assert distill_wf.is_file(), f"Missing workflow script {distill_wf}"
+    wf_src = distill_wf.read_text(encoding="utf-8")
+    # Verify valid Python syntax including top-level await used by run_workflow
+    compile(wf_src, str(distill_wf), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+    # Ratchet: with_budget must never receive a default-arg lambda (with_budget injects _BudgetScope into 1-arg callables)
+    wf_tree = ast.parse(wf_src, type_comments=False)
+    for node in ast.walk(wf_tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "with_budget":
+            arg0 = node.args[0]
+            assert not (isinstance(arg0, ast.Lambda) and len(arg0.args.args) > 0), (
+                "with_budget callable must be 0-arg or explicitly accept scope, never default-arg lambda"
+            )
+    assert "SIGN_OFF" in wf_src and "PLATFORM_DEFECT_ESCALATION" in wf_src
+    assert 'type_name="research"' in wf_src
 
     assert (PLUGIN_DIR / "rules" / "AGENTS.md").is_file()
 
@@ -674,3 +691,85 @@ def test_bidirectional_focus_sync_seq_and_get_workbench_focus(tmp_path: Path) ->
         assert echo["data"]["unchanged"] is True
     finally:
         srv.session_manager.close_all()  # type: ignore[attr-defined]
+
+
+def test_cross_worker_live_clock_monotonic_sync_and_generic_timestamp_diff_hash(tmp_path: Path) -> None:
+    """Ratchet: sibling live workers sharing one SQLite DB must sync wall-clock monotonically without breaking TOCTOU."""
+    from datetime import datetime, timedelta, timezone
+    from typing import ClassVar
+
+    from openontology.dsl import Entity, EntityDiff, Ontology, WorkItem, compute_diff_hash, field
+    from openontology.runtime.engine import OntologyRuntime
+
+    onto = Ontology("clock_sync_demo", description="跨进程时钟同步测试")
+
+    @onto.entity
+    class CustomCase(Entity):
+        __state_labels__: ClassVar[dict[str, str]] = {"OPEN": "自定义开启态", "DONE": "已完成"}
+        case_id: str = field(primary_key=True)
+        status: str = field(default="OPEN")
+
+    @onto.entity
+    class ReviewWorkItem(WorkItem):
+        pass
+
+    # 1. WorkItem base & subclasses inherit Chinese __state_labels__ and never collide with unrelated OPEN
+    assert WorkItem.__oo_state_labels__["OPEN"] == "待处理"
+    assert ReviewWorkItem.__oo_state_labels__["OPEN"] == "待处理"
+    assert ReviewWorkItem.__oo_state_labels__["COMPLETED"] == "已完成"
+
+    # 2. Cross-runtime shared SQLite watermark prevents worker A from travelling backwards behind worker B
+    db_url = f"sqlite:///{tmp_path / 'shared_clock.sqlite3'}"
+    t0 = datetime(2026, 6, 1, 10, 0, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(minutes=5)
+    t2 = t0 + timedelta(minutes=12)
+
+    rt_a = OntologyRuntime(onto, db_url=db_url, auto_dispatch=False)
+    rt_a.clock.now = t0
+    rt_b = OntologyRuntime(onto, db_url=db_url, auto_dispatch=False)
+    rt_b.clock.now = t1
+
+    # Worker B advances and persists watermark to T2
+    rt_b.clock.sync_wall_clock(now=t2, persist=True)
+    assert rt_b.clock.now == t2
+
+    # Worker A dry-run (persist=False) catches up to persisted T2 even if passed an older wall clock T1
+    rt_a.clock.sync_wall_clock(now=t1, persist=False)
+    assert rt_a.clock.now == t2
+
+    # Worker A commit (persist=True) stays >= T2 and advances when wall clock moves to T2 + 10s
+    t3 = t2 + timedelta(seconds=10)
+    rt_a.clock.sync_wall_clock(now=t3, persist=True)
+    assert rt_a.clock.now == t3
+
+    # 3. Generic *_at ISO timestamps auto-stamped between dry_run and commit do not false-trip diff_hash
+    d1 = [
+        EntityDiff(
+            entity_type="Payment",
+            entity_id="P-1",
+            op="UPDATE",
+            before={"status": "PENDING", "disbursed_at": None},
+            after={"status": "PAID", "disbursed_at": t2.isoformat()},
+        )
+    ]
+    d2 = [
+        EntityDiff(
+            entity_type="Payment",
+            entity_id="P-1",
+            op="UPDATE",
+            before={"status": "PENDING", "disbursed_at": None},
+            after={"status": "PAID", "disbursed_at": t3.isoformat()},
+        )
+    ]
+    assert compute_diff_hash(d1) == compute_diff_hash(d2)
+    # Concurrent drift on before state MUST still flip the TOCTOU hash!
+    d3 = [
+        EntityDiff(
+            entity_type="Payment",
+            entity_id="P-1",
+            op="UPDATE",
+            before={"status": "CANCELLED", "disbursed_at": None},
+            after={"status": "PAID", "disbursed_at": t3.isoformat()},
+        )
+    ]
+    assert compute_diff_hash(d1) != compute_diff_hash(d3)

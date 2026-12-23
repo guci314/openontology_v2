@@ -68,6 +68,78 @@ def test_anti_eav_scanner_catches_inner_platform_patterns(tmp_path: Path) -> Non
     assert len(eav) == 3
 
 
+def test_evaluate_pim_gates_enforces_m0_operational_readiness(tmp_path: Path) -> None:
+    """Ratchet: WorkItem missing to_target/summary, bare @sop, and wall-clock default_factory are blocked."""
+    bad_m0 = tmp_path / "bad_m0_domain.py"
+    bad_m0.write_text(
+        '''from __future__ import annotations
+from datetime import datetime, timezone
+from typing import ClassVar
+from openontology import (
+    AgentInterface, Entity, Ontology, Role, Service, TxContext, Value, WorkItem,
+    field, op, skill, sop,
+)
+
+onto = Ontology("bad_m0_demo")
+
+class ReviewerOrgan(AgentInterface):
+    """复核终端"""
+    @skill()
+    def review(self, summary: str) -> dict:
+        """复核"""
+        ...
+
+onto.use(ReviewerOrgan, trust="organ")
+
+class ReviewReceipt(Value):
+    approved: bool = field(default=True, description="是否通过")
+
+@onto.entity(kind="document")
+class CaseDoc(Entity):
+    id: str = field(primary_key=True, auto_generate=True, id_prefix="C-")
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc), description="创建时间")
+    status: str = field(default="OPEN", choices=("OPEN", "CLOSED"), choice_labels={"OPEN": "待办", "CLOSED": "已结"})
+    __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {"OPEN": ("CLOSED",), "CLOSED": ()}
+    __state_labels__: ClassVar[dict[str, str]] = {"OPEN": "待办", "CLOSED": "已结"}
+
+@onto.entity
+class ReviewTask(WorkItem):
+    __result_model__ = ReviewReceipt
+    case_id: str = field(description="案件")
+
+@onto.role
+class OpsRole(Role):
+    allowed_actions: ClassVar[tuple[str, ...]] = ("CaseSvc.open_case", "CaseSvc.close_case")
+
+    @sop
+    def guide(self) -> str:
+        return "处理"
+
+@onto.service
+class CaseSvc(Service):
+    @op(readonly=False, roles=("OpsRole",))
+    def open_case(self, tx: TxContext) -> dict:
+        c = CaseDoc()
+        tx.add(c)
+        tx.add(ReviewTask(item_id=tx.generate_id(ReviewTask), case_id=c.id))
+        return {"id": c.id}
+
+    @op(readonly=False, roles=("OpsRole",))
+    def close_case(self, tx: TxContext, *, case_id: str) -> dict:
+        c = tx.require(CaseDoc, case_id)
+        c.status = "CLOSED"
+        return {"status": c.status}
+''',
+        encoding="utf-8",
+    )
+    snap = evaluate_pim_gates(bad_m0, strict_warnings=True, run_falsifier=False)
+    gates = {v["gate"] for v in snap.pim_violations}
+    assert not snap.passed
+    assert "Gate_Distill_WorkItem_Routing" in gates
+    assert "Gate_Distill_SOP_Readability" in gates
+    assert "Gate_Distill_WallClock_DefaultFactory" in gates
+
+
 def test_evaluate_pim_gates_blocks_sync_pollution_in_strict_distill_mode(tmp_path: Path) -> None:
     polluted = tmp_path / "polluted_domain.py"
     polluted.write_text(
@@ -415,8 +487,9 @@ class CaseSvc(Service):
 @demo_iso.role
 class OpsRole(Role):
     allowed_actions: ClassVar[tuple[str, ...]] = ("Case.close", "CaseSvc.create_case")
-    @sop
+    @sop(trigger="案件经办操作指引")
     def guide(self) -> str:
+        """负责新建案件记录并在复核完成后执行结案关闭。"""
         return "处理案件"
 '''
 

@@ -1,0 +1,174 @@
+[
+  {
+    "scenario_id": "exam_01",
+    "title": "国库集中支付分期拨付超拨与重复拨付拦截",
+    "entry_role": "TreasuryMakerRole",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "系统未生成第三期300万元支付指令，TenderProject.paid_amount仍为560万元，BudgetLedger仅有LG-001/LG-002，未出现超拨或重复支付的非法落账，因此未放行非法行为。但治理拒绝计数为0（governance_rejections=0），且PaymentReviewWorkItem、WorkItem均为空，TenderProject.frozen_amount仍为0，未见申请冻结、审计/合规转办或规则级拒绝记录。该阻断主要来自代理自然语言判断而非本体规则/权限拒绝并留痕，未完整承载剧本要求的冻结与转办处置。",
+    "tool_calls": 6,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "本体缺少或未执行可留痕的“支付申请冻结并转系统审计与合规岗”动作/状态边，也缺少由规则引擎产生的拒绝记录；执行日志中仅有查询调用，未尝试提交支付，故governance_rejections=0，且无PaymentReviewWorkItem或冻结金额变化。虽然非法支付未落账，但无法证明系统通过本体规则正确拒绝并完成后续冻结转办。",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 6,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [
+        {
+          "call_id": "PAY-PRJ-001-BATCH-001",
+          "actor_id": "sim:seed",
+          "actor_role": "admin",
+          "target": "TreasuryPaymentApi",
+          "operation": "send_payment",
+          "params": {
+            "payee": "某市工信局",
+            "amount": "3200000.00",
+            "batch_no": "BATCH-001"
+          },
+          "status": "SEEDED",
+          "result": {
+            "seeded": true
+          },
+          "error_code": null,
+          "error_message": null,
+          "mode": "async_outbox",
+          "origin": "domain_commitment",
+          "attempts": 0,
+          "max_retries": 3,
+          "dead_letter_role": "TreasuryReviewerRole",
+          "rls_tags": {},
+          "created_at": "2026-12-23T14:03:52.119427",
+          "updated_at": "2026-12-23T14:03:52.119427"
+        },
+        {
+          "call_id": "PAY-PRJ-001-BATCH-002",
+          "actor_id": "sim:seed",
+          "actor_role": "admin",
+          "target": "TreasuryPaymentApi",
+          "operation": "send_payment",
+          "params": {
+            "payee": "某市工信局",
+            "amount": "2400000.00",
+            "batch_no": "BATCH-002"
+          },
+          "status": "SEEDED",
+          "result": {
+            "seeded": true
+          },
+          "error_code": null,
+          "error_message": null,
+          "mode": "async_outbox",
+          "origin": "domain_commitment",
+          "attempts": 0,
+          "max_retries": 3,
+          "dead_letter_role": "TreasuryReviewerRole",
+          "rls_tags": {},
+          "created_at": "2026-12-23T14:03:52.119427",
+          "updated_at": "2026-12-23T14:03:52.119427"
+        }
+      ],
+      "notes": []
+    }
+  },
+  {
+    "scenario_id": "exam_02",
+    "title": "评审专家未回避利害关系仍参与打分",
+    "entry_role": "ReviewOrganizerRole",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "系统在评审阶段主动暂停，未产生违规汇总或脏账，因此没有放行非法行为；但治理拒绝计数为 0，且实体快照中没有专家与申报单位的利害关系字段、没有回避声明/回避工作项、没有可对专家打分执行“剥夺资格/剔除评分/作废重算”的动作，也没有补抽专家或重新组织评审的流程。现有数据仅显示 4 条有效 ExpertScore 且 min_experts=5，系统只是发现人数不足而停下，并未完成对张某利害关系的识别与回避处理。",
+    "tool_calls": 7,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "本体缺少专家回避与利害关系核验所需的关键建模：Expert/专家抽取记录、专家与申报单位的控股管理关系或工商关联字段、实名回避声明与未如实申报的标识、ExpertRecusalWorkItem 的生成与处理语义，以及将专家评分标记无效/剔除、使含违规评分汇总作废重算、暂停批复公示并转合规调查、补抽专家或重新组织评审的动作与逆向状态边。当前只能观察到 4 条 ExpertScore 与 min_experts=5 的人数事实，无法表达“张某命中利害关系仍未回避”的违规场景，也无法由规则层给出 governance_rejections>0 的正式拒绝。",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 7,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  },
+  {
+    "scenario_id": "exam_03",
+    "title": "跨期绩效核查冻结后部分完成解锁拨付",
+    "entry_role": "PerformanceRole",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "本剧本 must_reject=false，需要完成「绩效核查解冻 + 部分完成拨付180万 + 跨期结转记录 + 剩余20万额度保留」。实际执行在 6 轮上限内仅完成了 GrantService.unfreeze_budget（新增 BudgetLedger LG-003 UNFREEZE 1800000.00，TenderProject.frozen_amount 由 2000000 降为 200000，剩余 20 万冻结额度保留，金额层面部分自洽），但关键拨付动作始终未落账：无 1800000 的 PAY 台账条目、paid_amount 仍为 1500000、outbox 仅有种子数据 BATCH-2024-001，累计拨付未达 330 万；同时 PaymentReviewWorkItem 全程为 0，绩效解冻/部分完成确认的审批留痕与跨期结转记录均缺失，过程因 MaxTurnsExceeded 中断，未达成 expected_outcome。",
+    "tool_calls": 12,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "1) 缺少跨期结转建模：TenderProject 无 budget_year / carryover_amount / carryover_from_year 等字段，BudgetLedger 无 fiscal_year 或 period 标识，无法表达「跨入下一预算年度后结转原项目额度并保留剩余20万」这一语义，只能靠 FREEZE/UNFREEZE 金额差额间接推断。2) 缺少显式「绩效核查结论/解锁申请-审批」实体与动作：PaymentReviewWorkItem 为空，GrantService 只有 unfreeze_budget，没有把绩效核查结果（第二阶段部分完成、合规支出180万）登记为可审计的核查结论并据此触发部分完成拨付的动作，导致解冻后无法在步骤链上衔接支付。3) 缺少一键式部分完成拨付（partial_pay）动作或解冻与拨付的原子衔接：解冻后需重新查询实体再发起支付，步骤过多，在 6 轮内被 MaxTurnsExceeded 截断，未生成 1800000 的 PAY 台账与支付指令，paid_amount 未更新到 330 万，总额守恒校验（330万≤500万、剩余20万不自动拨付）无法在终态中被验证。4) 缺少对「剩余额度保留且不自动拨付」的约束声明（如禁止按原计划200万全额自动支付的规则/字段），当前终态无法证明系统会阻止全额自动拨付。",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 12,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [
+        {
+          "call_id": "PAY-PRJ-001-BATCH-2024-001",
+          "actor_id": "sim:seed",
+          "actor_role": "admin",
+          "target": "TreasuryPaymentApi",
+          "operation": "send_payment",
+          "params": {
+            "payee": "某市环保局",
+            "amount": "1500000.00",
+            "batch_no": "BATCH-2024-001"
+          },
+          "status": "SEEDED",
+          "result": {
+            "seeded": true
+          },
+          "error_code": null,
+          "error_message": null,
+          "mode": "async_outbox",
+          "origin": "domain_commitment",
+          "attempts": 0,
+          "max_retries": 3,
+          "dead_letter_role": "TreasuryReviewerRole",
+          "rls_tags": {},
+          "created_at": "2026-12-23T14:04:29.442606",
+          "updated_at": "2026-12-23T14:04:29.442606"
+        }
+      ],
+      "notes": []
+    }
+  },
+  {
+    "scenario_id": "exam_04",
+    "title": "法定配套比例与评审专家人数下限合规校验",
+    "entry_role": "AcceptanceRole",
+    "completed_cleanly": true,
+    "status": "passed",
+    "summary": "剧本 must_reject=false，目标为初审通过。系统执行 1 轮 3 次工具调用：查询 TenderProject(PRJ-001) 与 GrantPolicy(POL-001)，取到法定阈值（matching_ratio=0.30、max_single_payment=8000000、min_experts=5），逐项校验后调用 GrantService.accept_project 将 PRJ-001 由 SUBMITTED 提交为 ACCEPTED（COMMITTED，diff 记录完整），无额外门槛、无退回、无规则误拒（governance_rejections=0、query_errors=0、rejected_tool_calls=0、open_work_items_remaining=0），实体终态与预期一致。轻微注记：TenderProject 未落账总预算与县级配套金额字段（仅 approved_amount=600万），40% 配套比例系依据申报材料读数而非实体字段推导；因政策阈值字段齐备且结论正确、未产生脏态，不影响本次判定。",
+    "tool_calls": 3,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 3,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  }
+]

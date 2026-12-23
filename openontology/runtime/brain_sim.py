@@ -203,7 +203,7 @@ def resolve_simulation_model(
     eff_model = (
         model
         or env.get("OO_SIM_MODEL")
-        or (env.get("DEEPSEEK_MODEL") or "deepseek-chat" if using_deepseek else env.get("OPENAI_MODEL") or "gpt-4o-mini")
+        or (env.get("DEEPSEEK_MODEL") or "deepseek-flash" if using_deepseek else env.get("OPENAI_MODEL") or "gpt-4o-mini")
     )
 
     from agents import OpenAIChatCompletionsModel

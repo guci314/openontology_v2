@@ -50,16 +50,19 @@ OPENONTOLOGY_V4_DSL_SPEC = """
      - `master`：主数据档案、Policy 参数实体、标的项目主档
      - `document`：核心交易单据/投标单/开标记录/评标决议/质疑单
      - `ledger`：资金/保证金/库存/额度台账（**注意：任何 `kind="ledger"` 实体都必须被至少一条直接写明该实体类名的 `@onto.invariant` 引用守护！**）
-   - 若涉及暗标/密投等状态依赖可见性，**采用 M1 两实体分离模式**：
-     - 密封期写入 `Sealed...` 实体（带 `owner_actor_id` 或 `org` 作为 `rls_tag=True`，报价字段也可标 `masked=True` 且严禁 `index=True`！）；
-     - 截止/开标后由受控 `Service.@op` 原子汇总写入公开 `Opened...` / `Published...` 实体供评审与审计！
+   - 若涉及暗标/密投等状态依赖可见性，**采用 M1「作用域密文信封 + 解封销毁（Shred-on-Declassify）」模式**：
+     - 密封期写入 `Sealed...` 实体，仅设机构级 `agency_org: str = field(default="...", rls_tag=True)`（**严禁把单家投标人 `submitter_org` 设为 `rls_tag=True`**，否则开标主持人跨投标人查询 `tx.query(SealedBid)` 会被 RLS 挡空！），并把投标人与报价打包进单个作用域脱敏字段 `sealed_payload: str | None = field(default=None, nullable=True, masked=True)`（如 `f"SEALED::{proj.id}::{org}::{quote}"`），严禁对 `masked=True` 字段设置 `index=True`！
+     - 截止/开标后由受控 `Service.@op` 原子解封写入公开 `Opened...` / `Published...` 实体，并**立刻将原 `Sealed...` 的 `sealed_payload = None` 销毁密文**（避免内核反外泄引擎误伤后续对外公示台的中标单位名称与公开报价）！
    - 严禁对 `masked=True` 字段设置 `index=True`（Gate 5 禁止脱敏字段索引）！
    - 严禁出现任何遗留同步字段名：`external_id`, `external_doc_no`, `sync_status`, `sync_revision`, `*_sync_status`！
 
-3. 字段与状态机规范：
+3. 字段、时间与状态机规范：
    - 主键：`id_field: str = field(primary_key=True, auto_generate=True, id_prefix="XXX-", description="...")`
    - 外键：`proj_id: Ref[TenderProject] = field(description="...")`（前向引用用 `Ref["Target"]`）
    - 金额一律用 `Decimal`（`default=Decimal("0.00")`），严禁用 `float` 记钱！
+   - **时间字段确定性铁律（严防虚拟时钟与预演 TOCTOU 失配）**：
+     - 自动记录时间字段（如 `effective_from`、`created_at`、`opened_at`）声明为 `datetime | None = field(default=None, nullable=True, description="...")` 并在 `@op` 内用 `_as_utc(tx.now)` 赋值，**严禁在实体字段上写 `default_factory=lambda: datetime.now(timezone.utc)`**！
+     - 业务截止/排期时间比较一律先经 `_as_utc(dt)` 归一化（`dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)`），避免前端表单传入本地时间时抛出 naive/aware `TypeError`。
    - 任何带 FSM 的实体必须声明：
      `__transitions__: ClassVar[dict[str, tuple[str, ...]]] = { ... }`
      `__state_labels__: ClassVar[dict[str, str]] = { ... }`
@@ -70,14 +73,27 @@ OPENONTOLOGY_V4_DSL_SPEC = """
      - 必须包含真实的逆向/取消/流标/退回/废标路径，不能只有单向快乐链。
 
 4. Service / Role / Action / Interface / WorkItem 规范：
-   - `ServiceInterface`：外部确定性机器系统（如银行托管网关），方法用 `@op(readonly=True|False, description="...")`，**定义类后必须在模块顶层显式调用 `onto.use(BankEscrowApi)` 注册！**事务内通过 `tx.emit_service_call(BankEscrowApi, "op_name", params={...}, idempotency_key=..., dead_letter_role="...")` 异步发件箱调用（**严禁向 ServiceInterface 派发 WorkItem！**）。
+   - `ServiceInterface`：外部确定性机器系统（如银行托管网关），方法用 `@op(readonly=True|False, description="...")`，**所有参数均用 `Annotated[T, field(description="中文业务名")]` 标注中文**（避免外发指令预演暴露英文参数名），**定义类后必须在模块顶层显式调用 `onto.use(BankEscrowApi)` 注册！**事务内通过 `tx.emit_service_call(BankEscrowApi, "op_name", params={...}, idempotency_key=..., dead_letter_role="...")` 异步发件箱调用（**严禁向 ServiceInterface 派发 WorkItem！**）。
    - `AgentInterface`：外部人类/组织终端（如外部评标专家、纪检复核员），方法用裸 `@skill()`（**注意：`@skill()` 严禁传 `description=...` 参数，说明写在方法 docstring 中！**），**定义类后必须在模块顶层显式调用 `onto.use(SupervisorTerminal, trust="organ")` 或 `trust="counterparty"` 注册，否则 Gate 7 会报 `undeclared target`！****严禁把外部 AgentInterface 放进内部非 WorkItem 的 `@action(roles=...)` 里！** 必须通过 `WorkItem` 子类（带 `__result_model__: ClassVar[type[Value]] = ...` 且务必用**裸 `@onto.entity` 装饰器注册，严禁给 WorkItem 子类传 `kind=...`！**）协作，终态回执由内部 `Role` 调 `Service.@op` 消费。
+   - **WorkItem 完整路由与个人实名绑定铁律**：
+     - 每次实例化任何 `WorkItem` 子类（`tx.add(MyWorkItem(...))`）**必须显式传入 `item_id=tx.generate_id(MyWorkItem)`、`from_role=tx.actor.role`、`to_target="<目标Role或Organ>"`、`reply_role="<回执接收Role>"`、`operation="<技能或协作动作名>"`、`summary="中文摘要"` 以及纯中文键 `payload={...}`**（严禁裸建无 `to_target`/`summary` 的孤儿待办！）；
+     - 凡涉及个人实名问责（如专家回避声明、指定复核人）必须显式传入 `assignee_actor_id` 参数定向派发，禁止无主广播给他人误认领；
+     - 当上游质疑/审批单据在内部闭环结案时，同步将关联的复核 `WorkItem` 推进至 `COMPLETED`（零僵尸 `OPEN` 待办）。
    - `@onto.service` 装饰 `class XxxService(Service):`（**注意：`@onto.service` 无任何参数，禁止写 `@onto.service(description=...)`，服务说明写在类 docstring 里！**），方法用 `@op(readonly=False, roles=(...))`（入参首参 `self, tx: TxContext, *, ...`）或 `@op(readonly=True, roles=(...))`（入参首参 `self, ctx: ReadContext, *, ...`）。
-   - **空库可达创建硬铁律（极关键！）**：每一个核心主数据/政策/单据/台账实体，都必须至少有一个 `Service.@op` 或 `@onto.action` 通过 `tx.add(EntityCls(...))` 创建实例（如 `create_policy`, `create_project`, `deposit_bond`, `submit_sealed_bid`, `submit_score`, `file_complaint`），确保系统可以从**完全空白的数据库**走完整个端到端业务闭环！
+   - **对外公开只读门户（如涉及政务/国企公开透明）**：可声明 `class PublicPortal(Service): public: ClassVar[bool] = True` 提供只读公开查询，严禁泄露草稿或未解封暗标，且入参/出参只用基本类型或 `dict`（不得暴露内部 `Entity` / `Ref`）。
+   - **空库可达创建硬铁律（极关键！）**：每一个核心主数据/政策/单据/台账实体，都必须至少有一个 `Service.@op` 或 `@onto.action` 通过 `tx.add(EntityCls(...))` 创建实例，确保系统可以从**完全空白的数据库**走完整个端到端业务闭环！
    - 注意：`TxContext` 支持 `tx.get(Cls, pk)`、`tx.require(Cls, pk)`、`tx.query(Cls, **filters)`、`tx.add(obj)`、`tx.delete(*objs)`、`tx.generate_id(Cls)`、`tx.now`、`tx.actor`、`tx.emit_service_call(...)`。`ReadContext` 支持 `ctx.get(Cls, pk)`、`ctx.query(Cls, **filters)`、`ctx.now`、`ctx.actor`。
-   - `@onto.role` 装饰 `class XxxRole(Role):`，声明 `allowed_actions: ClassVar[tuple[str, ...]] = (...)`（**必须严格匹配真实声明的动作名：`EntityName.action_name` 或 `ServiceName.op_name`**！）和 `can_delegate_to: ClassVar[tuple[str, ...]] = (...)`（**必须严格匹配已声明的 Role / AgentInterface / ServiceInterface 名称**！），以及 `@sop def guide(self) -> str: ...`。
-   - 每个非公开写 `@action` / `@op` 都必须显式声明 `roles=(...)` 且所有角色名都是已声明的内部 Role 名或 `"admin"` / `"system"` / `"ClockDaemon"`。
-   - **Action / Service 参数注解**：涉及实体动作方法时，使用普通基本类型或 `Decimal` / `Ref[Entity]` / `Value` 子类，用 `Annotated[T, Field(description="...")]` 标注中文说明；且必须返回可 JSON 序列化的 `dict` / `Value` / `str` / `None`。
+   - `@onto.role` 装饰 `class XxxRole(Role):`，声明 `allowed_actions: ClassVar[tuple[str, ...]] = (...)`（**仅列写操作动作名，勿列 `readonly=True` 查询，且必须严格匹配真实声明的动作名**！）和 `can_delegate_to: ClassVar[tuple[str, ...]] = (...)`。
+   - **SOP 可读性铁律**：每个 Role 必须声明 `@sop(trigger="<中文岗位操作指引标题>")`（**严禁裸写 `@sop` 暴露英文函数名 `guide`**），并把完整的分步中文操作指引与职责红线写在方法 docstring 中！
+   - 每个非公开写 `@action` / `@op` 都必须显式声明 `roles=(...)` 且严守**二道防线职责分离（SoD）**：合规/审计/风控岗不得兼办一线业务制单、打分或直接授标/拨付。
+   - **M0 表单与按钮排版铁律**：
+     - 凡引用已有实体的参数一律使用 `Annotated[Ref[Entity], field(description="中文名")]` 或按业务阶段预过滤 `Annotated[Ref.where(Entity, status="..."), field(description="中文名")]`（严禁裸用 `proj_id: str` 导致 M0 界面失去下拉选择器！）；
+     - 每个 `@op` docstring 的冒号 `：` 之前写成简短完整的 6～14 字中文动宾短语（**冒号前严禁出现未闭合括号 `（`**），确保 M0 卡片标题、面包屑和快捷按钮永不截断；
+     - 返回值必须可 JSON 序列化（`dict` / `Value` / `str` / `None`）。
+   - **法定政策红线真校验铁律（禁止装饰性字段！）**：
+     - 凡在 `Policy` 参数实体上声明的法定门槛/人数/奇偶/限额（如最低投标人家数、评委会最少人数与单数要求、审批限额），**必须在下游决策/审批/公示/授标 `@op` 中真实执行强校验**，严禁只存表不拦截；
+     - 凡存在多候选人/多标的评审后定标或审批的场景，必须校验**全部未淘汰的有效候选人均已完成评审/评分**，严禁漏评即定标；
+     - 凡专家/审核人如实申报利害关系命中或拒单退回，必须立即剥夺其本项目评分/审批资格并将其剔除出有效法定人数。
    - **严禁在 `WorkItem` 子类中重新声明 `status` 字段或覆盖 `__transitions__`**（`WorkItem` 基类已内置 `item_id` 主键与 `OPEN -> IN_PROGRESS -> COMPLETED|REJECTED|CANCELLED` 状态机；**注意：WorkItem 主键永远叫 `item_id` 而不是 `id`！创建时传 `item_id=tx.generate_id(MyWorkItem)`，访问时用 `wi.item_id`！**）。
    - **严禁使用 `tx.actor.role` 以外的伪造属性**；`tx.actor` 只有 `actor_id`, `role`, `rls_tags`, `unmasked` 四个字段。
    - **重要避坑**：`@onto.invariant` 函数签名必须是 `def inv_name(ctx: ReadContext) -> None:`，检查不通过时抛出 `InvariantError("中文说明", code="UPPER_CODE")`；且对 `kind="ledger"` 的台账守恒检查，请在直接装饰的 `@onto.invariant` 中显式写出 `ctx.query(YourLedgerClass)` 以便静态门禁确认该台账已被红线守护！
@@ -196,6 +212,105 @@ def _check_creation_reachability(domain_file: Path, onto: Any) -> list[dict[str,
     return issues
 
 
+def _check_m0_operational_readiness(domain_file: Path, onto: Any) -> list[dict[str, str]]:
+    """Deterministic M0 operational readiness gates ratcheted from real-browser UAT.
+
+    1. ``Gate_Distill_WorkItem_Routing``: every WorkItem subclass instantiation must specify
+       ``to_target`` and ``summary`` so tasks never vanish into an unrouted void.
+    2. ``Gate_Distill_SOP_Readability``: every declared internal Role must expose a ``@sop``
+       with an explicit non-empty ``trigger`` (never bare ``@sop`` showing English method names)
+       and actionable docstring instructions.
+    3. ``Gate_Distill_WallClock_DefaultFactory``: entity fields must not use ``datetime.now`` in
+       ``default_factory`` (use ``default=None, nullable=True`` populated via ``tx.now`` to stay
+       deterministic under virtual clocks and dry-run TOCTOU).
+    """
+    from openontology.dsl import WorkItem as _WorkItem
+
+    issues: list[dict[str, str]] = []
+    source = domain_file.read_text(encoding="utf-8")
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return issues
+
+    wi_names = {
+        ename
+        for ename, ecls in onto.entities.items()
+        if ename != "WorkItem" and isinstance(ecls, type) and issubclass(ecls, _WorkItem)
+    }
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            callee = node.func
+            cname = (
+                callee.id
+                if isinstance(callee, ast.Name)
+                else (callee.attr if isinstance(callee, ast.Attribute) else "")
+            )
+            if cname in wi_names:
+                kw_names = {kw.arg for kw in node.keywords if kw.arg}
+                missing = [k for k in ("to_target", "summary") if k not in kw_names]
+                if missing:
+                    issues.append(
+                        {
+                            "gate": "Gate_Distill_WorkItem_Routing",
+                            "detail": (
+                                f"协作待办 {cname}(...) 实例化缺少必填路由参数 {missing}（第 {getattr(node, 'lineno', '?')} 行）："
+                                "必须显式传入 to_target 与 summary（建议同时传入 from_role/reply_role/operation/中文payload）"
+                            ),
+                        }
+                    )
+            if cname == "field":
+                for kw in node.keywords:
+                    if kw.arg == "default_factory":
+                        src_seg = ast.unparse(kw.value) if hasattr(ast, "unparse") else ""
+                        if "datetime.now" in src_seg or "datetime.utcnow" in src_seg:
+                            issues.append(
+                                {
+                                    "gate": "Gate_Distill_WallClock_DefaultFactory",
+                                    "detail": (
+                                        f"第 {getattr(node, 'lineno', '?')} 行字段使用了 wall-clock default_factory ({src_seg})，"
+                                        "请改为 default=None, nullable=True 并在 @op 内用 tx.now 赋值以保证虚拟时钟与预演 TOCTOU 确定性"
+                                    ),
+                                }
+                            )
+
+    for rname, rspec in onto.roles.items():
+        if getattr(rspec, "public", False):
+            continue
+        sops = tuple(getattr(rspec, "sops", ()) or ())
+        if not sops:
+            issues.append(
+                {
+                    "gate": "Gate_Distill_SOP_Readability",
+                    "detail": f"内部岗位 {rname!r} 缺少 @sop(trigger='...') 岗位操作指引",
+                }
+            )
+            continue
+        for s in sops:
+            trig = str(getattr(s, "trigger", "") or "").strip()
+            instr = str(getattr(s, "instructions", "") or "").strip()
+            if not trig or trig == getattr(s, "name", ""):
+                issues.append(
+                    {
+                        "gate": "Gate_Distill_SOP_Readability",
+                        "detail": (
+                            f"内部岗位 {rname!r} 的 @sop 方法 {getattr(s, 'name', '')!r} 未声明显式中文 trigger，"
+                            "M0 工作台将直接暴露英文函数名，请改写为 @sop(trigger='...操作指引')"
+                        ),
+                    }
+                )
+            elif len(instr) < 8:
+                issues.append(
+                    {
+                        "gate": "Gate_Distill_SOP_Readability",
+                        "detail": f"内部岗位 {rname!r} 的 @sop docstring 操作指引过短，请在方法 docstring 中写明清晰业务步骤",
+                    }
+                )
+
+    return issues
+
+
 def _extract_error_context_lines(domain_file: Path, violations: Sequence[dict[str, str]]) -> str:
     """Pull matching line numbers from source when NameError/SyntaxError occurs so healer fixes in 1 shot."""
     import re as _re
@@ -288,9 +403,10 @@ def evaluate_pim_gates(
             complexity_warnings.append(f"Single-domain entity count {entity_count} > 18; check fractal split / MDL compression")
 
         # Verify every non-WorkItem entity is creatable from an empty database (Gate_Distill_Creation_Reachability)
+        # plus M0 operational readiness gates ratcheted from real-browser black-box UAT.
         if strict_warnings:
-            creation_issues = _check_creation_reachability(domain_file, onto)
-            violations.extend(creation_issues)
+            violations.extend(_check_creation_reachability(domain_file, onto))
+            violations.extend(_check_m0_operational_readiness(domain_file, onto))
 
         # Verify Mermaid deterministic projection succeeds cleanly
         _ = onto.to_mermaid()

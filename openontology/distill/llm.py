@@ -1,10 +1,10 @@
 """Multi-role / multi-provider LLM router for RFC-0005 Ontology Distillation.
 
 Supports assigning distinct OpenAI-compatible endpoints & models per role:
-* ``generator``   -- fast synthesis & code compilation (default: ``deepseek-chat``)
-* ``simulator``   -- internal Role execution inside BrainSimulator (default: ``deepseek-chat``)
-* ``red_team``    -- adversarial commercial-loss exploit discovery (default: ``deepseek-reasoner``)
-* ``blind_judge`` -- independent read-only Mermaid/trace reviewer (default: ``deepseek-reasoner``)
+* ``generator``   -- fast synthesis & code compilation (default: ``deepseek-flash`` / DeepSeek V4.1 Flash)
+* ``simulator``   -- internal Role & virtual-society execution (default: ``deepseek-flash`` / DeepSeek V4.1 Flash)
+* ``red_team``    -- adversarial commercial-loss exploit discovery (default: ``deepseek-v4-pro``)
+* ``blind_judge`` -- independent read-only Mermaid/trace reviewer (default: ``deepseek-v4-pro``)
 
 Any role can be overridden independently via environment variables:
 ``OO_DISTILL_<ROLE>_MODEL``, ``OO_DISTILL_<ROLE>_BASE_URL``, ``OO_DISTILL_<ROLE>_API_KEY``
@@ -94,13 +94,14 @@ def resolve_role_endpoint(slot: RoleSlot) -> ModelEndpointConfig:
         model = custom_model
     elif using_deepseek:
         if slot in ("red_team", "blind_judge"):
-            model = env.get("DEEPSEEK_REASONER_MODEL") or "deepseek-reasoner"
+            model = env.get("DEEPSEEK_REASONER_MODEL") or "deepseek-v4-pro"
         else:
-            model = env.get("DEEPSEEK_MODEL") or "deepseek-chat"
+            model = env.get("DEEPSEEK_MODEL") or "deepseek-flash"
     else:
         model = env.get("OPENAI_MODEL") or "gpt-4o-mini"
 
-    is_reasoner = "reasoner" in model.lower() or model.lower().startswith(("o1", "o3"))
+    ml = model.lower()
+    is_reasoner = any(tok in ml for tok in ("reasoner", "deepseek-flash", "deepseek-v4-pro")) or ml.startswith(("o1", "o3"))
     temp = None if is_reasoner else (0.4 if slot == "generator" else 0.15)
     return ModelEndpointConfig(model=model, base_url=base_url, api_key=api_key, temperature=temp)
 

@@ -124,8 +124,33 @@ _VOLATILE_DIFF_FIELDS = frozenset(
         "published_at",
         "closed_at",
         "cancelled_at",
+        "confirmed_at",
+        "retired_at",
+        "recorded_at",
+        "frozen_at",
+        "unfrozen_at",
     }
 )
+
+
+def _is_iso_datetime_value(val: Any) -> bool:
+    if isinstance(val, datetime):
+        return True
+    if not isinstance(val, str) or len(val) < 19 or ("T" not in val and " " not in val):
+        return False
+    try:
+        datetime.fromisoformat(val.replace("Z", "+00:00"))
+        return True
+    except ValueError:
+        return False
+
+
+def _is_volatile_timestamp_field(field_name: str, val: Any) -> bool:
+    if val is None:
+        return False
+    if field_name in _VOLATILE_DIFF_FIELDS:
+        return True
+    return field_name.endswith("_at") and _is_iso_datetime_value(val)
 
 
 def compute_diff_hash(
@@ -136,9 +161,10 @@ def compute_diff_hash(
     """Compute a deterministic SHA-256 digest binding the exact pre/post state diffs (and staged outbox) of a dry_run preview.
 
     Strips volatile auto-generated timestamps on ``CREATE`` diffs and normalizes newly auto-stamped
-    audit/lifecycle timestamps on ``UPDATE`` diffs so an immediate commit after ``dry_run`` matches
-    when no concurrent state drift occurred, while any concurrent change to entity state (including
-    masked fields) or outbound commands flips the hash and aborts stale commits (TOCTOU guard).
+    audit/lifecycle timestamps (including generic ``*_at`` ISO timestamps) on ``CREATE``/``UPDATE``
+    diffs so an immediate commit after ``dry_run`` matches when live wall-clock advances without
+    concurrent state drift, while any concurrent change to entity state (including masked fields)
+    or outbound commands flips the hash and aborts stale commits (TOCTOU guard).
     """
     normalized: list[dict[str, Any]] = []
     for d in diffs:
@@ -155,10 +181,15 @@ def compute_diff_hash(
             before = dict(d.get("before") or {})
             after = dict(d.get("after") or {})
         if op == "CREATE":
-            after = {k: v for k, v in after.items() if k not in _VOLATILE_DIFF_FIELDS}
+            clean_after: dict[str, Any] = {}
+            for k, v in after.items():
+                if k in _VOLATILE_DIFF_FIELDS:
+                    continue
+                clean_after[k] = "<AUTO_TIMESTAMP>" if _is_volatile_timestamp_field(k, v) else v
+            after = clean_after
         elif op == "UPDATE":
             for k in list(after.keys()):
-                if k in _VOLATILE_DIFF_FIELDS and after.get(k) is not None and after.get(k) != before.get(k):
+                if _is_volatile_timestamp_field(k, after.get(k)) and after.get(k) != before.get(k):
                     after[k] = "<AUTO_TIMESTAMP>"
         normalized.append(
             {
@@ -2190,6 +2221,13 @@ class WorkItem(Entity):
 
     __tablename__ = "work_items"
     __result_model__: ClassVar[type[BaseModel] | None] = None
+    __state_labels__: ClassVar[dict[str, str]] = {
+        "OPEN": "待处理",
+        "IN_PROGRESS": "处理中",
+        "COMPLETED": "已完成",
+        "REJECTED": "已退回",
+        "CANCELLED": "已取消",
+    }
     __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
         "OPEN": ("IN_PROGRESS", "COMPLETED", "REJECTED", "CANCELLED"),
         "IN_PROGRESS": ("OPEN", "COMPLETED", "REJECTED", "CANCELLED"),

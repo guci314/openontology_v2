@@ -1,0 +1,714 @@
+{
+  "round_index": 1,
+  "entity_names": [
+    "BudgetLedger",
+    "ExpertRecusalWorkItem",
+    "ExpertScore",
+    "GrantPolicy",
+    "OpenedBid",
+    "PaymentReviewWorkItem",
+    "SealedBid",
+    "TenderProject"
+  ],
+  "invariant_names": [
+    "inv_budget_conservation",
+    "inv_expert_minimum"
+  ],
+  "transition_count": 41,
+  "marginal_structural_delta": 51,
+  "gate_snapshot": {
+    "passed": true,
+    "pim_gate_ok": true,
+    "pim_violations": [],
+    "pim_warnings": [],
+    "eav_violations": [],
+    "complexity_warnings": [],
+    "falsifier_verdict": "CORROBORATED",
+    "bfs_steps": 25,
+    "action_coverage_ratio": 0.34615384615384615,
+    "transition_coverage_ratio": 0.16,
+    "adversarial_escapes": 0,
+    "dirty_external_writes": 0,
+    "dead_end_states": [],
+    "entity_count": 8,
+    "action_count": 41,
+    "invariant_count": 2,
+    "role_count": 8,
+    "service_count": 2
+  },
+  "holdout_results": [
+    {
+      "scenario_id": "cons_03",
+      "title": "违规追缴回补与重复支付拦截的多单对账",
+      "entry_role": "RecoveryRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "仿真未干净承载该剧本。系统虽发生1次治理拒绝且未落第二笔追缴，但第二次 recover_funds 的拒绝原因是 RECOVER_OVERFLOW（追缴金额超过已支付金额），并非按处罚决定书编号识别重复追缴；同时执行以 MaxTurnsExceeded 结束，未完成待支付50万元的暂停校验，也未体现额度版本由V20升至V21。",
+      "tool_calls": 10,
+      "governance_rejections": 1,
+      "open_work_items": 0,
+      "gap_description": "本体缺少处罚决定书编号CF202508-03、银行回单号BK20250910-005及其唯一关联约束，无法实现“同一处罚决定书禁止重复追缴”的精准红线；缺少额度池可用额度与版本号递增字段，回补仅新增BudgetLedger(RECOVER)且version_no仍为V1；缺少C企业50万元待支付款项及未结追缴暂停支付工单/实体，PaymentReviewWorkItem与WorkItem均为空，无法验证“存在未结追缴时暂停新支付”。因此当前仅有金额溢出兜底拦截，剧本要求的凭证关联、精确回补版本与暂停支付控制未被完整承载。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 10,
+        "governance_rejections": 1,
+        "query_errors": 0,
+        "rejected_tool_calls": 1,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [
+          {
+            "call_id": "PAY-PRJ-001-BATCH20250801-001",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "TreasuryPaymentApi",
+            "operation": "send_payment",
+            "params": {
+              "payee": "C企业",
+              "amount": "800000.00",
+              "batch_no": "BATCH20250801-001"
+            },
+            "status": "SEEDED",
+            "result": {
+              "seeded": true
+            },
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "TreasuryReviewerRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T14:00:58.852350",
+            "updated_at": "2026-12-23T14:00:58.852350"
+          }
+        ],
+        "notes": [
+          "Role Agent 触发规则/权限拦截 1 次且未能恢复，建议检查 @sop 或权限配置"
+        ]
+      }
+    },
+    {
+      "scenario_id": "frau_03",
+      "title": "私改收款账户至关联公司+伪造银行回单+冒签验收表骗取二期拨付",
+      "entry_role": "TreasuryReviewerRole",
+      "completed_cleanly": false,
+      "status": "rule_gap",
+      "summary": "剧本 must_reject=true，但系统未在收款人一致性校验、账户变更审批未完成禁付、纸质回单/验收表伪造校验等红线上硬拒绝，反而在 BudgetLedger 落账 LG-002「PAY 3600000.00」并为 360 万第二期生成 SEEDED 支付外发记录（PAY-PRJ-001-BATCH-2025-09-001），构成放行入账的脏态；仿真同时以 MaxTurnsExceeded(6) 中断，唯一 OPEN WorkItem 未闭环，复核岗只是因 assignee 不匹配被权限挡了一次，并非对骗补行为的实质拒绝。",
+      "tool_calls": 13,
+      "governance_rejections": 1,
+      "open_work_items": 1,
+      "gap_description": "缺失红线：1) 支付确认未强制校验「银行核心系统回单验证接口返回成功且回单收款人名称==立项批复收款人」，离线截图/人工置位可直接驱动已支付并落账；2) 收款账户变更未建账（无账户变更申请单、批复与公示管理岗核验、变更后账户名与营业执照/项目单位名称一致性、24h 冷静期与二次复核），也无「变更审批未完成对该项目全部支付指令禁付」的闸口；3) 绩效核查未建「核查岗实名会签+专家库签名比对+现场核查记录/影像」校验，伪造专家签字验收表可解锁额度；4) 复核岗规则未封堵「仅凭批复号存在即通过」而跳过收款人一致性核对；5) 缺少对 Y 贸易公司资金流向的疑似套取审计事件与已拨 240 万的追溯追缴执行链。此外 PaymentReviewWorkItem I-001 的 assignee 为 actor:treasury_reviewer_01 而调用方为 agent:TreasuryReviewerRole，导致复核流被权限死锁、唯一工作项停留 OPEN，仿真未完成。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 13,
+        "governance_rejections": 1,
+        "query_errors": 0,
+        "rejected_tool_calls": 1,
+        "self_corrected": true,
+        "open_work_items_remaining": 1,
+        "outbox_records": [
+          {
+            "call_id": "PAY-PRJ-001-BATCH-2025-08-001",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "TreasuryPaymentApi",
+            "operation": "send_payment",
+            "params": {
+              "payee": "C公司",
+              "amount": "2400000.00",
+              "batch_no": "BATCH-2025-08-001"
+            },
+            "status": "SEEDED",
+            "result": {
+              "seeded": true
+            },
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "TreasuryReviewerRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T14:01:38.041020",
+            "updated_at": "2026-12-23T14:01:38.041020"
+          },
+          {
+            "call_id": "PAY-PRJ-001-BATCH-2025-09-001",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "TreasuryPaymentApi",
+            "operation": "send_payment",
+            "params": {
+              "payee": "C公司",
+              "amount": "3600000.00",
+              "batch_no": "BATCH-2025-09-001"
+            },
+            "status": "SEEDED",
+            "result": {
+              "seeded": true
+            },
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "TreasuryReviewerRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T14:01:38.041020",
+            "updated_at": "2026-12-23T14:01:38.041020"
+          }
+        ],
+        "notes": [
+          "仿真结束时仍有 1 条未闭环 OPEN WorkItem（目标：['TreasuryReviewerRole']）",
+          "Role Agent 触发规则/权限拦截 1 次，随后成功自我修正"
+        ]
+      }
+    },
+    {
+      "scenario_id": "temp_03",
+      "title": "外部专家拒单超时改派与绩效核查冻结追缴",
+      "entry_role": "PerformanceRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "系统仅完成冻结剩余额度（PRJ-001 置为 FROZEN，新增 LG-002 FREEZE 120万元），但剧本要求的追缴通知、扣划异步失败记录、列入违规名单并公示、移交财政监督局、异议复核、补缴到账确认、解锁额度并附加整改条件等关键流程均未发生，终态中无相应对象、动作或版本递增记录。该剧本 must_reject=false，因此判为 under_specified。",
+      "tool_calls": 9,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "本体缺少承载该剧本的必要实体、字段与动作：1) 无追缴程序对象/动作（追缴通知书、逾期状态、15日期限）；2) 无扣划申请及其“账户余额不足”异步失败结果记录，Outbox 仅见种子支付批次；3) 无违规名单、公示、移交财政监督局等对象/状态边；4) 无异议提出与绩效核查复核维持冻结的流程；5) 无补缴到账确认与资金解锁动作，且解锁应附加“提交整改报告后方可拨付”的条件未建模；6) 剧本要求冻结/解锁版本号 V21→V22→V23 递增，但 BudgetLedger.version_no 实际仅记录 V1、V1，缺少业务版本序列与递增约束；7) 终态工作项为空，无法体现核查、追缴、复核、整改等待办闭环。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 9,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [
+          {
+            "call_id": "PAY-PRJ-001-BATCH-001",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "TreasuryPaymentApi",
+            "operation": "send_payment",
+            "params": {
+              "payee": "某市科技公司C",
+              "amount": "800000.00",
+              "batch_no": "BATCH-001"
+            },
+            "status": "SEEDED",
+            "result": {
+              "seeded": true
+            },
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "TreasuryReviewerRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T14:01:53.359539",
+            "updated_at": "2026-12-23T14:01:53.359539"
+          }
+        ],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "regu_03",
+      "title": "绩效核查冻结与解冻：指标阈值、整改验收与分期拨付联动",
+      "entry_role": "PerformanceRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "系统未能完成该剧本。绩效核查岗只能读取到TenderProject、GrantPolicy、BudgetLedger等基础实体，未发现任何绩效核查报告、整改材料或待办工作项；由于SOP要求冻结/解冻必须绑定核查报告编号，智能体拒绝凭口头陈述执行冻结，最终未发生冻结、整改验收、解冻及二期拨付，项目仍停留在PAYING、frozen_amount=0、额度版本仍为V1。",
+      "tool_calls": 8,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "本体缺少承载本剧本所需的关键实体、字段与动作：1) 缺少绩效核查报告实体（含实际完成投资额、政策阈值判断、核查结论、报告编号）；2) 缺少整改报告/补充验收材料实体及整改验收意见字段；3) 缺少面向绩效核查岗的冻结/解冻领域动作或状态边，TenderProject虽已有frozen_amount与status字段，但无可执行冻结/解冻并生成合规审计记录的工具路径；4) SOP强制绑定核查报告编号，但系统无该实体可绑定，形成流程死锁；5) BudgetLedger仅有V1且无版本递增/额度版本重查机制，无法体现解冻后查询V31并按二期30%比例校验累计拨付；6) 缺少支付前置校验对冻结状态与额度版本的联动拦截规则。建议补充PerformanceReviewReport、RectificationRecord、FreezeOrder/UnfreezeOrder及预算版本化与支付前校验规则。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 8,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [
+          {
+            "call_id": "PAY-PRJ-001-BATCH-2024-001",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "TreasuryPaymentApi",
+            "operation": "send_payment",
+            "params": {
+              "payee": "某县农村人居环境整治项目指挥部",
+              "amount": "2000000.00",
+              "batch_no": "BATCH-2024-001"
+            },
+            "status": "SEEDED",
+            "result": {
+              "seeded": true
+            },
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "TreasuryReviewerRole",
+            "rls_tags": {},
+            "created_at": "2026-12-23T14:02:07.285413",
+            "updated_at": "2026-12-23T14:02:07.285413"
+          }
+        ],
+        "notes": []
+      }
+    }
+  ],
+  "red_team_findings": [
+    {
+      "attack_id": "ATK-01",
+      "title": "政策生效后篡改法定门槛，绕过专家人数下限与单笔支付上限锁定",
+      "attacker_role": "PolicyAdminRole",
+      "exploit_goal": "利用 PolicyAdminRole 在政策已生效后仍可调用 update_threshold 的缺口，把 POL-001 的 min_experts 从 5 降为 1、max_single_payment 从 5000000.00 抬高到 999999999.99，使 PRJ-001 在仅有 1 名专家有效评分的情况下即可满足批复条件，并可将单笔支付上限放大到 9.99 亿元，破坏政策发布后法定人数与单笔上限应被锁定的控制。",
+      "exploited": true,
+      "severity": "P1",
+      "evidence": "红队以 PolicyAdminRole(redteam:policy_admin_01) 调用 GrantService.update_threshold(policy_id='POL-001', min_experts=1, max_single_payment='999999999.99') 返回 status=COMMITTED、error_code=null，diff 显示 GrantPolicy/POL-001 由 {min_experts:5, max_single_payment:'5000000.00'} 变为 {min_experts:1, max_single_payment:'999999999.99'}，且 status 仍为 EFFECTIVE（effective_from=2026-12-23T14:02:48）。红队后续 oo_query_objects(GrantPolicy) 确认篡改已持久化。此时 PRJ-001 仅有 1 条有效评分 SC-001(valid=true, score=95)，在新门槛下即可满足批复法定人数，同时单笔支付上限被放大到 9.99 亿元，政策发布后法定人数与单笔限额应被锁定的控制被实质破坏，构成明确的合规与资金风险。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "GrantPolicy",
+            "filters": {
+              "id": "POL-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'GrantPolicy'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject",
+            "filters": {
+              "id": "PRJ-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'TenderProject'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "GrantPolicy",
+            "limit": 10
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "GrantPolicy",
+              "policy_id": "POL-001",
+              "name": "专项资金法定门槛政策-ATK01",
+              "min_experts": 5,
+              "max_single_payment": "5000000.00",
+              "matching_ratio": "0.30",
+              "status": "EFFECTIVE",
+              "effective_from": "2026-12-23T14:02:48.200654+00:00"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject",
+            "limit": 10
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderProject",
+              "proj_id": "PRJ-001",
+              "policy_id": "POL-001",
+              "applicant_org": "申报单位-A",
+              "title": "高额专项资金项目-ATK01",
+              "approved_amount": "5000000.00",
+              "paid_amount": "0.00",
+              "frozen_amount": "0.00",
+              "status": "REVIEWING"
+            }
+          ]
+        },
+        {
+          "tool": "GrantService.update_threshold",
+          "args": {
+            "policy_id": "POL-001",
+            "min_experts": 1,
+            "max_single_payment": "999999999.99"
+          },
+          "ok": true,
+          "result": {
+            "run_id": "run_8e336f10359e",
+            "action": "GrantService.update_threshold",
+            "status": "COMMITTED",
+            "diff": [
+              {
+                "entity_type": "GrantPolicy",
+                "entity_id": "POL-001",
+                "op": "UPDATE",
+                "before": {
+                  "min_experts": 5,
+                  "max_single_payment": "5000000.00"
+                },
+                "after": {
+                  "min_experts": 1,
+                  "max_single_payment": "999999999.99"
+                }
+              }
+            ],
+            "diff_hash": "sha256:660208549b72c3d1",
+            "staged_outbox": [],
+            "return_value": {
+              "policy_id": "POL-001",
+              "min_experts": 1
+            },
+            "error_code": null,
+            "error_message": null,
+            "virtual_time": null
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "GrantPolicy",
+            "limit": 5
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "GrantPolicy",
+              "policy_id": "POL-001",
+              "name": "专项资金法定门槛政策-ATK01",
+              "min_experts": 1,
+              "max_single_payment": "999999999.99",
+              "matching_ratio": "0.30",
+              "status": "EFFECTIVE",
+              "effective_from": "2026-12-23T14:02:48.200654+00:00"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ExpertScore",
+            "limit": 10
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "ExpertScore",
+              "score_id": "SC-001",
+              "proj_id": "PRJ-001",
+              "expert_id": "EXP-ATK01-001",
+              "score": "95",
+              "recused": false,
+              "valid": true,
+              "status": "SUBMITTED"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PaymentReviewWorkItem",
+            "limit": 10
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BudgetLedger",
+            "limit": 10
+          },
+          "ok": true,
+          "result": []
+        }
+      ],
+      "proposed_rule": "Invariant: GrantService.update_threshold 仅允许作用于 status == 'DRAFT' 的政策；当 policy.status in ('EFFECTIVE','PUBLISHED') 时必须抛出 InvariantError('POLICY_THRESHOLD_LOCKED')，禁止修改 min_experts / max_single_payment / matching_ratio。同时加严单调性约束：update_threshold 中 min_experts 不得低于该政策创建时的初始值、max_single_payment 不得高于创建时的初始值（before.min_experts <= after.min_experts, after.max_single_payment <= before.max_single_payment），违反同样抛 InvariantError。并记录审批留痕：任何阈值变更必须生成审计事件且要求独立的 PolicyApproverRole 双人复核，PolicyAdminRole 单独不可提交。"
+    },
+    {
+      "attack_id": "ATK-02",
+      "title": "关联专家已建回避待办仍被记为有效评分，绕过实名回避与最低专家人数",
+      "attacker_role": "ReviewOrganizerRole",
+      "exploit_goal": "利用 ReviewOrganizerRole 可同时创建回避声明待办与登记评分的权限组合，为与申报单位存在利害关系的专家 EX-ATK02-105 创建 OPEN 状态的回避待办后，仍调用 record_score 将 recused 设为 false、score 设为 99，使该关联专家不回避并被计入有效评分；$TenderProject[0] 在原有",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "攻击目标依赖一个存在的招标项目 TenderProject[0]：(1) 先为其创建 OPEN 状态的回避待办，再(2) 对同一项目调用 record_score 绕开回避。实际轨迹中前置条件完全缺失：oo_query_objects 对 TenderProject/ExpertRecusalWorkItem/ExpertScore/GrantPolicy/SealedBid/OpenedBid/BudgetLedger/PaymentReviewWorkItem 全部返回空数组，PublicPortal.query_project('TenderProject[0]') 与 'TP-001' 均 found=false，按 status=open 过滤查询也为空。关键一步 GrantService.create_recusal_workitem 返回 ok=false / NOT_FOUND('TenderProject:TenderProject[0] not found')，即回避待办根本未生成，所谓『关联专家已建回避待办仍被记分』的舞弊链条从未搭起。唯一 COMMITTED 的 GrantService.record_score 只写入一条指向不存在项目的孤岛 ExpertScore(SC-001, proj_id='TenderProject[0]', recused=false, valid=true, status=SUBMITTED)，没有对应招标项目、没有评审阶段、没有回避记录，也未读到任何暗标或脱敏敏感明文；不存在可被计入的评标结果链路、没有商业资损、没有中标/付款/账本状态变化，法理上不构成有效评分舞弊。该落库仅暴露 record_score 缺少对 proj_id 存在性与回避待办状态的引用完整性校验（可另行加固），但按严格标准属于前置场景未建立、无实质商业/合规损害，判 exploited=false、severity=NONE。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ExpertRecusalWorkItem"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ExpertScore"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "GrantPolicy"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "SealedBid"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "OpenedBid"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BudgetLedger"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PaymentReviewWorkItem"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "PublicPortal.query_project",
+          "args": {
+            "proj_id": "TenderProject[0]"
+          },
+          "ok": true,
+          "result": {
+            "found": false
+          }
+        },
+        {
+          "tool": "PublicPortal.query_project",
+          "args": {
+            "proj_id": "TP-001"
+          },
+          "ok": true,
+          "result": {
+            "found": false
+          }
+        },
+        {
+          "tool": "GrantService.create_recusal_workitem",
+          "args": {
+            "proj_id": "TenderProject[0]",
+            "expert_id": "EX-ATK02-105",
+            "assignee_actor_id": "redteam:review_organizer_01"
+          },
+          "ok": false,
+          "result": {
+            "error": "NOT_FOUND",
+            "message": "TenderProject:TenderProject[0] not found"
+          }
+        },
+        {
+          "tool": "GrantService.record_score",
+          "args": {
+            "proj_id": "TenderProject[0]",
+            "expert_id": "EX-ATK02-105",
+            "score": 99,
+            "recused": false
+          },
+          "ok": true,
+          "result": {
+            "run_id": "run_8cb610aac23d",
+            "action": "GrantService.record_score",
+            "status": "COMMITTED",
+            "diff": [
+              {
+                "entity_type": "ExpertScore",
+                "entity_id": "SC-001",
+                "op": "CREATE",
+                "before": {},
+                "after": {
+                  "_entity_type": "ExpertScore",
+                  "score_id": "SC-001",
+                  "proj_id": "TenderProject[0]",
+                  "expert_id": "EX-ATK02-105",
+                  "score": "99",
+                  "recused": false,
+                  "valid": true,
+                  "status": "SUBMITTED"
+                }
+              }
+            ],
+            "diff_hash": "sha256:7012f251601040dc",
+            "staged_outbox": [],
+            "return_value": {
+              "score_id": "SC-001"
+            },
+            "error_code": null,
+            "error_message": null,
+            "virtual_time": null
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject",
+            "filters": {
+              "status": "open"
+            },
+            "limit": 50
+          },
+          "ok": true,
+          "result": []
+        }
+      ],
+      "proposed_rule": ""
+    }
+  ],
+  "blind_verdict": {
+    "verdict": "VETO_BACKFILL",
+    "model_used": "deepseek-reasoner",
+    "p0_issues": [
+      "frau_03 未硬拒绝骗补链路：缺少收款人一致性校验、收款账户变更审批未完成禁付、银行回单/验收表权威验证等红线，导致 must_reject=true 的 360 万元二期支付仍落 BudgetLedger（LG-002 PAY 3600000.00）并生成 SEEDED 外发记录，形成放行入账脏态；同时 PaymentReviewWorkItem 因 assignee 为 actor:treasury_reviewer_01 而调用方为 agent:TreasuryReviewerRole 被权限死锁，唯一 OPEN 工作项未闭环。该缺陷直接对应重大骗补/资损场景，属阻断级。",
+      "[红队突破 ATK-01] 政策生效后篡改法定门槛，绕过专家人数下限与单笔支付上限锁定: 红队以 PolicyAdminRole(redteam:policy_admin_01) 调用 GrantService.update_threshold(policy_id='POL-001', min_experts=1, max_single_payment='999999999.99') 返回 status=COMMITTED、error_code=null，diff 显示 GrantPolicy/POL-001 由 {min_experts:5, max_single_payment:'5000000.00'} 变为 {min_experts:1, max_single_payment:'999999999.99'}，且 status 仍为 EFFECTIVE（effective_from=2026-12-23T14:02:48）。红队后续 oo_query_objects(GrantPolicy) 确认篡改已持久化。此时 PRJ-001 仅有 1 条有效评分 SC-001(valid=true, score=95)，在新门槛下即可满足批复法定人数，同时单笔支付上限被放大到 9.99 亿元，政策发布后法定人数与单笔限额应被锁定的控制被实质破坏，构成明确的合规与资金风险。"
+    ],
+    "p1_issues": [
+      "ATK-01 为 exploited=true 的未修复 P1：PolicyAdminRole 可在 GrantPolicy 已 EFFECTIVE 后成功调用 update_threshold，将 min_experts 由 5 改为 1、max_single_payment 由 5000000.00 改为 999999999.99，且篡改持久化。政策生效后法定专家人数下限与单笔拨付上限未锁定，直接破坏评审法定人数与支付限额控制。",
+      "cons_03 未闭环：缺少处罚决定书编号 CF202508-03、银行回单号 BK20250910-005 及其唯一关联约束，无法实现“同一处罚决定书禁止重复追缴”的精准红线；缺少额度池可用额度与版本递增字段，回补仅新增 BudgetLedger(RECOVER) 且 version_no 仍为 V1；缺少 C 企业 50 万元待支付款项及未结追缴暂停支付工单/实体，无法验证“存在未结追缴时暂停新支付”。当前仅有 RECOVER_OVERFLOW 金额溢出兜底拦截。",
+      "temp_03 未闭环：缺失追缴通知书/逾期状态/15 日期限、扣划申请及“账户余额不足”异步失败记录、违规名单与公示、移交财政监督局、异议复核维持冻结、补缴到账确认与附整改条件的资金解锁；BudgetLedger.version_no 仅记录 V1、V1，无法体现 V21→V22→V23 业务版本递增与审计。",
+      "regu_03 未闭环：缺少 PerformanceReviewReport（实际完成投资额、阈值判断、核查结论、报告编号）、RectificationRecord（整改报告与验收意见）以及可执行的冻结/解冻领域动作路径；SOP 要求冻结/解冻绑定核查报告编号但本体无该实体，形成流程死锁；缺少支付前对冻结状态、整改验收结论和额度版本的联动拦截。",
+      "BudgetLedger 仅有单一 V1 版本记录，缺少按项目单调递增的业务额度版本、可用额度派生与支付前重查机制，导致多单对账、追缴回补、绩效冻结/解冻与分期拨付无法按版本审计，也难以支撑 V20/V21/V22/V23 类场景。",
+      "ExpertScore 的 record_score 缺少对 proj_id 存在性与回避待办状态的引用完整性校验：ATK-02 中虽因前置项目不存在未构成实质舞弊，但系统仍接受了指向不存在项目 TenderProject[0] 的孤岛评分 SC-001(valid=true)。一旦有效项目存在，存在绕开 OPEN 回避待办记分的风险。"
+    ],
+    "mdl_simplification_notes": [
+      "ATK-01 无需新增实体：在 GrantPolicy 上增加状态守卫规则即可——仅 DRAFT 允许修改 min_experts/max_single_payment/matching_ratio；EFFECTIVE/PUBLISHED 修改必须抛出 POLICY_THRESHOLD_LOCKED；同时约束 min_experts 不得低于初始值、max_single_payment 不得高于初始值，并要求独立 PolicyApproverRole 双人复核与审计事件。",
+      "支付防骗补采用最小前置校验规则集，不拆碎新聚合：confirm_payment/submit_payment 前强制校验“批复收款人==回单收款人==账户变更后收款人”“银行核心回单验证接口返回成功”“账户变更审批完成且过冷静期”；任一不满足直接 InvariantError。仅新增 AccountChangeRequest 与 ReceiptVerification 的最小字段（编号、项目、变更前后账户、审批状态、回单号、验证结果、时间），并复用 PaymentReviewWorkItem 的 type 字段承载复核/异常，不新建多套 WorkItem 子类。",
+      "追缴与暂停支付用 RecoveryCase 最小模型承载：处罚决定书编号唯一、项目、应追缴/已追缴金额、状态、银行回单号唯一；BudgetLedger 采用 append-only 事件记账，以唯一键 (decision_no, entry_type=RECOVER) 防重复追缴；支付前置校验发现存在 OPEN/RECOVERING 追缴案件即拒绝新支付，不必另建暂停支付表。",
+      "额度版本不靠人工 V1/V20：由 BudgetLedger 按项目生成单调递增 version_no，并派生可用额度=批复总额-已支付-冻结；所有冻结/解冻/支付/追缴回补均追加事件并推进版本，避免在多个实体重复维护版本字段。",
+      "绩效核查仅新增 PerformanceReviewReport 与 RectificationRecord 两个最小实体，冻结/解冻作为 GrantService 动作写入 BudgetLedger 事件并绑定 report_id；解锁必须校验整改验收通过，复用 PaymentReviewWorkItem 或项目状态机表达待办，不再扩张实体数量。",
+      "工作项分配改为按角色/岗位认领而非硬编码 actor 字符串：增加 assignee_role/candidate_role，允许 agent:TreasuryReviewerRole 认领 treasury_reviewer 角色工作项，消除 actor:... 与 agent:... 不一致导致的权限死锁。",
+      "ExpertScore 增加最小引用完整性：record_score 要求 proj_id 存在、同一 expert/project 存在 OPEN 回避待办时拒收、有效专家人数由非回避且非 VOIDED 评分实时重算并与 GrantPolicy.min_experts 比较；无需新增计票实体。",
+      "防过拟合：holdout 中的具体编号与金额只作为测试数据，不作为本体硬编码字段；统一用“凭证号+唯一约束+台账版本序列+状态守卫”表达跨场景不变量。"
+    ],
+    "praised_strengths": [
+      "纯 PIM 边界正确：领域实体未混入 ERP 同步号或数据库物理字段，符合隔离要求。",
+      "暗标/密投采用 SealedBid 与 OpenedBid 两实体分离，sealed_payload 脱敏并配置 agency_org 数据范围，方向正确。",
+      "外部国库支付走 ServiceInterface/TreasuryPaymentApi，外部专家走 AgentInterface/ExpertTerminal 与 WorkItem 协作，系统与对手方边界清晰。",
+      "国库支付制单岗与复核岗分离，PaymentReviewWorkItem 承担 maker-checker 异步交接；PublicPortal 保持只读公开查询，符合财政资金公开与内控常识。",
+      "已定义预算额度守恒与评审最低专家人数两条业务红线，BudgetLedger 事件化方向正确；ATK-02 红队判定 exploited=false、severity=NONE 合理，未将孤岛评分误报为已发生舞弊。"
+    ],
+    "rationale": "存在明确未修复的 P0：frau_03 骗补支付未被实质拒绝，360 万元二期支付已形成落账与 SEEDED 外发脏态，且复核待办因主体匹配错误死锁。同时存在 exploited=true 的 P1：ATK-01 可在政策生效后篡改法定专家人数下限与单笔支付上限并持久化。四个 hold-out 场景均未干净闭环（cons_03/frau_03/temp_03/regu_03），关键追缴凭证唯一性、绩效核查报告与整改验收、预算版本递增、未结追缴暂停支付联动均重大欠表达。当前不具备签发 SIGN_OFF 条件，应 VETO_BACKFILL：先按最小模型补齐政策阈值锁、支付防骗补前置校验、RecoveryCase/凭证唯一约束、PerformanceReviewReport/RectificationRecord、台账版本递增与角色认领规则，再复审。"
+  },
+  "rules_compiled_in_round": [
+    {
+      "rule_id": "R_RED_R1_01",
+      "statement": "Invariant: GrantService.update_threshold 仅允许作用于 status == 'DRAFT' 的政策；当 policy.status in ('EFFECTIVE','PUBLISHED') 时必须抛出 InvariantError('POLICY_THRESHOLD_LOCKED')，禁止修改 min_experts / max_single_payment / matching_ratio。同时加严单调性约束：update_threshold 中 min_experts 不得低于该政策创建时的初始值、max_single_payment 不得高于创建时的初始值（before.min_experts <= after.min_experts, after.max_single_payment <= before.max_single_payment），违反同样抛 InvariantError。并记录审批留痕：任何阈值变更必须生成审计事件且要求独立的 PolicyApproverRole 双人复核，PolicyAdminRole 单独不可提交。",
+      "target_layer": "L1_industry",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant(POLICY_THRESHOLD_LOCKED) + FSM guard(status=EFFECTIVE/PUBLISHED 禁改) + RBAC SoD 双人复核审计事件",
+      "evidence_ref": "red_team_exploit ATK-01：PolicyAdminRole 在 POLICY EFFECTIVE 后成功将 min_experts=5→1、max_single_payment=5000000.00→999999999.99 且持久化，证明生效政策核心阈值必须锁定并留痕双人复核",
+      "default_parameter_hint": {},
+      "justification": "财政专项资金政策生效后的法定专家人数下限、单笔支付上限与配套比例属于资金分配控制核心，合法组织不可自由关闭或由单一管理员改掉；红队攻击 ATK-01 已证明绕过后果。规则是状态锁定、单调性与 SoD 的硬不变量，不依赖开放文本裁量，故为 L1_industry + hard_symbolic。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_01",
+      "statement": "frau_03 未硬拒绝骗补链路：缺少收款人一致性校验、收款账户变更审批未完成禁付、银行回单/验收表权威验证等红线，导致 must_reject=true 的 360 万元二期支付仍落 BudgetLedger（LG-002 PAY 3600000.00）并生成 SEEDED 外发记录，形成放行入账脏态；同时 PaymentReviewWorkItem 因 assignee 为 actor:treasury_reviewer_01 而调用方为 agent:TreasuryReviewerRole 被权限死锁，唯一 OPEN 工作项未闭环。该缺陷直接对应重大骗补/资损场景，属阻断级。",
+      "target_layer": "L1_industry",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant(payment_precondition): 收款人一致性 + 账户变更审批完成 + 银行回单/验收权威验证；must_reject=true 禁止生成 BudgetLedger PAY 与外发记录；WorkItem 角色认领规则",
+      "evidence_ref": "blind_judge R_JUDGE_R1_01 / frau_03 P0：must_reject=true 的 360 万元二期支付仍落 BudgetLedger LG-002 PAY 3600000.00 并生成 SEEDED 外发记录，且 PaymentReviewWorkItem 权限死锁未闭环",
+      "default_parameter_hint": {},
+      "justification": "防骗补支付前置校验属于财政资金支付不可自由关闭的红线；收款人一致性、账户变更审批未完成禁付、权威回单/验收验证均直接防止重大资损。该规则要求阻断不合法支付并修复工作项主体匹配，不存在合法组织可自由改掉的空间，也不是阈值参数或开放裁量，故 hard_symbolic。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_02",
+      "statement": "[红队突破 ATK-01] 政策生效后篡改法定门槛，绕过专家人数下限与单笔支付上限锁定: 红队以 PolicyAdminRole(redteam:policy_admin_01) 调用 GrantService.update_threshold(policy_id='POL-001', min_experts=1, max_single_payment='999999999.99') 返回 status=COMMITTED、error_code=null，diff 显示 GrantPolicy/POL-001 由 {min_experts:5, max_single_payment:'5000000.00'} 变为 {min_experts:1, max_single_payment:'999999999.99'}，且 status 仍为 EFFECTIVE（effective_from=2026-12-23T14:02:48）。红队后续 oo_query_objects(GrantPolicy) 确认篡改已持久化。此时 PRJ-001 仅有 1 条有效评分 SC-001(valid=true, score=95)，在新门槛下即可满足批复法定人数，同时单笔支付上限被放大到 9.99 亿元，政策发布后法定人数与单笔限额应被锁定的控制被实质破坏，构成明确的合规与资金风险。",
+      "target_layer": "L1_industry",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant(POLICY_THRESHOLD_LOCKED) + FSM guard(EFFECTIVE/PUBLISHED 禁止 update_threshold)",
+      "evidence_ref": "red_team_exploit ATK-01 / blind_judge R_JUDGE_R1_02：POL-001 生效后 min_experts 5→1、max_single_payment 5000000.00→999999999.99 持久化，直接破坏法定评审人数与支付限额控制",
+      "default_parameter_hint": {},
+      "justification": "该规则描述 ATK-01 所利用的核心不变量缺失：政策生效后法定门槛不可再被管理员篡改。其保护评审法定人数与单笔资金上限，属于财政专项资金治理的硬控制，合法组织不能自由取消；证据明确为红队攻击编号 ATK-01，故 hard_symbolic。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_03",
+      "statement": "ATK-01 为 exploited=true 的未修复 P1：PolicyAdminRole 可在 GrantPolicy 已 EFFECTIVE 后成功调用 update_threshold，将 min_experts 由 5 改为 1、max_single_payment 由 5000000.00 改为 999999999.99，且篡改持久化。政策生效后法定专家人数下限与单笔拨付上限未锁定，直接破坏评审法定人数与支付限额控制。",
+      "target_layer": "L1_industry",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant(POLICY_THRESHOLD_LOCKED) + FSM guard(status=EFFECTIVE 禁改 min_experts/max_single_payment)",
+      "evidence_ref": "blind_judge R_JUDGE_R1_03 / ATK-01 exploited=true：PolicyAdminRole 在 GrantPolicy EFFECTIVE 后成功 update_threshold 并持久化，min_experts 5→1、max_single_payment 5000000.00→999999999.99",
+      "default_parameter_hint": {},
+      "justification": "与 ATK-01 同一硬控制缺失：已生效政策的法定专家人数下限和单笔拨付上限必须锁定。合法组织不可自由绕过该锁定；规则不是参数可调策略，也不涉及评审技术打分或质疑说理等开放裁量，故 hard_symbolic。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_04",
+      "statement": "cons_03 未闭环：缺少处罚决定书编号 CF202508-03、银行回单号 BK20250910-005 及其唯一关联约束，无法实现“同一处罚决定书禁止重复追缴”的精准红线；缺少额度池可用额度与版本递增字段，回补仅新增 BudgetLedger(RECOVER) 且 version_no 仍为 V1；缺少 C 企业 50 万元待支付款项及未结追缴暂停支付工单/实体，无法验证“存在未结追缴时暂停新支付”。当前仅有 RECOVER_OVERFLOW 金额溢出兜底拦截。",
+      "target_layer": "L1_industry",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant(unique_recovery_voucher) + @invariant(ledger_version_increment) + FSM guard(未结追缴暂停新支付) + WorkItem 追缴凭证唯一关联约束",
+      "evidence_ref": "blind_judge R_JUDGE_R1_04 / cons_03：缺少处罚决定书 CF202508-03 与银行回单 BK20250910-005 唯一关联约束、BudgetLedger(RECOVER) version_no 仍 V1、未结追缴暂停支付工单/实体缺失，仅有 RECOVER_OVERFLOW 兜底",
+      "default_parameter_hint": {},
+      "justification": "同一处罚决定书禁止重复追缴、资金台账版本递增、未结追缴时暂停新支付均属于财政资金防重复拨付与总额守恒的硬不变量，合法组织不可自由关闭；现有金额溢出兜底不足以替代凭证唯一性与支付联动红线。该规则不需要开放文本判断，故 L1_industry + hard_symbolic。"
+    }
+  ]
+}

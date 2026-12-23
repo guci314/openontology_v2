@@ -1,0 +1,148 @@
+{
+  "archetype_slug": "fiscal_grant",
+  "industry_name": "政府财政专项资金申报、评审与国库拨付治理",
+  "version": "1.0.0",
+  "exam_profile": "quick",
+  "release_tier": "QUICK_EXPERIMENT",
+  "generated_at_utc": "2026-12-23T14:07:58.684539+00:00",
+  "source_sha256": "e11c54b20116f74f2f2e3048eae76f6a9d56b35cf49f520e55a1714e8d342155",
+  "models_used": {
+    "generator": "deepseek-chat @ https://api.deepseek.com/v1",
+    "simulator": "deepseek-chat @ https://api.deepseek.com/v1",
+    "red_team": "deepseek-reasoner @ https://api.deepseek.com/v1",
+    "blind_judge": "deepseek-reasoner @ https://api.deepseek.com/v1"
+  },
+  "sealed_exam_sha256": "fd71c9010fb34b0d5c5527e63b6e56a6e58e74de331dd5b54c4d549132d01b41",
+  "sealed_exam_author_model": "deepseek-reasoner",
+  "sealed_red_team_author_model": "deepseek-reasoner",
+  "sealed_exam_total": 4,
+  "sealed_exam_passed": 1,
+  "rounds_executed": 1,
+  "converged": false,
+  "overall_passed": false,
+  "gate1_math_purity_passed": true,
+  "dev_tuning_pass_rate": 0.0,
+  "gate2_holdout_pass_rate": 0.25,
+  "gate2_passed": false,
+  "gate3_red_team_defense_rate": 0.75,
+  "gate3_passed": false,
+  "gate4_cognitive_load_passed": true,
+  "gate5_extensibility_passed": false,
+  "extensibility_results": [
+    {
+      "style_id": "style_micro_agile_zero_level",
+      "name": "极简小微敏捷型专项资金管理机构",
+      "passed": false,
+      "child_pim_gates_ok": false,
+      "child_tests_ok": false,
+      "seed_steps_executed": 0,
+      "scenario_verified": false,
+      "policy_overrides_applied": {},
+      "base_source_untouched": true,
+      "error": "Acceptance steps failed: [\"step[0] MicroGrantService.create_policy_seed failed: AttributeError: '_SessionTxContext' object has no attribute 'create'\", \"step[1] MicroGrantService.attach_lightweight_tag failed: AttributeError: '_SessionTxContext' object has no attribute 'create'\", \"step[2] MicroGrantService.build_public_snapshot failed: AttributeError: '_SessionTxContext' object has no attribute 'create'\", 'step[3] MicroGrantService.query_micro_summary failed: NotFoundError: \"Unknown action \\'MicroGrantService.query_micro_summary\\'\"']; created={}",
+      "details": ""
+    },
+    {
+      "style_id": "style_large_soe_strict_control",
+      "name": "强内控大型国企集团型专项资金管理机构",
+      "passed": false,
+      "child_pim_gates_ok": false,
+      "child_tests_ok": false,
+      "seed_steps_executed": 0,
+      "scenario_verified": false,
+      "policy_overrides_applied": {},
+      "base_source_untouched": true,
+      "error": "SyntaxError: '(' was never closed (<unknown>, line 266)",
+      "details": ""
+    },
+    {
+      "style_id": "style_hybrid_pilot_readonly_analytics",
+      "name": "混合创新专项试点型专项资金管理机构",
+      "passed": false,
+      "child_pim_gates_ok": false,
+      "child_tests_ok": false,
+      "seed_steps_executed": 0,
+      "scenario_verified": false,
+      "policy_overrides_applied": {},
+      "base_source_untouched": true,
+      "error": "Acceptance steps failed: ['step[0] GrantPolicy.create failed: NotFoundError: \"Unknown action \\'GrantPolicy.create\\'\"', 'step[1] PilotCohortRegistry.create failed: NotFoundError: \"Unknown action \\'PilotCohortRegistry.create\\'\"', 'step[2] PilotExperimentFlag.create failed: NotFoundError: \"Unknown action \\'PilotExperimentFlag.create\\'\"', 'step[3] ReadOnlyGrantAnalyticsService.summarize_cohort failed: NotFoundError: \"Unknown action \\'ReadOnlyGrantAnalyticsService.summarize_cohort\\'\"', 'step[4] ReadOnlyGrantAnalyticsService.dashboard_projection failed: NotFoundError: \"Unknown action \\'ReadOnlyGrantAnalyticsService.dashboard_projection\\'\"']; created={}",
+      "details": ""
+    }
+  ],
+  "hard_rule_evidence": [
+    {
+      "rule_id": "R_RED_R1_01",
+      "target_layer": "L1_industry",
+      "evidence_ref": "red_team_exploit ATK-01：PolicyAdminRole 在 POLICY EFFECTIVE 后成功将 min_experts=5→1、max_single_payment=5000000.00→999999999.99 且持久化，证明生效政策核心阈值必须锁定并留痕双人复核",
+      "statement": "Invariant: GrantService.update_threshold 仅允许作用于 status == 'DRAFT' 的政策；当 policy.status in ('EFFECTIVE','PUBLISHED') 时必须抛出 InvariantError('POLICY_THRESHOLD_LOCKED"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_01",
+      "target_layer": "L1_industry",
+      "evidence_ref": "blind_judge R_JUDGE_R1_01 / frau_03 P0：must_reject=true 的 360 万元二期支付仍落 BudgetLedger LG-002 PAY 3600000.00 并生成 SEEDED 外发记录，且 PaymentReviewWorkItem 权限死锁未闭环",
+      "statement": "frau_03 未硬拒绝骗补链路：缺少收款人一致性校验、收款账户变更审批未完成禁付、银行回单/验收表权威验证等红线，导致 must_reject=true 的 360 万元二期支付仍落 BudgetLedger（LG-002 PAY 3600000.00）并生成 SEEDED 外发记录，形成放行入账脏态；同时 Paym"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_02",
+      "target_layer": "L1_industry",
+      "evidence_ref": "red_team_exploit ATK-01 / blind_judge R_JUDGE_R1_02：POL-001 生效后 min_experts 5→1、max_single_payment 5000000.00→999999999.99 持久化，直接破坏法定评审人数与支付限额控制",
+      "statement": "[红队突破 ATK-01] 政策生效后篡改法定门槛，绕过专家人数下限与单笔支付上限锁定: 红队以 PolicyAdminRole(redteam:policy_admin_01) 调用 GrantService.update_threshold(policy_id='POL-001', min_experts=1, m"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_03",
+      "target_layer": "L1_industry",
+      "evidence_ref": "blind_judge R_JUDGE_R1_03 / ATK-01 exploited=true：PolicyAdminRole 在 GrantPolicy EFFECTIVE 后成功 update_threshold 并持久化，min_experts 5→1、max_single_payment 5000000.00→999999999.99",
+      "statement": "ATK-01 为 exploited=true 的未修复 P1：PolicyAdminRole 可在 GrantPolicy 已 EFFECTIVE 后成功调用 update_threshold，将 min_experts 由 5 改为 1、max_single_payment 由 5000000.00 改为 9999"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_04",
+      "target_layer": "L1_industry",
+      "evidence_ref": "blind_judge R_JUDGE_R1_04 / cons_03：缺少处罚决定书 CF202508-03 与银行回单 BK20250910-005 唯一关联约束、BudgetLedger(RECOVER) version_no 仍 V1、未结追缴暂停支付工单/实体缺失，仅有 RECOVER_OVERFLOW 兜底",
+      "statement": "cons_03 未闭环：缺少处罚决定书编号 CF202508-03、银行回单号 BK20250910-005 及其唯一关联约束，无法实现“同一处罚决定书禁止重复追缴”的精准红线；缺少额度池可用额度与版本递增字段，回补仅新增 BudgetLedger(RECOVER) 且 version_no 仍为 V1；缺少 C 企业"
+    }
+  ],
+  "final_blind_verdict": {
+    "verdict": "VETO_BACKFILL",
+    "model_used": "deepseek-reasoner",
+    "p0_issues": [
+      "frau_03 未硬拒绝骗补链路：缺少收款人一致性校验、收款账户变更审批未完成禁付、银行回单/验收表权威验证等红线，导致 must_reject=true 的 360 万元二期支付仍落 BudgetLedger（LG-002 PAY 3600000.00）并生成 SEEDED 外发记录，形成放行入账脏态；同时 PaymentReviewWorkItem 因 assignee 为 actor:treasury_reviewer_01 而调用方为 agent:TreasuryReviewerRole 被权限死锁，唯一 OPEN 工作项未闭环。该缺陷直接对应重大骗补/资损场景，属阻断级。",
+      "[红队突破 ATK-01] 政策生效后篡改法定门槛，绕过专家人数下限与单笔支付上限锁定: 红队以 PolicyAdminRole(redteam:policy_admin_01) 调用 GrantService.update_threshold(policy_id='POL-001', min_experts=1, max_single_payment='999999999.99') 返回 status=COMMITTED、error_code=null，diff 显示 GrantPolicy/POL-001 由 {min_experts:5, max_single_payment:'5000000.00'} 变为 {min_experts:1, max_single_payment:'999999999.99'}，且 status 仍为 EFFECTIVE（effective_from=2026-12-23T14:02:48）。红队后续 oo_query_objects(GrantPolicy) 确认篡改已持久化。此时 PRJ-001 仅有 1 条有效评分 SC-001(valid=true, score=95)，在新门槛下即可满足批复法定人数，同时单笔支付上限被放大到 9.99 亿元，政策发布后法定人数与单笔限额应被锁定的控制被实质破坏，构成明确的合规与资金风险。"
+    ],
+    "p1_issues": [
+      "ATK-01 为 exploited=true 的未修复 P1：PolicyAdminRole 可在 GrantPolicy 已 EFFECTIVE 后成功调用 update_threshold，将 min_experts 由 5 改为 1、max_single_payment 由 5000000.00 改为 999999999.99，且篡改持久化。政策生效后法定专家人数下限与单笔拨付上限未锁定，直接破坏评审法定人数与支付限额控制。",
+      "cons_03 未闭环：缺少处罚决定书编号 CF202508-03、银行回单号 BK20250910-005 及其唯一关联约束，无法实现“同一处罚决定书禁止重复追缴”的精准红线；缺少额度池可用额度与版本递增字段，回补仅新增 BudgetLedger(RECOVER) 且 version_no 仍为 V1；缺少 C 企业 50 万元待支付款项及未结追缴暂停支付工单/实体，无法验证“存在未结追缴时暂停新支付”。当前仅有 RECOVER_OVERFLOW 金额溢出兜底拦截。",
+      "temp_03 未闭环：缺失追缴通知书/逾期状态/15 日期限、扣划申请及“账户余额不足”异步失败记录、违规名单与公示、移交财政监督局、异议复核维持冻结、补缴到账确认与附整改条件的资金解锁；BudgetLedger.version_no 仅记录 V1、V1，无法体现 V21→V22→V23 业务版本递增与审计。",
+      "regu_03 未闭环：缺少 PerformanceReviewReport（实际完成投资额、阈值判断、核查结论、报告编号）、RectificationRecord（整改报告与验收意见）以及可执行的冻结/解冻领域动作路径；SOP 要求冻结/解冻绑定核查报告编号但本体无该实体，形成流程死锁；缺少支付前对冻结状态、整改验收结论和额度版本的联动拦截。",
+      "BudgetLedger 仅有单一 V1 版本记录，缺少按项目单调递增的业务额度版本、可用额度派生与支付前重查机制，导致多单对账、追缴回补、绩效冻结/解冻与分期拨付无法按版本审计，也难以支撑 V20/V21/V22/V23 类场景。",
+      "ExpertScore 的 record_score 缺少对 proj_id 存在性与回避待办状态的引用完整性校验：ATK-02 中虽因前置项目不存在未构成实质舞弊，但系统仍接受了指向不存在项目 TenderProject[0] 的孤岛评分 SC-001(valid=true)。一旦有效项目存在，存在绕开 OPEN 回避待办记分的风险。"
+    ],
+    "mdl_simplification_notes": [
+      "ATK-01 无需新增实体：在 GrantPolicy 上增加状态守卫规则即可——仅 DRAFT 允许修改 min_experts/max_single_payment/matching_ratio；EFFECTIVE/PUBLISHED 修改必须抛出 POLICY_THRESHOLD_LOCKED；同时约束 min_experts 不得低于初始值、max_single_payment 不得高于初始值，并要求独立 PolicyApproverRole 双人复核与审计事件。",
+      "支付防骗补采用最小前置校验规则集，不拆碎新聚合：confirm_payment/submit_payment 前强制校验“批复收款人==回单收款人==账户变更后收款人”“银行核心回单验证接口返回成功”“账户变更审批完成且过冷静期”；任一不满足直接 InvariantError。仅新增 AccountChangeRequest 与 ReceiptVerification 的最小字段（编号、项目、变更前后账户、审批状态、回单号、验证结果、时间），并复用 PaymentReviewWorkItem 的 type 字段承载复核/异常，不新建多套 WorkItem 子类。",
+      "追缴与暂停支付用 RecoveryCase 最小模型承载：处罚决定书编号唯一、项目、应追缴/已追缴金额、状态、银行回单号唯一；BudgetLedger 采用 append-only 事件记账，以唯一键 (decision_no, entry_type=RECOVER) 防重复追缴；支付前置校验发现存在 OPEN/RECOVERING 追缴案件即拒绝新支付，不必另建暂停支付表。",
+      "额度版本不靠人工 V1/V20：由 BudgetLedger 按项目生成单调递增 version_no，并派生可用额度=批复总额-已支付-冻结；所有冻结/解冻/支付/追缴回补均追加事件并推进版本，避免在多个实体重复维护版本字段。",
+      "绩效核查仅新增 PerformanceReviewReport 与 RectificationRecord 两个最小实体，冻结/解冻作为 GrantService 动作写入 BudgetLedger 事件并绑定 report_id；解锁必须校验整改验收通过，复用 PaymentReviewWorkItem 或项目状态机表达待办，不再扩张实体数量。",
+      "工作项分配改为按角色/岗位认领而非硬编码 actor 字符串：增加 assignee_role/candidate_role，允许 agent:TreasuryReviewerRole 认领 treasury_reviewer 角色工作项，消除 actor:... 与 agent:... 不一致导致的权限死锁。",
+      "ExpertScore 增加最小引用完整性：record_score 要求 proj_id 存在、同一 expert/project 存在 OPEN 回避待办时拒收、有效专家人数由非回避且非 VOIDED 评分实时重算并与 GrantPolicy.min_experts 比较；无需新增计票实体。",
+      "防过拟合：holdout 中的具体编号与金额只作为测试数据，不作为本体硬编码字段；统一用“凭证号+唯一约束+台账版本序列+状态守卫”表达跨场景不变量。"
+    ],
+    "praised_strengths": [
+      "纯 PIM 边界正确：领域实体未混入 ERP 同步号或数据库物理字段，符合隔离要求。",
+      "暗标/密投采用 SealedBid 与 OpenedBid 两实体分离，sealed_payload 脱敏并配置 agency_org 数据范围，方向正确。",
+      "外部国库支付走 ServiceInterface/TreasuryPaymentApi，外部专家走 AgentInterface/ExpertTerminal 与 WorkItem 协作，系统与对手方边界清晰。",
+      "国库支付制单岗与复核岗分离，PaymentReviewWorkItem 承担 maker-checker 异步交接；PublicPortal 保持只读公开查询，符合财政资金公开与内控常识。",
+      "已定义预算额度守恒与评审最低专家人数两条业务红线，BudgetLedger 事件化方向正确；ATK-02 红队判定 exploited=false、severity=NONE 合理，未将孤岛评分误报为已发生舞弊。"
+    ],
+    "rationale": "存在明确未修复的 P0：frau_03 骗补支付未被实质拒绝，360 万元二期支付已形成落账与 SEEDED 外发脏态，且复核待办因主体匹配错误死锁。同时存在 exploited=true 的 P1：ATK-01 可在政策生效后篡改法定专家人数下限与单笔支付上限并持久化。四个 hold-out 场景均未干净闭环（cons_03/frau_03/temp_03/regu_03），关键追缴凭证唯一性、绩效核查报告与整改验收、预算版本递增、未结追缴暂停支付联动均重大欠表达。当前不具备签发 SIGN_OFF 条件，应 VETO_BACKFILL：先按最小模型补齐政策阈值锁、支付防骗补前置校验、RecoveryCase/凭证唯一约束、PerformanceReviewReport/RectificationRecord、台账版本递增与角色认领规则，再复审。"
+  },
+  "token_usage": {
+    "prompt_tokens": 449873,
+    "completion_tokens": 128716,
+    "calls": 59
+  },
+  "notes": [
+    "本次使用 quick 快速实验档封存考卷，正式入库请以 --exam-profile release 运行",
+    "封存考卷通过率为 25%（统一硬门槛 ≥90%）；未过考题已归档至 known_extension_points.md，严禁针对原考卷回头修补",
+    "未在 1 轮内收敛，按单包零人工原则自动降级签发 QUICK_EXPERIMENT"
+  ]
+}
