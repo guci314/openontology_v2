@@ -192,6 +192,8 @@ def verify_sync_adapter(
     rt = _build_runtime_from_module(runtime_module, factory)
     try:
         adapter = rt.get_binding(service_name)
+        if adapter is None:
+            adapter = rt._sync_channels.get(service_name)
         if not isinstance(adapter, BidirectionalSyncAdapter):
             raise TypeError(
                 f"Binding for {service_name!r} is {type(adapter).__name__}, expected BidirectionalSyncAdapter"
@@ -555,8 +557,61 @@ def verify_differential_falsification(
             tmp_dir_obj.cleanup()
 
 
+class InspectSyncLinksParams(BaseModel):
+    runtime_module: str = Field(description="Python module name or path to .py file defining build_runtime()")
+    factory: str = Field(default="build_runtime", description="Callable name returning an OntologyRuntime")
+    db_path: str | None = Field(default=None, description="Optional persisted brain.sqlite3 path")
+    target: str | None = Field(default=None, description="Optional PSM sync channel / target filter")
+    entity_type: str | None = Field(default=None, description="Optional entity type filter")
+    sync_status: str | None = Field(default=None, description="Optional status filter (SYNCED/FAILED/DEAD_LETTER/SANDBOX_INTERCEPTED)")
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+def inspect_sync_links(
+    runtime_module: str,
+    *,
+    factory: str = "build_runtime",
+    db_path: str | None = None,
+    target: str | None = None,
+    entity_type: str | None = None,
+    sync_status: str | None = None,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """FDE-only diagnostic tool to inspect PSM ``ontology_sync_links`` (Crosswalk & sync state, always redacted)."""
+    mod, _ = _resolve_module_and_path(runtime_module)
+    fn = getattr(mod, factory, None)
+    if not callable(fn):
+        raise ValueError(f"Module {runtime_module!r} does not define callable {factory!r} returning OntologyRuntime")
+    kwargs: dict[str, Any] = {}
+    if db_path:
+        db_url = f"sqlite:///{Path(db_path).resolve()}"
+        sig = inspect.signature(fn)
+        if "db_url" in sig.parameters:
+            kwargs["db_url"] = db_url
+        elif "brain_db_url" in sig.parameters:
+            kwargs["brain_db_url"] = db_url
+    rt = fn(**kwargs)
+    if not isinstance(rt, OntologyRuntime):
+        raise TypeError(f"{factory}() did not return an OntologyRuntime instance")
+    try:
+        links = rt.sync_links(
+            target=target,
+            entity_type=entity_type,
+            sync_status=sync_status,
+            limit=limit,
+            unmasked=False,
+        )
+        return {
+            "ontology": rt.ontology.name,
+            "count": len(links),
+            "sync_links": links,
+        }
+    finally:
+        rt.close()
+
+
 def create_fde_mcp_server(*, isolated: bool = True) -> MCPServer:
-    """Create the 6-tool headless AI-FDE MCP server (fresh-subprocess isolated by default)."""
+    """Create the 7-tool headless AI-FDE MCP server (fresh-subprocess isolated by default)."""
     srv = MCPServer("openontology-fde-mcp")
     mod_name = __name__
     srv.register(
@@ -601,5 +656,14 @@ def create_fde_mcp_server(*, isolated: bool = True) -> MCPServer:
             if isolated
             else verify_differential_falsification
         ),
+    )
+    srv.register(
+        "inspect_sync_links",
+        description=(
+            "FDE-only diagnostic tool: inspect PSM ontology_sync_links (Crosswalk external_id bindings "
+            "and sync statuses, masked-redacted; never exposed on M0 business cards)."
+        ),
+        params_model=InspectSyncLinksParams,
+        handler=make_isolated_handler(mod_name, "inspect_sync_links", InspectSyncLinksParams) if isolated else inspect_sync_links,
     )
     return srv

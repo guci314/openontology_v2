@@ -328,18 +328,21 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
             continue
         sd: list[str] = ["stateDiagram-v2"]
         seen_states: list[str] = []
+        dst_in_count: dict[str, int] = {}
         for src, dsts in trans.items():
             if src not in seen_states:
                 seen_states.append(src)
             for dst in dsts:
                 if dst not in seen_states:
                     seen_states.append(dst)
+                dst_in_count[dst] = dst_in_count.get(dst, 0) + 1
         for st in seen_states:
             zh_st = onto._mm_state_label(st, ecls)
             if zh_st != st:
                 sd.append(f'    state "{_san_cjk(onto, zh_st, max_cols=24)}" as {st}')
         all_targets = {d for dsts in trans.values() for d in dsts}
         inits = [st for st in trans if st not in all_targets] or [next(iter(trans))]
+        ent_zh_title = _compact_entity_title(onto, ecls, max_cols=18)
         for st in inits:
             sd.append(f"    [*] --> {st}")
         for src, dsts in trans.items():
@@ -349,14 +352,22 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
                 for dst in dsts:
                     act_lbls = trans_action_labels.get((ename, src, dst), [])
                     if act_lbls:
-                        edge_txt = _san_cjk(onto, " / ".join(act_lbls[:2]), max_cols=24)
+                        # Shorten converging labels onto shared targets (e.g. multiple -> cancelled) to prevent overlap
+                        if dst_in_count.get(dst, 0) >= 2:
+                            compact_lbls = []
+                            for lb in act_lbls[:1]:
+                                c = lb.replace(ent_zh_title, "").strip(" ·_-") if ent_zh_title and len(lb) > len(ent_zh_title) else lb
+                                compact_lbls.append(c or lb)
+                            edge_txt = _san_cjk(onto, compact_lbls[0], max_cols=10)
+                        else:
+                            edge_txt = _san_cjk(onto, " / ".join(act_lbls[:2]), max_cols=20)
                         sd.append(f"    {src} --> {dst} : {edge_txt}")
                     else:
                         sd.append(f"    {src} --> {dst}")
         state_diagrams[ename] = "\n".join(sd)
 
     # ------------------------------------------------------------------
-    # 4. Human-Centric View 1: Service & Boundary Model
+    # 4. Human-Centric View 1: Service & Boundary Model (L1 <= 12 nodes, zero raw English edge labels)
     # ------------------------------------------------------------------
     sb: list[str] = [FLOWCHART_INIT, "flowchart LR"]
     pub_services = {k: v for k, v in onto.services.items() if v.public}
@@ -364,42 +375,88 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
     pub_roles = {k: v for k, v in onto.roles.items() if v.public}
     priv_roles = {k: v for k, v in onto.roles.items() if not v.public}
 
+    raw_sb_count = (
+        len(pub_services)
+        + len(pub_roles)
+        + len(priv_services)
+        + len(priv_roles)
+        + (1 if domain_entities else 0)
+        + len(onto.service_interfaces)
+        + len(onto.agent_interfaces)
+    )
+    collapse_priv_services = raw_sb_count > 12 and len(priv_services) >= 2
+    effective_sb_count = raw_sb_count - (len(priv_services) - 1 if collapse_priv_services else 0)
+    collapsed_priv_roles: set[str] = set()
+    if effective_sb_count > 12 and len(priv_roles) > 2:
+        # Keep roles with most actions/SOPs visible individually and fold overflow into a compact group node
+        keep_n = max(1, len(priv_roles) - (effective_sb_count - 12) - 1)
+        role_ranked = sorted(
+            priv_roles.keys(),
+            key=lambda rn: (len(priv_roles[rn].allowed_actions) + len(priv_roles[rn].sops)),
+            reverse=True,
+        )
+        collapsed_priv_roles = set(role_ranked[keep_n:])
+
+    def _sb_node_text(icon: str, disp: str, tag_text: str) -> str:
+        single = f"{icon} {disp}（{tag_text}）"
+        # Keep short labels single-line (backward-compatible), wrap long labels so foreignObject never overflows 200px
+        disp_cols = sum(2 if ord(ch) > 127 else 1 for ch in single)
+        if disp_cols <= 38:
+            return single
+        return f"{icon} {wrap_cjk(disp, max_cols=16, max_lines=2)}<br/>（{tag_text}）"
+
     if pub_services or pub_roles:
         sb.append('    subgraph INBOUND["对外提供 · 服务窗口"]')
         for sname, sspec in pub_services.items():
             ops = list(sspec.operations.values())
             tag = "只读服务" if (ops and all(op.readonly for op in ops)) else "公开服务"
-            s_disp = _short_title_cjk(onto, sspec.description, fallback=sname, max_cols=24)
+            s_disp = _short_title_cjk(onto, sspec.description, fallback=sname, max_cols=22)
             op_labels = [
-                _short_title_cjk(onto, ospec.description, fallback=oname, max_cols=18)
-                for oname, ospec in list(sspec.operations.items())[:3]
+                _short_title_cjk(onto, ospec.description, fallback=oname, max_cols=14)
+                for oname, ospec in list(sspec.operations.items())[:2]
             ]
             op_names = "、".join(op_labels)
-            if len(sspec.operations) > 3:
+            if len(sspec.operations) > 2:
                 op_names += "…"
-            op_suffix = f"<br/>{wrap_cjk(_san_cjk(onto, op_names, max_cols=48), max_cols=24, max_lines=2)}" if op_names else ""
-            sb.append(f'        PUB_S_{sname}["⚡ {s_disp}（{tag}）{op_suffix}"]')
+            op_suffix = f"<br/>{wrap_cjk(_san_cjk(onto, op_names, max_cols=32), max_cols=16, max_lines=2)}" if op_names else ""
+            sb.append(f'        PUB_S_{sname}["{_sb_node_text("⚡", s_disp, tag)}{op_suffix}"]')
         for rname, rspec in pub_roles.items():
-            r_disp = _short_title_cjk(onto, rspec.description, fallback=rname, max_cols=24)
+            r_disp = _short_title_cjk(onto, rspec.description, fallback=rname, max_cols=22)
             sop_cnt = f" · {len(rspec.sops)} 条指引" if rspec.sops else ""
-            sb.append(f'        PUB_R_{rname}["💬 {r_disp}（柜台岗位{sop_cnt}）"]')
+            sb.append(f'        PUB_R_{rname}["{_sb_node_text("💬", r_disp, f"柜台岗位{sop_cnt}")}"]')
         sb.append("    end")
 
     has_core = bool(priv_services or priv_roles or domain_entities)
     if has_core:
         core_name = (
-            _short_title_cjk(onto, onto.description, fallback=onto.name, max_cols=28)
+            _short_title_cjk(onto, onto.description, fallback=onto.name, max_cols=24)
             if onto.description and onto._has_cjk(onto.description)
-            else _san_cjk(onto, onto.name, max_cols=28)
+            else _san_cjk(onto, onto.name, max_cols=24)
         )
         sb.append(f'    subgraph CORE["业务系统核心 · {core_name}"]')
-        for sname, sspec in priv_services.items():
-            s_disp = _short_title_cjk(onto, sspec.description, fallback=sname, max_cols=24)
-            sb.append(f'        INT_S_{sname}["⚙ {s_disp}（内部服务）"]')
+        if collapse_priv_services:
+            svc_titles = [
+                _short_title_cjk(onto, sspec.description, fallback=sname, max_cols=14)
+                for sname, sspec in list(priv_services.items())[:3]
+            ]
+            svc_preview = " · ".join(svc_titles) + (f" 等{len(priv_services)}项" if len(priv_services) > 3 else "")
+            sb.append(f'        INT_S_GROUP["⚙ 内部业务服务（{len(priv_services)}个）<br/>{wrap_cjk(svc_preview, max_cols=18, max_lines=2)}"]')
+        else:
+            for sname, sspec in priv_services.items():
+                s_disp = _short_title_cjk(onto, sspec.description, fallback=sname, max_cols=20)
+                sb.append(f'        INT_S_{sname}["{_sb_node_text("⚙", s_disp, "内部服务")}"]')
         for rname, rspec in priv_roles.items():
-            r_disp = _short_title_cjk(onto, rspec.description, fallback=rname, max_cols=24)
+            if rname in collapsed_priv_roles:
+                continue
+            r_disp = _short_title_cjk(onto, rspec.description, fallback=rname, max_cols=20)
             sop_cnt = f" · {len(rspec.sops)} 条指引" if rspec.sops else ""
-            sb.append(f'        INT_R_{rname}["👤 {r_disp}（内部岗位{sop_cnt}）"]')
+            sb.append(f'        INT_R_{rname}["{_sb_node_text("👤", r_disp, f"内部岗位{sop_cnt}")}"]')
+        if collapsed_priv_roles:
+            gr_names = " · ".join(
+                _short_title_cjk(onto, priv_roles[rn].description, fallback=rn, max_cols=12)
+                for rn in sorted(collapsed_priv_roles)[:3]
+            )
+            sb.append(f'        INT_R_GROUP["👤 其他业务岗位（{len(collapsed_priv_roles)}个）<br/>{wrap_cjk(gr_names, max_cols=18, max_lines=2)}"]')
         if domain_entities:
             ent_labels = [onto._mm_entity_label(ecls) for ecls in domain_entities.values()]
             shown = ent_labels[:4]
@@ -418,17 +475,40 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
         for sname, sspec in onto.service_interfaces.items():
             ops = list(sspec.operations.values())
             ro_tag = "外部只读" if (ops and all(op.readonly for op in ops)) else "外部系统"
-            s_disp = _short_title_cjk(onto, sspec.description, fallback=sname, max_cols=24)
-            sb.append(f'        EXT_S_{sname}["🔌 {s_disp}（{ro_tag}）"]')
+            s_disp = _short_title_cjk(onto, sspec.description, fallback=sname, max_cols=20)
+            sb.append(f'        EXT_S_{sname}["{_sb_node_text("🔌", s_disp, ro_tag)}"]')
         for aname, aspec in onto.agent_interfaces.items():
-            a_disp = _short_title_cjk(onto, aspec.description, fallback=aname, max_cols=24)
+            a_disp = _short_title_cjk(onto, aspec.description, fallback=aname, max_cols=20)
             if aspec.trust == "organ":
-                sb.append(f'        EXT_A_{aname}["🏢 {a_disp}（自有外部终端）"]')
+                sb.append(f'        EXT_A_{aname}["{_sb_node_text("🏢", a_disp, "自有外部终端")}"]')
             elif aspec.trust == "counterparty":
-                sb.append(f'        EXT_A_{aname}["🤝 {a_disp}（外部对手方）"]')
+                sb.append(f'        EXT_A_{aname}["{_sb_node_text("🤝", a_disp, "外部对手方")}"]')
             else:
-                sb.append(f'        EXT_A_{aname}["🤖 {a_disp}（外部协作者）"]')
+                sb.append(f'        EXT_A_{aname}["{_sb_node_text("🤖", a_disp, "外部协作者")}"]')
         sb.append("    end")
+
+    _GENERIC_OP_ZH_HINTS: tuple[tuple[str, str], ...] = (
+        ("sla", "超时升级处置"),
+        ("escalat", "超时升级处置"),
+        ("timeout", "超时异常处理"),
+        ("dead_letter", "异常死信处置"),
+        ("failure", "失败异常处理"),
+        ("fail", "失败异常处理"),
+        ("review", "审核复核"),
+        ("approve", "审批核准"),
+        ("reject", "驳回处置"),
+        ("accept", "接单确认"),
+        ("confirm", "确认反馈"),
+        ("settle", "资金结算"),
+        ("transfer", "资金划转"),
+        ("pay", "资金支付"),
+        ("issue", "发料出库执行"),
+        ("dispatch", "派发执行"),
+        ("deliver", "交付履约"),
+        ("inspect", "核验放行"),
+        ("notify", "通知提醒"),
+        ("alert", "风险告警"),
+    )
 
     def _sb_op_label(target: str, op_name: str, *, is_outbox: bool = False) -> str:
         if not op_name:
@@ -436,25 +516,51 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
         if target in onto.agent_interfaces:
             sk = next((s for s in onto.agent_interfaces[target].skills if s.name == op_name), None)
             if sk is not None and onto._has_cjk(sk.description):
-                return f"派单：{_short_title_cjk(onto, sk.description, fallback=op_name, max_cols=20)}"
+                return f"派单：{_short_title_cjk(onto, sk.description, fallback='', max_cols=14)}"
         if target in onto.service_interfaces:
             ospec = onto.service_interfaces[target].operations.get(op_name)
             if ospec is not None and onto._has_cjk(ospec.description):
                 prefix = "异步外发" if is_outbox else "同步"
-                return f"{prefix}：{_short_title_cjk(onto, ospec.description, fallback=op_name, max_cols=20)}"
-            if is_outbox:
-                return f"异步外发：{_san_cjk(onto, op_name, max_cols=22)}"
+                return f"{prefix}：{_short_title_cjk(onto, ospec.description, fallback='', max_cols=14)}"
+        # Search declared @actions / @ops / Role @sops for matching Chinese description
+        op_low = op_name.lower()
+        for aspec in onto.actions.values():
+            mlow = (aspec.method_name or "").lower()
+            if (mlow == op_low or (op_low and mlow and (op_low in mlow or mlow in op_low))) and onto._has_cjk(aspec.description):
+                short_a = _short_title_cjk(onto, aspec.description, fallback="", max_cols=14)
+                if short_a:
+                    prefix = "异步外发" if is_outbox else "协作"
+                    return f"{prefix}：{short_a}"
+        if target in onto.roles:
+            for sp in onto.roles[target].sops:
+                if (sp.name.lower() == op_low or op_low in sp.name.lower()) and onto._has_cjk(sp.trigger or sp.description):
+                    short_s = _short_title_cjk(onto, sp.trigger or sp.description, fallback="", max_cols=14)
+                    if short_s:
+                        return f"协作：{short_s}"
+        if onto._has_cjk(op_name):
+            return f"{'异步外发' if is_outbox else '协作'}：{_san_cjk(onto, op_name, max_cols=14)}"
+        for tok, zh in _GENERIC_OP_ZH_HINTS:
+            if tok in op_low:
+                return f"{'异步外发' if is_outbox else '协作'}：{zh}"
+        if is_outbox:
+            return f"异步外发：{_san_cjk(onto, op_name, max_cols=22)}"
         return f"协作任务：{_san_cjk(onto, op_name, max_cols=24)}"
 
+    def _sb_service_node(sname: str) -> str:
+        if sname in pub_services:
+            return f"PUB_S_{sname}"
+        return "INT_S_GROUP" if collapse_priv_services else f"INT_S_{sname}"
+
+    def _sb_role_node(rname: str) -> str:
+        if rname in pub_roles:
+            return f"PUB_R_{rname}"
+        return "INT_R_GROUP" if rname in collapsed_priv_roles else f"INT_R_{rname}"
+
     def _sb_target_node(target: str) -> str | None:
-        if target in pub_roles:
-            return f"PUB_R_{target}"
-        if target in priv_roles:
-            return f"INT_R_{target}"
-        if target in pub_services:
-            return f"PUB_S_{target}"
-        if target in priv_services:
-            return f"INT_S_{target}"
+        if target in pub_roles or target in priv_roles:
+            return _sb_role_node(target)
+        if target in pub_services or target in priv_services:
+            return _sb_service_node(target)
         if target in onto.service_interfaces:
             return f"EXT_S_{target}"
         if target in onto.agent_interfaces:
@@ -470,7 +576,7 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
             sb_edges.append(line)
 
     for sname, sspec in onto.services.items():
-        snode = f"PUB_S_{sname}" if sspec.public else f"INT_S_{sname}"
+        snode = _sb_service_node(sname)
         touches_dom = False
         for oname, ospec in sspec.operations.items():
             for tgt, op_lbl in onto._extract_workitem_dispatches(ospec.fn):
@@ -503,7 +609,7 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
             _add_sb_edge(f"    EXT_S_{sname} -.->|主数据同步| DOM_CORE")
 
     for rname, rspec in onto.roles.items():
-        rnode = f"PUB_R_{rname}" if rspec.public else f"INT_R_{rname}"
+        rnode = _sb_role_node(rname)
         gov_dom = False
         gov_svcs: set[str] = set()
         for aspec in onto.actions.values():
@@ -518,7 +624,7 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
             elif domain_entities and (rname in aspec.roles or aspec.name in rspec.allowed_actions):
                 gov_dom = True
         for sname in sorted(gov_svcs):
-            snode = f"PUB_S_{sname}" if onto.services[sname].public else f"INT_S_{sname}"
+            snode = _sb_service_node(sname)
             _add_sb_edge(f"    {rnode} -->|调用| {snode}")
         if gov_dom and domain_entities:
             _add_sb_edge(f"    {rnode} -->|操作| DOM_CORE")
@@ -627,9 +733,17 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
         domain_model_str = "\n".join(dm)
 
     # ------------------------------------------------------------------
-    # 6. Human-Centric View 3: Deterministic Swimlane Activity Diagram
+    # 6. Human-Centric View 3: Deterministic Swimlane Activity Diagram + RFC-0004 L1/L2 & Module Views
     # ------------------------------------------------------------------
-    bp_str = _build_business_process_swimlane(
+    from .dsl_mermaid_views import (
+        render_master_data_governance,
+        render_module_class_diagrams,
+        render_module_overview,
+        render_process_flows,
+        render_value_stream_overview,
+    )
+
+    bp_str, bp_meta = _build_business_process_swimlane_with_meta(
         onto,
         domain_entities=domain_entities,
         wi_names=wi_names,
@@ -638,6 +752,43 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
         pub_services=pub_services,
         pub_roles=pub_roles,
     )
+    non_wi_entities = {k: v for k, v in domain_entities.items() if k not in wi_names}
+    master_gov_str = render_master_data_governance(
+        onto,
+        master_actions=bp_meta["master_actions"],
+        semantics=bp_meta["all_semantics"],
+        non_wi_entities=non_wi_entities,
+    )
+    should_emit_zoom = bool(
+        onto.flows
+        or len(bp_meta["active_actions"]) > 12
+        or sum(1 for e in non_wi_entities if onto.resolve_entity_kind(e) == "document") >= 4
+    )
+    value_stream_str = (
+        render_value_stream_overview(
+            onto,
+            active_actions=bp_meta["active_actions"],
+            semantics=bp_meta["semantics"],
+            action_lane=bp_meta["action_lane"],
+            action_dispatches=action_dispatches,
+            action_outbox_dispatches=action_outbox_dispatches,
+            non_wi_entities=non_wi_entities,
+        )
+        if should_emit_zoom
+        else ""
+    )
+    process_flows = render_process_flows(
+        onto,
+        active_actions=bp_meta["active_actions"],
+        semantics=bp_meta["semantics"],
+        action_lane=bp_meta["action_lane"],
+        action_dispatches=action_dispatches,
+        action_outbox_dispatches=action_outbox_dispatches,
+        non_wi_entities=non_wi_entities,
+        wi_names=wi_names,
+    )
+    mod_overview_str = render_module_overview(onto, domain_entities)
+    mod_class_diagrams = render_module_class_diagrams(onto, domain_entities, wi_names)
 
     return {
         "service_boundary": "\n".join(sb),
@@ -646,6 +797,11 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
         "overview": "\n".join(ov),
         "class_diagram": "\n".join(cd),
         "state_diagrams": state_diagrams,
+        "value_stream_overview": value_stream_str,
+        "process_flows": process_flows,
+        "master_data_governance": master_gov_str,
+        "module_overview": mod_overview_str,
+        "module_class_diagrams": mod_class_diagrams,
     }
 
 
@@ -659,10 +815,34 @@ def _build_business_process_swimlane(
     pub_services: Mapping[str, "ServiceSpec"],
     pub_roles: Mapping[str, "RoleSpec"],
 ) -> str:
-    """Build a collision-free, CJK-localized UML Swimlane Activity Diagram from PIM + AST."""
+    bp_str, _ = _build_business_process_swimlane_with_meta(
+        onto,
+        domain_entities=domain_entities,
+        wi_names=wi_names,
+        action_dispatches=action_dispatches,
+        action_outbox_dispatches=action_outbox_dispatches,
+        pub_services=pub_services,
+        pub_roles=pub_roles,
+    )
+    return bp_str
+
+
+def _build_business_process_swimlane_with_meta(
+    onto: "Ontology",
+    *,
+    domain_entities: Mapping[str, type["Entity"]],
+    wi_names: set[str],
+    action_dispatches: Mapping[str, list[tuple[str, str]]],
+    action_outbox_dispatches: Mapping[str, list[tuple[str, str]]],
+    pub_services: Mapping[str, "ServiceSpec"],
+    pub_roles: Mapping[str, "RoleSpec"],
+) -> tuple[str, dict[str, Any]]:
+    """Build a collision-free, CJK-localized, denoised UML Swimlane Activity Diagram from PIM + AST."""
+    from .dsl_mermaid_views import is_master_only_action, is_sync_glue_action
+
     non_wi_entities = {k: v for k, v in domain_entities.items() if k not in wi_names}
 
-    active_actions: dict[str, "ActionSpec"] = {}
+    raw_actions: dict[str, "ActionSpec"] = {}
     for aname, aspec in onto.actions.items():
         if aspec.entity_cls is not None:
             if aspec.entity_cls.__name__ in wi_names:
@@ -677,12 +857,39 @@ def _build_business_process_swimlane(
                 any_role_allows = any(aname in rspec.allowed_actions for rspec in onto.roles.values())
                 if not any_role_allows:
                     continue
-        active_actions[aname] = aspec
+        # RFC-0004 Denoising Rule 3: exclude external-sync-only technical glue from business swimlanes
+        if onto.roles and is_sync_glue_action(onto, aname, aspec):
+            continue
+        raw_actions[aname] = aspec
 
-    semantics: dict[str, dict[str, Any]] = {
+    all_semantics: dict[str, dict[str, Any]] = {
         aname: onto._extract_action_semantics(aspec, domain_entities)
-        for aname, aspec in active_actions.items()
+        for aname, aspec in raw_actions.items()
     }
+
+    has_documents = any(onto.resolve_entity_kind(e) == "document" for e in non_wi_entities)
+    is_large_or_typed = bool(
+        len(non_wi_entities) >= 5
+        or len(raw_actions) > 12
+        or onto.entity_kinds
+        or onto.modules
+        or onto.flows
+    )
+
+    # RFC-0004 Denoising Rule 2: separate pure master-data CRUD out of transaction swimlanes on medium/large ontologies
+    active_actions: dict[str, "ActionSpec"] = {}
+    master_actions: dict[str, "ActionSpec"] = {}
+    for aname, aspec in raw_actions.items():
+        if has_documents and is_large_or_typed and is_master_only_action(onto, aspec, all_semantics[aname], non_wi_entities):
+            master_actions[aname] = aspec
+        else:
+            active_actions[aname] = aspec
+    if not active_actions:
+        active_actions = dict(raw_actions)
+        master_actions = {}
+
+    semantics: dict[str, dict[str, Any]] = {aname: all_semantics[aname] for aname in active_actions}
+    large_graph = len(active_actions) > 12
 
     lanes: dict[str, tuple[str, list[str], set[str]]] = {}
 
@@ -817,6 +1024,9 @@ def _build_business_process_swimlane(
         for req_ent in sem["requires"]:
             if any(c_ent == req_ent for c_ent, _ in sem["creates"]):
                 continue
+            # RFC-0004 Denoising Rule 1: cut master/ledger -> document Cartesian tx.require reference edges
+            if has_documents and is_large_or_typed and onto.resolve_entity_kind(req_ent) in ("master", "ledger"):
+                continue
             for creator in creators_by_entity.get(req_ent, ()):
                 if creator != aname and not semantics[creator]["transitions"]:
                     _add_bp_edge(action_nid[creator], "-->", action_nid[aname])
@@ -861,6 +1071,9 @@ def _build_business_process_swimlane(
             for cons in cons_list:
                 if prod == cons:
                     continue
+                # RFC-0004 Denoising Rule 4: suppress noisy reverse-loop edges on large diagrams (details live in FSM)
+                if large_graph and state == "draft" and "unaudit" in (active_actions[prod].method_name or prod).lower():
+                    continue
                 cons_lane = action_lane[cons]
                 matching_wi = next((op_lbl for tgt, op_lbl in prod_disps if tgt == cons_lane), None)
                 if matching_wi is not None:
@@ -883,11 +1096,14 @@ def _build_business_process_swimlane(
                     if creator != aname:
                         _add_bp_edge(action_nid[creator], "-.->|可选更新|", action_nid[aname])
 
+    _negative_terminals = frozenset({"cancelled", "canceled", "archived", "force_closed", "voided", "aborted"})
     for aname, sem in semantics.items():
         for ent_name, _, to_st in sem["transitions"]:
             ecls = non_wi_entities.get(ent_name)
             if ecls is not None and ecls.__oo_transitions__ and to_st in ecls.__oo_transitions__:
                 if len(ecls.__oo_transitions__[to_st]) == 0:
+                    if large_graph and to_st in _negative_terminals:
+                        continue
                     end_nid = onto._mm_id("BP_END", f"{ent_name}_{to_st}")
                     end_zh = onto._mm_state_label(to_st, ecls)
                     _add_lane_node(action_lane[aname], end_nid, f'{end_nid}(("结束<br/>{end_zh}"))')
@@ -1029,4 +1245,10 @@ def _build_business_process_swimlane(
         top_lines.append("    classDef finalNode stroke-width:3px;")
         top_lines.append(f"    class {','.join(final_nodes)} finalNode;")
 
-    return "\n".join(top_lines)
+    return "\n".join(top_lines), {
+        "active_actions": active_actions,
+        "master_actions": master_actions,
+        "semantics": semantics,
+        "all_semantics": all_semantics,
+        "action_lane": action_lane,
+    }

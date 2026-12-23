@@ -580,3 +580,98 @@ export function splitServiceTarget(targetName) {
   }
   return { service: s, operation: s };
 }
+
+const ENTITY_KIND_ORDER = { document: 0, ledger: 1, master: 2 };
+const ENTITY_KIND_GROUP_LABELS = {
+  document: "📄 业务单据",
+  ledger: "📊 台账余额",
+  master: "🗂 基础档案",
+  other: "📋 协作待办与其他",
+};
+
+export function entityKindIcon(kind) {
+  if (kind === "document") return "📄";
+  if (kind === "ledger") return "📊";
+  if (kind === "master") return "🗂";
+  return "📋";
+}
+
+export function groupEntitiesForRoleNav(entities, entityKinds, entityModules, moduleLabels, entityCounts) {
+  const kinds = entityKinds && typeof entityKinds === "object" ? entityKinds : {};
+  const mods = entityModules && typeof entityModules === "object" ? entityModules : {};
+  const modLabels = moduleLabels && typeof moduleLabels === "object" ? moduleLabels : {};
+  const counts = entityCounts && typeof entityCounts === "object" ? entityCounts : {};
+
+  const sortList = (list) =>
+    [...list].sort((a, b) => {
+      const aWi = a === "WorkItem" ? 1 : 0;
+      const bWi = b === "WorkItem" ? 1 : 0;
+      if (aWi !== bWi) return aWi - bWi;
+      const ka = kinds[a] in ENTITY_KIND_ORDER ? ENTITY_KIND_ORDER[kinds[a]] : 3;
+      const kb = kinds[b] in ENTITY_KIND_ORDER ? ENTITY_KIND_ORDER[kinds[b]] : 3;
+      if (ka !== kb) return ka - kb;
+      const ca = typeof counts[a] === "number" ? counts[a] : -1;
+      const cb = typeof counts[b] === "number" ? counts[b] : -1;
+      if (ca !== cb) return cb - ca;
+      return a.localeCompare(b);
+    });
+
+  const sorted = sortList(entities);
+  const distinctMods = [...new Set(sorted.map((e) => mods[e]).filter(Boolean))];
+  if (distinctMods.length >= 2 && sorted.length > 6) {
+    const groups = [];
+    const byMod = new Map();
+    const unassigned = [];
+    for (const e of sorted) {
+      const m = mods[e];
+      if (m) {
+        if (!byMod.has(m)) byMod.set(m, []);
+        byMod.get(m).push(e);
+      } else {
+        unassigned.push(e);
+      }
+    }
+    const modOrder = Object.keys(modLabels).filter((m) => byMod.has(m));
+    for (const m of byMod.keys()) {
+      if (!modOrder.includes(m)) modOrder.push(m);
+    }
+    for (const m of modOrder) {
+      const items = sortList(byMod.get(m));
+      const allMaster = items.every((e) => kinds[e] === "master");
+      groups.push({
+        key: `mod:${m}`,
+        label: `📦 ${modLabels[m] || m}`,
+        items,
+        defaultCollapsed: allMaster && modOrder.length >= 3,
+      });
+    }
+    if (unassigned.length > 0) {
+      groups.push({
+        key: "mod:__other__",
+        label: "📋 通用与协作",
+        items: sortList(unassigned),
+        defaultCollapsed: true,
+      });
+    }
+    return { grouped: true, groups, flat: sorted };
+  }
+
+  const distinctKinds = [...new Set(sorted.map((e) => kinds[e] || "other"))];
+  if (distinctKinds.length >= 2 && sorted.length > 8) {
+    const groups = [];
+    for (const k of ["document", "ledger", "master", "other"]) {
+      const items = sorted.filter((e) => (kinds[e] || "other") === k);
+      if (items.length > 0) {
+        groups.push({
+          key: `kind:${k}`,
+          label: ENTITY_KIND_GROUP_LABELS[k] || ENTITY_KIND_GROUP_LABELS.other,
+          items,
+          defaultCollapsed: k === "master" || k === "other",
+        });
+      }
+    }
+    return { grouped: true, groups, flat: sorted };
+  }
+
+  return { grouped: false, groups: [], flat: sorted };
+}

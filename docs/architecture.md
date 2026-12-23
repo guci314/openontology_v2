@@ -2,7 +2,7 @@
 
 > **定位**：第一性原理驱动的企业/组织 **神经-符号双核世界模型（Neuro-Symbolic World Model）** 平台与运行内核。  
 > **适用读者**：架构师、内核研发、Builder（领域建模师）、AI-FDE（前线部署工程师）与 M0 运行态集成方。  
-> **关联文档**：[使用手册](user_manual.md) · [正确性保证方法论](correctness_assurance_methodology.md) · [RFC-0002 极简元模型](rfc_m2_v4_clean_metamodel.md) · [RFC-0003 DSH 三卡片协议](rfc_m0_dsh_card_protocol.md)
+> **关联文档**：[使用手册](user_manual.md) · [正确性保证方法论](correctness_assurance_methodology.md) · [RFC-0002 极简元模型](rfc_m2_v4_clean_metamodel.md) · [RFC-0003 DSH 三卡片协议](rfc_m0_dsh_card_protocol.md) · [RFC-0004 PIM 纯洁性与认知分治](rfc_m2_pim_purity_and_scale.md)
 
 ---
 
@@ -10,7 +10,7 @@
 
 OpenOntology 解决的核心问题是：**如何让概率性的 AI（联结主义）与确定性的业务规则/数据（符号主义）在企业级生产环境中安全、可审计、可扩展地协同工作。**
 
-全系统建立在 **5 条不可违背的架构宪法**之上：
+全系统建立在 **6 条不可违背的架构宪法**之上：
 
 1. **强耦合共享状态 vs 弱耦合类 Actor 协作**
    - **本体内部（强耦合）**：共享同一份事务性领域状态真源（`Entity`），受本地 ACID 事务、状态机（FSM）与全局不变量（`@invariant`）硬保护。
@@ -26,6 +26,11 @@ OpenOntology 解决的核心问题是：**如何让概率性的 AI（联结主�
    - **联结主义异步（A2A `Task` = `WorkItem`）**：`WorkItem` 彻底纯化为面向自主主体（内部 `Role` 与外周 `AgentInterface`）的异步任务信封，支持 `assignee_actor_id` / `claimed_by` / `release()` 与可选结构化回执模型（`__result_model__`）；`WorkItem` 终态回执（`COMPLETED`/`REJECTED`）**只路由给内部 `Role` 消费**（唤醒 `RoleRunner` 或进入 Role 卡片回执收件箱），严禁与符号 `Service` 交叉污染。
 5. **单一事实真源与确定性投影（零幻觉 UI / 文档）**
    - 纯 Python PIM 代码是唯一真源；OpenAPI 3.1（含 `webhooks`）、A2A Agent Card、MCP Tools、人性化三视图 Mermaid（服务边界 / 纯领域模型 / 中文 UML 泳道活动图）以及 M0 **四卡片（`oo.card/v1`：Role / Entity / Service / Mailbox）** 全部由内核确定性投影生成，严禁 LLM 手编数值、状态或架构图。
+6. **PSM 透明原则（对纯 PIM 与一线业务人员完全隐形的基础设施抽象）**
+   - **核心公理**：PSM（持久化存储、遗留系统双向镜像、Crosswalk 映射、发件箱队列、沙盘熔断器与网络适配）是系统的“发动机与内存”，**必须对纯 PIM 领域模型与日常 M0 业务操作员保持 100% 透明不可见**。一线业务员在工作台与预演卡片上只看到纯粹的业务对象、状态与真实商业外部承诺（如向银行发起打款、向外部审批人发单）；遗留 ERP 的影子单号、同步版本号、同步状态及后台镜像指令严禁侵入 PIM 实体字段，也不得暴露在常规业务卡片界面上。
+   - **唯二开盖边界**：只有两类场景允许打开“引擎盖”查看 PSM 同步状态——① **AI-FDE / IT 运维诊断与波普尔物理证伪**（`openontology_fde` 检查 `Crosswalk`、`ontology_outbox` 与 `ΔS_ext` 对账）；② **不可自愈故障亮红灯**（同步重试耗尽进入 `DEAD_LETTER` 时向运维通道抛出异常告警）。
+   - **区分商业凭证与 IT 影子映射**：跨企业真实商业凭证（如快递运单号、税务发票号、银行回单号）属于业务世界本身，归属 PIM；遗留软件内部生成的影子主键与同步状态纯属 IT 设施，归属 PSM。
+   - **战略演进前提**：PSM 透明是 OpenOntology 未来演进**主数据同一性算法（Master Data Entity Resolution）**与**数据主权（Data Sovereignty）**的根本前提——只有当上层本体与业务界面彻底无视底层物理主键与遗留库拓扑时，PSM 才能在底层动态合并/消歧多源主数据映射（ERP / CRM / WMS / IM），并在业务员零感知的前提下平滑切换企业数据主权（从依附旧系统镜像演进为本体掌控主权、旧系统降级或下线，或按合规要求迁移私有/加密/联邦存储）。
 
 ---
 
@@ -230,7 +235,9 @@ openontology_v2/
 │   ├── architecture.md                  # 本文档（v4 总体架构权威总览）
 │   ├── user_manual.md                   # Builder / AI-FDE / M0 Run 实战使用手册
 │   ├── rfc_m2_v4_clean_metamodel.md     # RFC-0002：v4 极简元模型规范
-│   └── rfc_m0_dsh_card_protocol.md      # RFC-0003：DSH 三卡片协议规范
+│   ├── rfc_m0_dsh_card_protocol.md      # RFC-0003：DSH 三卡片协议规范
+│   ├── rfc_m2_pim_purity_and_scale.md   # RFC-0004：PIM 业务纯洁性归位、受控语义原型与认知分治设计
+│   └── correctness_assurance_methodology.md # 神经-符号软件正确性保证方法论
 ├── examples/                            # 官方参考本体（hello_world / facility / o2c / retail_o2c / clinical_rx / freight）
 └── tests/                               # 确定性 TDD 回归测试套件（含对抗回归、脑内仿真、卡片协议）
 ```

@@ -50,6 +50,7 @@ def test_mcp_jsonrpc_protocol_and_tool_listing() -> None:
         "verify_sync_adapter",
         "verify_push_flow",
         "inspect_ledger",
+        "inspect_sync_links",
         "verify_differential_falsification",
     }
 

@@ -824,6 +824,18 @@ class M0SessionWorker:
                 if k not in flat_field_labels and v != k:
                     flat_field_labels[k] = v
 
+        role_entities = [n for n in sorted(self.runtime.ontology.entities) if not (n == "WorkItem" and has_wi_sub)]
+        entity_kinds_map = {
+            n: k
+            for n in role_entities
+            if (k := self.runtime.ontology.resolve_entity_kind(n)) is not None
+        }
+        entity_modules_map = {
+            n: self.runtime.ontology.entity_modules[n]
+            for n in role_entities
+            if n in self.runtime.ontology.entity_modules
+        }
+        module_labels_map = {mname: mspec.label for mname, mspec in self.runtime.ontology.modules.items()}
         return build_role_card(
             ontology=self.runtime.ontology.name,
             ontology_label=self._ontology_display_label(),
@@ -837,9 +849,12 @@ class M0SessionWorker:
             reply_items=_json_safe(reply_items[:20]),
             write_ops=write_ops,
             readonly_ops=readonly_ops,
-            entities=[n for n in sorted(self.runtime.ontology.entities) if not (n == "WorkItem" and has_wi_sub)],
+            entities=role_entities,
             entity_labels=entity_labels_map,
             entity_counts=entity_counts,
+            entity_kinds=entity_kinds_map,
+            entity_modules=entity_modules_map,
+            module_labels=module_labels_map,
             pending_summary=pending_summary,
             role_display_name=role_disp,
             actor_labels=self._actor_labels_map(),

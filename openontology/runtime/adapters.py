@@ -381,14 +381,18 @@ class BidirectionalSyncAdapter:
         onto_to_ext_transform: Callable[[Mapping[str, Any]], dict[str, Any]],
         read_external: Callable[[str], dict[str, Any] | None],
         write_external: Callable[[str, dict[str, Any]], None],
-        uplink_action: str,
-        pk_param_name: str,
+        uplink_action: str = "",
+        pk_param_name: str = "",
         actor: Actor,
         state_store: AdapterStateStore | None = None,
         payload_mode: Literal["auto", "delta", "full"] = "auto",
         readonly_handlers: Mapping[str, Callable[..., Any]] | None = None,
         sensitive_external_fields: Sequence[str] = (),
+        create_action: str | None = None,
+        update_action: str | None = None,
     ) -> None:
+        if not uplink_action and not (create_action or update_action):
+            raise ValueError("BidirectionalSyncAdapter requires uplink_action or create_action/update_action")
         self.service_name = service_name
         self.id_prefix = id_prefix
         self._ext_to_onto = ext_to_onto_transform
@@ -396,6 +400,8 @@ class BidirectionalSyncAdapter:
         self._read_external = read_external
         self._write_external = write_external
         self._uplink_action = uplink_action
+        self._create_action = create_action or uplink_action
+        self._update_action = update_action or uplink_action
         self._pk_param_name = pk_param_name
         self._actor = actor
         self._state_store = state_store
@@ -553,12 +559,18 @@ class BidirectionalSyncAdapter:
                 match_sensitive_tokens=True,
             )
 
-        required_action_fields: set[str] = set()
-        aspec = runtime.ontology.actions.get(self._uplink_action)
-        if aspec is not None:
-            for pname, finfo in aspec.params_model.model_fields.items():
-                if finfo.is_required():
-                    required_action_fields.add(pname)
+        def _required_and_accepted(action_name: str) -> tuple[set[str], set[str]]:
+            aspec_local = runtime.ontology.actions.get(action_name)
+            if aspec_local is None:
+                return set(), set()
+            fields = aspec_local.params_model.model_fields
+            return (
+                {pname for pname, finfo in fields.items() if finfo.is_required()},
+                set(fields.keys()),
+            )
+
+        create_req, create_accepted = _required_and_accepted(self._create_action)
+        update_req, update_accepted = _required_and_accepted(self._update_action)
 
         for row in external_rows:
             raw_ext = row.get(external_id_field)
@@ -605,22 +617,107 @@ class BidirectionalSyncAdapter:
                     skipped += 1
                     continue
 
-                if self._payload_mode == "full":
+                # If crosswalk has no binding yet, check whether the candidate onto_id already exists in Brain
+                # so we gracefully update instead of hitting DUPLICATE_KEY when crosswalk was rebuilt or pre-seeded.
+                effective_bound = already_bound
+                update_aspec = runtime.ontology.actions.get(self._update_action)
+                create_aspec = runtime.ontology.actions.get(self._create_action)
+                inferred_ecls = (
+                    (update_aspec.entity_cls if update_aspec is not None else None)
+                    or (create_aspec.entity_cls if create_aspec is not None else None)
+                )
+                if inferred_ecls is None and self._pk_param_name:
+                    for _e in runtime.ontology.entities.values():
+                        if _e.__oo_pk__ == self._pk_param_name:
+                            inferred_ecls = _e
+                            break
+                if (
+                    not effective_bound
+                    and self._update_action != self._create_action
+                    and inferred_ecls is not None
+                    and onto_id
+                ):
+                    try:
+                        if sdk.objects(inferred_ecls).get(onto_id) is not None:
+                            effective_bound = True
+                    except Exception:
+                        pass
+
+                target_action = self._update_action if effective_bound else self._create_action
+                req_fields = update_req if effective_bound else create_req
+                accepted_fields = update_accepted if effective_bound else create_accepted
+
+                if self._payload_mode == "full" or (not effective_bound and self._create_action != self._update_action):
                     call_payload = dict(mapped)
                 elif self._payload_mode == "auto":
                     call_payload = dict(delta)
-                    for req_k in required_action_fields:
+                    for req_k in req_fields:
                         if req_k != self._pk_param_name and req_k not in call_payload and req_k in mapped:
                             call_payload[req_k] = mapped[req_k]
                 else:
                     call_payload = dict(delta)
 
+                if accepted_fields:
+                    call_payload = {k: v for k, v in call_payload.items() if k in accepted_fields}
+
+                invoke_kwargs = dict(call_payload)
+                if (
+                    self._pk_param_name
+                    and self._pk_param_name not in invoke_kwargs
+                    and (not accepted_fields or self._pk_param_name in accepted_fields)
+                ):
+                    invoke_kwargs[self._pk_param_name] = onto_id
+
                 # Strictly invoke governed @action through OSDK BEFORE persisting crosswalk binding!
-                sdk.actions.invoke(self._uplink_action, **{self._pk_param_name: onto_id, **call_payload})
+                res = sdk.actions.invoke(target_action, **invoke_kwargs)
+                bound_onto_id = str(invoke_kwargs[self._pk_param_name]) if (self._pk_param_name and self._pk_param_name in invoke_kwargs) else onto_id
+                bound_entity_type = inferred_ecls.__name__ if inferred_ecls is not None else ""
+                if not effective_bound and (self._pk_param_name not in invoke_kwargs):
+                    # Prefer exact entity_id from CREATE diff (handles auto_generate=True PKs with None/opaque return values)
+                    created_diff = next(
+                        (
+                            d
+                            for d in (res.diff or ())
+                            if d.op == "CREATE"
+                            and (not bound_entity_type or d.entity_type == bound_entity_type)
+                            and d.entity_id
+                        ),
+                        None,
+                    )
+                    if created_diff is None:
+                        created_diff = next((d for d in (res.diff or ()) if d.op == "CREATE" and d.entity_id), None)
+                    if created_diff is not None:
+                        bound_onto_id = str(created_diff.entity_id)
+                        bound_entity_type = str(created_diff.entity_type)
+                    else:
+                        rv = res.return_value
+                        if isinstance(rv, str) and rv.strip():
+                            bound_onto_id = rv.strip()
+                        elif isinstance(rv, Mapping) and self._pk_param_name and rv.get(self._pk_param_name):
+                            bound_onto_id = str(rv[self._pk_param_name])
+                elif not bound_entity_type and res.diff:
+                    bound_entity_type = str(res.diff[0].entity_type)
                 if not already_bound:
-                    self.crosswalk.bind(ext_id, onto_id)
-                self._update_shadow(onto_id, mapped, masked_fields=all_masked)
-                deltas[onto_id] = {k: ("***" if k in all_masked else json_safe(v)) for k, v in delta.items()}
+                    self.crosswalk.bind(ext_id, bound_onto_id)
+                if bound_entity_type:
+                    from .sync_rules import upsert_master_sync_link
+
+                    ent_cls_rls = runtime.ontology.entities.get(bound_entity_type)
+                    link_rls: dict[str, Any] = {}
+                    if ent_cls_rls is not None and ent_cls_rls.__oo_rls__:
+                        for rf in ent_cls_rls.__oo_rls__:
+                            if rf in mapped and mapped[rf] not in (None, ""):
+                                link_rls[rf] = str(mapped[rf])
+                    upsert_master_sync_link(
+                        runtime,
+                        target=self.service_name,
+                        entity_type=bound_entity_type,
+                        entity_id=bound_onto_id,
+                        external_id=ext_id,
+                        rls_tags=link_rls,
+                    )
+                self._update_shadow(bound_onto_id, mapped, masked_fields=all_masked)
+                deltas[bound_onto_id] = {k: ("***" if k in all_masked else json_safe(v)) for k, v in delta.items()}
                 pushed += 1
             except Exception as exc:
                 if not isolate_errors:
@@ -1232,15 +1329,24 @@ class SandboxAdapterGuard:
         idempotency_key: str | None = None,
         dispatch_mode: str = "sync_external",
         rls_tags: Mapping[str, Any] | None = None,
+        origin: str = "domain_commitment",
+        masked_keys: set[str] | None = None,
+        sensitive_values: set[str] | None = None,
     ) -> dict[str, Any]:
         rec = {
             "kind": self.kind,
             "target": self.target_name,
             "mode": dispatch_mode,
+            "origin": str(origin or "domain_commitment"),
             "operation": op_or_skill,
             "idempotency_key": idempotency_key,
             "rls_tags": {str(k): str(v) for k, v in (rls_tags or {}).items() if v is not None},
-            "payload": redact_masked_data(json_safe(dict(payload)), masked_keys=set(), match_sensitive_tokens=True),
+            "payload": redact_masked_data(
+                json_safe(dict(payload)),
+                masked_keys=set(masked_keys or ()),
+                sensitive_values=set(sensitive_values or ()),
+                match_sensitive_tokens=True,
+            ),
         }
         self._intercept_log.append(rec)
         return {"sandbox_intercepted": True, "target": self.target_name, "operation": op_or_skill}

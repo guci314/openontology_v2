@@ -151,41 +151,59 @@ function createFocusSyncManager({ state, bridge, extractToolPayload, onApplyRemo
   }
   function handleRemoteCard(card, focusSeq, { fromAgent = false, fromPoll = false } = {}) {
     if (!card)
-      return;
+      return false;
+    state.focusSeqBySession = state.focusSeqBySession || {};
+    const sid = card.session_id || state.activeSessionId || "__default__";
+    const prevSid = state.currentCard && state.currentCard.session_id || state.activeSessionId || "__default__";
+    const switchingSession = Boolean(sid && prevSid && sid !== prevSid);
     const seqNum = typeof focusSeq === "number" && focusSeq > 0 ? focusSeq : 0;
+    const sessionPrevSeq = state.focusSeqBySession[sid] || 0;
     if (seqNum > 0) {
-      if (seqNum < (state.focusSeq || 0))
-        return;
-      if (fromPoll && seqNum <= (state.focusSeq || 0) && state.currentCard)
-        return;
+      if (fromPoll && seqNum < sessionPrevSeq)
+        return false;
+      if (fromPoll && seqNum <= sessionPrevSeq && !switchingSession && state.currentCard)
+        return false;
+      if (!fromPoll && !switchingSession && seqNum < sessionPrevSeq)
+        return false;
     }
-    if (state.currentCard && card.card_id && state.currentCard.card_id === card.card_id) {
-      if (seqNum > (state.focusSeq || 0))
-        state.focusSeq = seqNum;
-      return;
+    if (state.currentCard && card.card_id && state.currentCard.card_id === card.card_id && !switchingSession) {
+      if (seqNum > sessionPrevSeq)
+        state.focusSeqBySession[sid] = seqNum;
+      if (seqNum > 0)
+        state.focusSeq = Math.max(state.focusSeqBySession[sid] || 0, seqNum);
+      return false;
     }
     const inProtectedConfirm = Boolean(fromPoll && state.currentCard && state.currentCard.card_type === "service" && state.currentCard.payload && state.currentCard.payload.phase === "dry_run_preview");
     if (fromAgent && (state.isFormDirty || inProtectedConfirm) && state.currentCard) {
       state.pendingRemoteCard = card;
       state.pendingRemoteFocusSeq = seqNum;
+      state.pendingRemoteSessionId = sid;
       if (typeof onPendingChange === "function")
         onPendingChange();
-      return;
+      return false;
     }
-    if (seqNum > (state.focusSeq || 0))
-      state.focusSeq = seqNum;
+    if (seqNum > 0) {
+      state.focusSeqBySession[sid] = Math.max(sessionPrevSeq, seqNum);
+      state.focusSeq = state.focusSeqBySession[sid];
+    } else if (switchingSession) {
+      state.focusSeq = state.focusSeqBySession[sid] || 0;
+    }
     onApplyRemoteCard(card);
+    return true;
   }
   async function pollFocus() {
     if (polling || !bridge || typeof bridge.callServerTool !== "function")
       return null;
     polling = true;
     try {
+      state.focusSeqBySession = state.focusSeqBySession || {};
+      const curSid = state.activeSessionId || state.currentCard && state.currentCard.session_id || "";
+      const sinceSeq = curSid ? state.focusSeqBySession[curSid] || state.focusSeq || 0 : state.focusSeq || 0;
       const res = await bridge.callServerTool({
         name: "get_workbench_focus",
         arguments: {
-          session_id: state.activeSessionId || undefined,
-          since_seq: state.focusSeq || 0,
+          session_id: curSid || undefined,
+          since_seq: sinceSeq,
           current_card_id: state.currentCard && state.currentCard.card_id || ""
         }
       });
@@ -197,8 +215,11 @@ function createFocusSyncManager({ state, bridge, extractToolPayload, onApplyRemo
         state.switcherMode = d.switcher_mode;
       if (d.unchanged === false && parsed.card) {
         handleRemoteCard(parsed.card, d.focus_seq, { fromAgent: true, fromPoll: true });
-      } else if (typeof d.focus_seq === "number" && d.focus_seq > (state.focusSeq || 0)) {
-        state.focusSeq = d.focus_seq;
+      } else if (typeof d.focus_seq === "number" && d.focus_seq > sinceSeq) {
+        const targetSid = parsed.card && parsed.card.session_id || curSid || "__default__";
+        state.focusSeqBySession[targetSid] = Math.max(state.focusSeqBySession[targetSid] || 0, d.focus_seq);
+        if (!curSid || targetSid === curSid)
+          state.focusSeq = state.focusSeqBySession[targetSid];
       }
       return parsed;
     } catch {
@@ -330,7 +351,7 @@ function mountMailboxAssigneeList(el, clearNode, container, items, renderItem) {
   repaint();
   container.append(filterBar, listWrap);
 }
-var _APPROVAL_BOOL_KEYS = new Set(["approved", "is_approved", "pass", "passed", "agree"]);
+var _APPROVAL_BOOL_KEYS = new Set(["approved", "is_approved", "pass", "passed", "agree", "accepted", "accept", "confirmed"]);
 function findQuickApprovalBoolKey(resultSchema) {
   if (!resultSchema || typeof resultSchema !== "object" || !resultSchema.properties)
     return null;
@@ -1597,6 +1618,101 @@ function splitServiceTarget(targetName) {
   }
   return { service: s, operation: s };
 }
+var ENTITY_KIND_ORDER = { document: 0, ledger: 1, master: 2 };
+var ENTITY_KIND_GROUP_LABELS = {
+  document: "\uD83D\uDCC4 业务单据",
+  ledger: "\uD83D\uDCCA 台账余额",
+  master: "\uD83D\uDDC2 基础档案",
+  other: "\uD83D\uDCCB 协作待办与其他"
+};
+function entityKindIcon(kind) {
+  if (kind === "document")
+    return "\uD83D\uDCC4";
+  if (kind === "ledger")
+    return "\uD83D\uDCCA";
+  if (kind === "master")
+    return "\uD83D\uDDC2";
+  return "\uD83D\uDCCB";
+}
+function groupEntitiesForRoleNav(entities, entityKinds, entityModules, moduleLabels, entityCounts) {
+  const kinds = entityKinds && typeof entityKinds === "object" ? entityKinds : {};
+  const mods = entityModules && typeof entityModules === "object" ? entityModules : {};
+  const modLabels = moduleLabels && typeof moduleLabels === "object" ? moduleLabels : {};
+  const counts = entityCounts && typeof entityCounts === "object" ? entityCounts : {};
+  const sortList = (list) => [...list].sort((a, b) => {
+    const aWi = a === "WorkItem" ? 1 : 0;
+    const bWi = b === "WorkItem" ? 1 : 0;
+    if (aWi !== bWi)
+      return aWi - bWi;
+    const ka = kinds[a] in ENTITY_KIND_ORDER ? ENTITY_KIND_ORDER[kinds[a]] : 3;
+    const kb = kinds[b] in ENTITY_KIND_ORDER ? ENTITY_KIND_ORDER[kinds[b]] : 3;
+    if (ka !== kb)
+      return ka - kb;
+    const ca = typeof counts[a] === "number" ? counts[a] : -1;
+    const cb = typeof counts[b] === "number" ? counts[b] : -1;
+    if (ca !== cb)
+      return cb - ca;
+    return a.localeCompare(b);
+  });
+  const sorted = sortList(entities);
+  const distinctMods = [...new Set(sorted.map((e) => mods[e]).filter(Boolean))];
+  if (distinctMods.length >= 2 && sorted.length > 6) {
+    const groups = [];
+    const byMod = new Map;
+    const unassigned = [];
+    for (const e of sorted) {
+      const m = mods[e];
+      if (m) {
+        if (!byMod.has(m))
+          byMod.set(m, []);
+        byMod.get(m).push(e);
+      } else {
+        unassigned.push(e);
+      }
+    }
+    const modOrder = Object.keys(modLabels).filter((m) => byMod.has(m));
+    for (const m of byMod.keys()) {
+      if (!modOrder.includes(m))
+        modOrder.push(m);
+    }
+    for (const m of modOrder) {
+      const items = sortList(byMod.get(m));
+      const allMaster = items.every((e) => kinds[e] === "master");
+      groups.push({
+        key: `mod:${m}`,
+        label: `\uD83D\uDCE6 ${modLabels[m] || m}`,
+        items,
+        defaultCollapsed: allMaster && modOrder.length >= 3
+      });
+    }
+    if (unassigned.length > 0) {
+      groups.push({
+        key: "mod:__other__",
+        label: "\uD83D\uDCCB 通用与协作",
+        items: sortList(unassigned),
+        defaultCollapsed: true
+      });
+    }
+    return { grouped: true, groups, flat: sorted };
+  }
+  const distinctKinds = [...new Set(sorted.map((e) => kinds[e] || "other"))];
+  if (distinctKinds.length >= 2 && sorted.length > 8) {
+    const groups = [];
+    for (const k of ["document", "ledger", "master", "other"]) {
+      const items = sorted.filter((e) => (kinds[e] || "other") === k);
+      if (items.length > 0) {
+        groups.push({
+          key: `kind:${k}`,
+          label: ENTITY_KIND_GROUP_LABELS[k] || ENTITY_KIND_GROUP_LABELS.other,
+          items,
+          defaultCollapsed: k === "master" || k === "other"
+        });
+      }
+    }
+    return { grouped: true, groups, flat: sorted };
+  }
+  return { grouped: false, groups: [], flat: sorted };
+}
 
 // ../antigravity-openontology/ui/src/renderer.js
 function createM0CardController({ root, doc, bridge }) {
@@ -1613,6 +1729,7 @@ function createM0CardController({ root, doc, bridge }) {
     dismissedReplies: new Set,
     lastCommittedCard: null,
     focusSeq: 0,
+    focusSeqBySession: {},
     isFormDirty: false,
     pendingRemoteCard: null,
     hideSessionBar: false,
@@ -1668,10 +1785,14 @@ function createM0CardController({ root, doc, bridge }) {
     if (!state.pendingRemoteCard)
       return;
     const bar = renderPendingRemoteBar(el, state, (c) => {
-      if (typeof state.pendingRemoteFocusSeq === "number" && state.pendingRemoteFocusSeq > (state.focusSeq || 0)) {
-        state.focusSeq = state.pendingRemoteFocusSeq;
+      if (typeof state.pendingRemoteFocusSeq === "number" && state.pendingRemoteFocusSeq > 0) {
+        const psid = state.pendingRemoteSessionId || c && c.session_id || state.activeSessionId || "__default__";
+        state.focusSeqBySession = state.focusSeqBySession || {};
+        state.focusSeqBySession[psid] = Math.max(state.focusSeqBySession[psid] || 0, state.pendingRemoteFocusSeq);
+        state.focusSeq = state.focusSeqBySession[psid];
       }
       state.pendingRemoteFocusSeq = 0;
+      state.pendingRemoteSessionId = null;
       state.isFormDirty = false;
       state.pendingRemoteCard = null;
       pushCard(c);
@@ -1760,8 +1881,12 @@ function createM0CardController({ root, doc, bridge }) {
       if (parsed.sessions)
         state.sessions = parsed.sessions;
       const seq = parsed.data && parsed.data.focus_seq || res && res.structuredContent && res.structuredContent.focus_seq;
-      if (typeof seq === "number")
-        state.focusSeq = Math.max(state.focusSeq || 0, seq);
+      if (typeof seq === "number" && seq > 0) {
+        const resSid = parsed.card && parsed.card.session_id || args && args.session_id || state.activeSessionId || "__default__";
+        state.focusSeqBySession = state.focusSeqBySession || {};
+        state.focusSeqBySession[resSid] = Math.max(state.focusSeqBySession[resSid] || 0, seq);
+        state.focusSeq = state.focusSeqBySession[resSid];
+      }
       if (opts.silent)
         return parsed;
       if (parsed.card) {
@@ -1966,8 +2091,17 @@ function createM0CardController({ root, doc, bridge }) {
         tbl.appendChild(thead);
         const tbody = documentRef.createElement("tbody");
         const rowEntries = [];
-        const qtyKey = Object.keys(itemProps).find((k) => /^(qty|quantity|count|num)$/i.test(k));
-        const priceKey = Object.keys(itemProps).find((k) => /(unit_price|price|unit_cost)/i.test(k) && !RATE_FIELD_RE.test(k));
+        const qtyKey = Object.keys(itemProps).find((k) => /^(?:qty|quantity|count|num|units|pieces)$/i.test(k) || /^(?:qty|quantity)_/i.test(k) || /_(?:qty|quantity|count|units|pieces)$/i.test(k)) || Object.keys(itemProps).find((k) => {
+          const sc = itemProps[k];
+          if (!sc || typeof sc !== "object")
+            return false;
+          const t = resolvePropType(sc);
+          if (t !== "integer" && t !== "number" && t !== "decimal")
+            return false;
+          const desc = String(sc.description || sc.title || "");
+          return /(?:数量|吨数|件数|台数|套数|重量)/.test(desc) && !/(?:单价|价格|金额|税率|费率|合计)/.test(desc);
+        }) || null;
+        const priceKey = Object.keys(itemProps).find((k) => /(unit_price|price|unit_cost|unit_fee)/i.test(k) && !RATE_FIELD_RE.test(k));
         const taxKey = Object.keys(itemProps).find((k) => /^(?:tax_amount|vat_amount|tax)$/i.test(k) || /_tax_amount$/i.test(k));
         const taxRateKey = Object.keys(itemProps).find((k) => /(?:^tax_rate$|_tax_rate$|^vat_rate$|^rate$)/i.test(k));
         const amountKey = Object.keys(itemProps).find((k) => k !== taxKey && k !== taxRateKey && /(?:amount|subtotal|net_value|unit_price|price|cost|fee|total)/i.test(k) && !RATE_FIELD_RE.test(k) && !COUNT_FIELD_RE.test(k)) || null;
@@ -2788,50 +2922,66 @@ function createM0CardController({ root, doc, bridge }) {
         body.appendChild(pBar);
       }
       if (entities.length > 0) {
-        const sortedEntities = [...entities].sort((a, b) => {
-          const aWi = a === "WorkItem" ? 1 : 0;
-          const bWi = b === "WorkItem" ? 1 : 0;
-          if (aWi !== bWi)
-            return aWi - bWi;
-          const ca = typeof entityCounts[a] === "number" ? entityCounts[a] : -1;
-          const cb = typeof entityCounts[b] === "number" ? entityCounts[b] : -1;
-          if (ca !== cb)
-            return cb - ca;
-          return a.localeCompare(b);
-        });
-        const shouldCollapseZero = sortedEntities.length > 6 && sortedEntities.some((e) => (entityCounts[e] ?? 0) > 0);
-        const mainEntities = shouldCollapseZero ? sortedEntities.filter((e) => (entityCounts[e] ?? 0) > 0) : sortedEntities;
-        const zeroEntities = shouldCollapseZero ? sortedEntities.filter((e) => (entityCounts[e] ?? 0) === 0) : [];
+        const entityKinds = shortcuts.entity_kinds && typeof shortcuts.entity_kinds === "object" ? shortcuts.entity_kinds : {};
+        const entityModules = shortcuts.entity_modules && typeof shortcuts.entity_modules === "object" ? shortcuts.entity_modules : {};
+        const moduleLabels = shortcuts.module_labels && typeof shortcuts.module_labels === "object" ? shortcuts.module_labels : {};
+        const navPlan = groupEntitiesForRoleNav(entities, entityKinds, entityModules, moduleLabels, entityCounts);
         const makeEntBtn = (ename) => {
           const dispName = formatEntityLabel(ename, entityLabels);
           const cnt = entityCounts[ename];
           const countSuffix = typeof cnt === "number" ? `（${cnt}）` : "";
-          const eBtn = el("button", "oo-btn", `\uD83D\uDCCB ${dispName}${countSuffix}`);
+          const icon = entityKindIcon(entityKinds[ename]);
+          const eBtn = el("button", "oo-btn", `${icon} ${dispName}${countSuffix}`);
           eBtn.type = "button";
           eBtn.title = dispName !== ename ? `${dispName}（${ename}）` : ename;
           eBtn.addEventListener("click", () => invokeServerTool("query_objects", { session_id: sid, entity: ename, limit: 20, view_mode: "table" }, `正在查询 ${dispName}...`));
           return eBtn;
         };
-        const eBar = el("div", "oo-actions");
-        for (const ename of mainEntities)
-          eBar.appendChild(makeEntBtn(ename));
-        body.appendChild(eBar);
-        if (zeroEntities.length > 0) {
-          const zWrap = el("div", "oo-collapse-wrap");
-          const zToggle = el("button", "oo-btn oo-btn-subtle", `\uD83D\uDCC1 其他暂无记录的台账（${zeroEntities.length}） ▸`);
-          zToggle.type = "button";
-          const zBody = el("div", "oo-actions oo-collapse-body");
-          zBody.style.display = "none";
-          for (const ename of zeroEntities)
-            zBody.appendChild(makeEntBtn(ename));
-          let zOpen = false;
-          zToggle.addEventListener("click", () => {
-            zOpen = !zOpen;
-            zBody.style.display = zOpen ? "" : "none";
-            zToggle.textContent = `\uD83D\uDCC1 其他暂无记录的台账（${zeroEntities.length}） ${zOpen ? "▾" : "▸"}`;
-          });
-          zWrap.append(zToggle, zBody);
-          body.appendChild(zWrap);
+        if (navPlan.grouped && navPlan.groups.length > 0) {
+          for (const grp of navPlan.groups) {
+            const gWrap = el("div", "oo-collapse-wrap");
+            gWrap.setAttribute("data-oo-entity-group", grp.key);
+            let isOpen = !grp.defaultCollapsed;
+            const gToggle = el("button", "oo-btn oo-btn-subtle", `${grp.label}（${grp.items.length}） ${isOpen ? "▾" : "▸"}`);
+            gToggle.type = "button";
+            const gBody = el("div", "oo-actions oo-collapse-body");
+            gBody.style.display = isOpen ? "" : "none";
+            for (const ename of grp.items)
+              gBody.appendChild(makeEntBtn(ename));
+            gToggle.addEventListener("click", () => {
+              isOpen = !isOpen;
+              gBody.style.display = isOpen ? "" : "none";
+              gToggle.textContent = `${grp.label}（${grp.items.length}） ${isOpen ? "▾" : "▸"}`;
+            });
+            gWrap.append(gToggle, gBody);
+            body.appendChild(gWrap);
+          }
+        } else {
+          const sortedEntities = navPlan.flat;
+          const shouldCollapseZero = sortedEntities.length > 6 && sortedEntities.some((e) => (entityCounts[e] ?? 0) > 0);
+          const mainEntities = shouldCollapseZero ? sortedEntities.filter((e) => (entityCounts[e] ?? 0) > 0) : sortedEntities;
+          const zeroEntities = shouldCollapseZero ? sortedEntities.filter((e) => (entityCounts[e] ?? 0) === 0) : [];
+          const eBar = el("div", "oo-actions");
+          for (const ename of mainEntities)
+            eBar.appendChild(makeEntBtn(ename));
+          body.appendChild(eBar);
+          if (zeroEntities.length > 0) {
+            const zWrap = el("div", "oo-collapse-wrap");
+            const zToggle = el("button", "oo-btn oo-btn-subtle", `\uD83D\uDCC1 其他暂无记录的台账（${zeroEntities.length}） ▸`);
+            zToggle.type = "button";
+            const zBody = el("div", "oo-actions oo-collapse-body");
+            zBody.style.display = "none";
+            for (const ename of zeroEntities)
+              zBody.appendChild(makeEntBtn(ename));
+            let zOpen = false;
+            zToggle.addEventListener("click", () => {
+              zOpen = !zOpen;
+              zBody.style.display = zOpen ? "" : "none";
+              zToggle.textContent = `\uD83D\uDCC1 其他暂无记录的台账（${zeroEntities.length}） ${zOpen ? "▾" : "▸"}`;
+            });
+            zWrap.append(zToggle, zBody);
+            body.appendChild(zWrap);
+          }
         }
       }
     }
@@ -4035,7 +4185,9 @@ function createM0CardController({ root, doc, bridge }) {
           if (matchedS)
             recordRecentIdentity(state, matchedS);
         }
-        focusSync.handleRemoteCard(parsed.card, parsed.data && parsed.data.focus_seq, { fromAgent: true });
+        const applied = focusSync.handleRemoteCard(parsed.card, parsed.data && parsed.data.focus_seq, { fromAgent: true });
+        if (!applied)
+          refreshBannerBar();
         return;
       }
       if (parsed.error) {

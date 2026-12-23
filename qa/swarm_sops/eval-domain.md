@@ -12,12 +12,12 @@
 - [ ] 探测离线渲染工具 `mmdc` 与 `playwright`（Python）是否可用。
 
 ## 3. 硬性必检清单（全部完成并附实证，缺一项不得报 `[done]`）
-- [ ] **纯 PIM 真实建模**：在指定一次性 `scratch/` 试验场写出完整纯 PIM 领域模型，完整落地 `SPEC.md` 要求的实体、值对象、多行 `Decimal`、FSM、`Ref.where` 条件外键（含 `choice_labels` 与含成本/底价/标价的商品或标的模型）、跨实体 `@invariant`、时钟规则、`rls_tag`/`masked=True`、外部接口与岗位 `@sop`。
-- [ ] **静态门禁与投影验收**：实跑 `openontology_builder` 的 `check_pim_gates` 与 `inspect_ontology`，确认 0 violation（或记录真实报错缺陷）；对 `Optional[Ref.where(...)]` 与嵌套 `list[Value]`，不得仅搜索 JSON 字符串是否出现键名，必须严格断言**属性顶层字典直接暴露 `x-oo-ref-entity` / `x-oo-ref-where` / `x-oo-price-field`**（防止被 Pydantic `anyOf[0]` 埋藏导致运行态消费失效）。
+- [ ] **纯 PIM 多模块真实建模（RFC-0004）**：在指定一次性 `scratch/` 试验场按 **`onto.module(...)` 多文件包结构**（`domain/__init__.py` + `_onto.py` + 各业务模块 `.py`）写出完整纯 PIM 领域模型，完整落地 `SPEC.md` 要求的 **`kind="master" | "document" | "ledger"`** 显式原语分类、**`onto.flow(...)` 价值流声明**、值对象、多行 `Decimal`、FSM、`Ref.where` 条件外键（含 `choice_labels` 与含成本/底价/标价的商品或标的模型）、跨实体 `@invariant`（含 `ledger` 守恒红线）、时钟规则、`rls_tag`/`masked=True`、真实商业外部接口与岗位 `@sop`，**严禁**出现 `external_doc_no`/`sync_status`/`record_external_doc_no`/`upsert_*_from_external` 等同步污染。
+- [ ] **静态门禁（含多文件递归 Gate 1B 与同步污染门禁）与投影验收**：实跑 `openontology_builder` 的 `check_pim_gates(domain/__init__.py, check_subprocess_isolation=True)` 与 `inspect_ontology`，确认 **0 violation、0 `Gate3_PIM_Sync_Pollution_Advisory` 告警、0 `Gate_Ledger_Invariant_Advisory` 告警**；并必须额外做一次**负向门禁探针**（在临时子模块藏入 `import sqlalchemy` 验证 Gate 1 递归捕获后再删除）；对 `Optional[Ref.where(...)]` 与嵌套 `list[Value]`，严格断言属性顶层字典直接暴露 `x-oo-ref-entity` / `x-oo-ref-where` / `x-oo-price-field`。
 - [ ] **确定性仿真（`simulate_scenario`）与复杂类型/发号探针**：实跑覆盖主路径 + 全部业务红线拦截 + 虚拟时钟超时升级的完整剧本，并检验错误码清晰度与状态守恒；同时必须抽测：**同一事务内连续调用 ≥2 次 `tx.generate_id()`**（防主键碰撞）、**`Decimal` 范围比较/排序/聚合数值语义**，以及 **`Entity` 嵌套 `list[Value]` 字段持久化与读回**。
 - [ ] **大模型脑内真 Agent 自主仿真（`run_brain_simulation`）**：只要环境自检确认密钥就绪，**必须实跑** `run_brain_simulation`，检验岗位 `@sop` 清晰度、内部 Role 自主调动作以及对外部拒单/报错/超时的自主异常恢复能力；如实记录失败原因与模型卡点。
 - [ ] **Mermaid 真实渲染 + DOM 几何溢出/碰撞硬检 + 视觉看图审查（禁止只看源码文本！）**：
-  1. 将 `inspect_ontology` 产出的 `domain_model`、`service_boundary`、`business_process` 及核心 `state_diagrams` 用本地 `mmdc` / `playwright` 在真实 Chromium 中渲染成 SVG + PNG（**严禁注入 `max-width:none` 等 CSS 强拉画布，必须按原始 `viewBox` 比例测量**）；
+  1. 将 `inspect_ontology` 产出的全套分层视图——**L1 `module_overview`、`value_stream_overview`、`service_boundary`** 与 **L2 `process_flows`（全部子流）、`module_class_diagrams`（核心模块含 `<<外部模块>>` 桩）、`master_data_governance`** 及核心 `state_diagrams`——用本地 `mmdc` / `playwright` 在真实 Chromium 中渲染成 SVG + PNG（**严禁注入 `max-width:none` 等 CSS 强拉画布，必须按原始 `viewBox` 比例测量**），同时硬检 RFC-0004 分层蓝图契约：① 显式声明部分 `onto.flow` 时未声明独立单据流不被吞没；② `service_boundary` `≤12` 节点且零裸英文边标签；③ L1 `value_stream_overview` `≤12` 节点、每张 L2 `process_flows` `≤15` 节点且核心审核 `@op` 入图、无跨流误指与粗箭线穿泳道标题；
   2. **几何硬检测**：在真实渲染 DOM 中用 JS 读取 `getBoundingClientRect()`，硬性检查：
      - 任意文字节点是否超出所属框体（**text overflow**）；
      - 任意两个兄弟框体是否相交（**node overlap**）；

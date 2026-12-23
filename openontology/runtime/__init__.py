@@ -47,9 +47,12 @@ from .gateway import GatewayCallResult, RuntimeGateway
 from .openai_agents import OpenAIAgentsRoleRunner, OpenAICompatibleLLMClient
 from .osdk import OSDK, ActionsClient, ObjectProxy, ObjectSet, ServicesClient, WorkItemsClient
 from .runner import LLMClient, LLMResponse, RoleRunner, RunnerTrace, StepRecord, ToolCall
+from .sync_rules import SyncContext, SyncRule
 
 __all__ = [
     "OntologyRuntime",
+    "SyncRule",
+    "SyncContext",
     "ExternalSnapshotProbe",
     "CallableSnapshotProbe",
     "SQLiteFootprintProbe",

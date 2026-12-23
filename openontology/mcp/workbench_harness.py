@@ -130,7 +130,7 @@ function makeHostContext() {
   return {
     theme: currentTheme, styles: { variables: hostThemeVars(currentTheme) },
     platform: "web", displayMode: "inline", locale: "zh-CN", containerDimensions: { maxHeight: 10000 },
-    hideSessionBar: true
+    hideSessionBar: false
   };
 }
 

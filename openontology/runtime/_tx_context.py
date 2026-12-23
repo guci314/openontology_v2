@@ -18,6 +18,7 @@ from ..dsl import Actor, Entity, EntityDiff, Ontology, ServiceInterface, WorkIte
 from ..errors import GovernanceViolationError, InvariantError, NotFoundError, PermissionDeniedError
 from .directory import build_actors_table
 from .security import json_safe as _json_safe
+from .sync_rules import define_sync_links_table
 
 if TYPE_CHECKING:
     from .engine import OntologyRuntime
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
 TEntity = TypeVar("TEntity", bound=Entity)
 
 
-def _build_system_tables(meta: MetaData) -> tuple[Table, Table, Table, Table, Table]:
+def _build_system_tables(meta: MetaData) -> tuple[Table, Table, Table, Table, Table, Table]:
     registry_tbl = Table(
         "ontology_registry",
         meta,
@@ -62,6 +63,10 @@ def _build_system_tables(meta: MetaData) -> tuple[Table, Table, Table, Table, Ta
         Column("error_code", String, nullable=True),
         Column("error_message", Text, nullable=True),
         Column("mode", String, nullable=False, default="sync"),
+        Column("origin", String, nullable=False, default="domain_commitment"),
+        Column("source_entity_type", String, nullable=True),
+        Column("source_entity_id", String, nullable=True),
+        Column("sync_rule_id", String, nullable=True),
         Column("attempts", Integer, nullable=False, default=0),
         Column("max_retries", Integer, nullable=False, default=3),
         Column("dead_letter_role", String, nullable=False, default=""),
@@ -81,7 +86,8 @@ def _build_system_tables(meta: MetaData) -> tuple[Table, Table, Table, Table, Ta
         Column("created_at", DateTime, nullable=False),
     )
     actors_tbl = build_actors_table(meta)
-    return registry_tbl, ledger_tbl, outbox_tbl, webhook_tbl, actors_tbl
+    sync_links_tbl = define_sync_links_table(meta)
+    return registry_tbl, ledger_tbl, outbox_tbl, webhook_tbl, actors_tbl, sync_links_tbl
 
 
 class _TxChangeTracker:
@@ -485,6 +491,7 @@ class _SessionTxContext:
             "max_retries": max(1, int(max_retries)),
             "rls_tags": eff_rls,
             "created_at": now,
+            "origin": "domain_commitment",
         }
         conn = self._session.connection()
         existing = conn.execute(
@@ -505,6 +512,10 @@ class _SessionTxContext:
                 error_code=None,
                 error_message=None,
                 mode="async_outbox",
+                origin="domain_commitment",
+                source_entity_type=None,
+                source_entity_id=None,
+                sync_rule_id=None,
                 attempts=0,
                 max_retries=rec["max_retries"],
                 dead_letter_role=dead_letter_role,

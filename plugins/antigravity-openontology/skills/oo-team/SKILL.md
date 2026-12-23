@@ -33,11 +33,10 @@ description: "OpenOntology v4 三阶段研发与实盘验收协作规程（Antig
 ## 快路径：盘点与阐述已有本体论（无需拉子代理）
 当用户问“当前有哪些本体论”或“阐述某某本体论”时：
 1. 直接调用 `openontology_builder` 的 `list_ontologies(root_dir="<cwd 绝对路径>")`；
-2. 阐述单个本体时，直接调用 `inspect_ontology(module_path="<domain_file 绝对路径>")`，按**人性化四段式**原样呈现（严禁手画或修改 Mermaid）：
+2. 阐述单个本体时，直接调用 `inspect_ontology(module_path="<domain_file 绝对路径>")`，按分层缩放视图原样呈现（严禁手画或修改 Mermaid）：
    - **一句话定位**（基于 `overview_brief`）；
-   - **服务与黑盒边界图**（原样贴 `mermaid.service_boundary`）；
-   - **领域模型与业务红线**（若 `mermaid.domain_model` 非空则原样贴出，附 `mermaid.state_diagrams`）；
-   - **业务协同流（中文 UML 泳道活动图）**（原样贴 `mermaid.business_process`）。
+   - **小本体（≤6 个业务对象）**：原样贴四段式——`mermaid.service_boundary`、`mermaid.domain_model` + `mermaid.state_diagrams`、`mermaid.business_process`；
+   - **中大型多模块本体**：先呈现 **L1 鸟瞰**（`mermaid.module_overview` 模块依赖地图 + `mermaid.value_stream_overview` 价值流总览），再按需展开 **L2 缩放**（`mermaid.process_flows` 业务主干子流程、`mermaid.module_class_diagrams` 单模块类图、`mermaid.master_data_governance` 基础档案清单），避免单图过载。
 3. 结尾简洁提示下一步：① 演进或新建本体进入研发协作；② 对已有本体开展「真实客户黑盒实盘验收」；③ 直接进入 `oo-run` 开办业务。
 4. **运行态人员名录与视图切换（禁止把测试代码桩当人员、禁止用脚本绕过运行态网关）**：
    - 当用户询问“某岗位有哪些人”或要求“添加某岗位员工/外勤师傅”（如刘德华、刘亦菲、张三、李四）时，**不要去翻测试文件、也不要修改业务蓝图 `domain/`、更不要用 `python -c` 直写数据库**，而是直接通过 `openontology_m0` 的 `world_ops(op="list_actors" | "register_actor" | "update_actor" | "disable_actor")` 管理运行态人员名录（`ActorDirectory`）；
@@ -60,7 +59,7 @@ description: "OpenOntology v4 三阶段研发与实盘验收协作规程（Antig
 
 ### Phase 2：设计身体（AI-FDE 接线 + 波普尔确定性对抗证伪）
 **仅在用户明确确认 Phase 1 后**：
-1. 通过 `invoke_subagent`（`TypeName: "self"`, `Role: "OpenOntology AI-FDE"`）派发接线任务到 `<cwd>/<ontology_slug>/runtime/`，要求遵循 `oo-fde` 技能并通过 `list_unbound_targets`、`verify_wiring`、`verify_sync_adapter`、`verify_push_flow`、`verify_differential_falsification` 与 `inspect_ledger`：
+1. 通过 `invoke_subagent`（`TypeName: "self"`, `Role: "OpenOntology AI-FDE"`）派发接线任务到 `<cwd>/<ontology_slug>/runtime/`，要求遵循 `oo-fde` 技能并通过 `list_unbound_targets`、`verify_wiring`、`verify_sync_adapter`、`verify_push_flow`、`inspect_sync_links`、`verify_differential_falsification` 与 `inspect_ledger`，并严守**系统接线对业务透明原则**（纯旧系统镜像同步走 `SyncRule`，绝不污染业务蓝图或日常业务卡片）：
    - **真实外设硬闸门**：若本次接入了真实外部系统（数据库 / ERP / CRM / SaaS 等），AI-FDE **必须**导出 `build_reconciliation_probe(rt)` 并以 `require_probe=True` 通过 `verify_differential_falsification` 的 `CORROBORATED` 裁决（零对账差分、零 Outbox 死信、零越权逃逸、零脏外写），缺对账探针直接拦截不放行；
 2. 全部通过后，**自动进入 Phase 3（真实客户黑盒验收 + 独立盲点审查签字）**（除非用户明确指示跳过实盘验收）。
 

@@ -163,7 +163,7 @@ def _collect_str_constants(node: ast.AST) -> set[str]:
 
 
 def _check_fsm_transition_implementations(onto: Any, entity_name: str, ecls: type[Any]) -> list[str]:
-    """Ensure every declared FSM destination state has at least one @action or Service.@op (or private helper) assigning it."""
+    """Ensure every declared FSM destination state has at least one @action (own or cross-entity) or Service.@op assigning it."""
     transitions = getattr(ecls, "__oo_transitions__", None) or {}
     if not transitions or entity_name == "WorkItem":
         return []
@@ -171,8 +171,7 @@ def _check_fsm_transition_implementations(onto: Any, entity_name: str, ecls: typ
     assigned_states: set[str] = set()
     dynamic_assign = False
     for aspec in onto.actions.values():
-        if aspec.entity_cls is not None and not issubclass(ecls, aspec.entity_cls):
-            continue
+        is_cross_entity = aspec.entity_cls is not None and not issubclass(ecls, aspec.entity_cls)
         owner_cls = getattr(aspec, "service_cls", None) or aspec.entity_cls
         # Collect ASTs of the entrypoint plus any reachable private same-class helpers self._* / cls._*
         fn_queue: list[Any] = [aspec.fn]
@@ -207,13 +206,16 @@ def _check_fsm_transition_implementations(onto: Any, entity_name: str, ecls: typ
                         if callable(helper) and id(helper) not in seen_fns:
                             fn_queue.append(helper)
         combined_src = "\n".join(combined_src_parts)
-        if aspec.entity_cls is None and entity_name not in combined_src:
+        if (aspec.entity_cls is None or is_cross_entity) and entity_name not in combined_src:
             continue
         for tree in parsed_trees:
             for node in ast.walk(tree):
                 if isinstance(node, ast.Assign):
                     for tgt in node.targets:
                         if isinstance(tgt, ast.Attribute) and tgt.attr == status_field:
+                            # On a cross-entity @action, skip `self.status = ...` (belongs to the other entity!)
+                            if is_cross_entity and isinstance(tgt.value, ast.Name) and tgt.value.id == "self":
+                                continue
                             consts = _collect_str_constants(node.value)
                             if consts:
                                 assigned_states.update(consts)
@@ -227,6 +229,8 @@ def _check_fsm_transition_implementations(onto: Any, entity_name: str, ecls: typ
                     and isinstance(node.args[1], ast.Constant)
                     and node.args[1].value == status_field
                 ):
+                    if is_cross_entity and isinstance(node.args[0], ast.Name) and node.args[0].id == "self":
+                        continue
                     consts = _collect_str_constants(node.args[2])
                     if consts:
                         assigned_states.update(consts)
@@ -528,9 +532,9 @@ def check_pim_gates(
         if spec and spec.origin and spec.origin.endswith(".py"):
             source_path = Path(spec.origin).resolve()
 
-    # Gate 1A: Static AST import purity check (BEFORE importing the module)
-    if source_path is not None and source_path.exists():
-        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    # Gate 1A: Static AST import purity check (BEFORE importing; scans entire domain package for onto.module splits)
+    def _scan_ast_purity(py_file: Path) -> None:
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
         imported: set[str] = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -539,10 +543,57 @@ def check_pim_gates(
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported.add(node.module.split(".")[0])
                 if node.module.startswith("openontology.runtime"):
-                    violations.append({"gate": "Gate1_PIM_Purity", "detail": f"Forbidden import from {node.module}"})
+                    violations.append(
+                        {"gate": "Gate1_PIM_Purity", "detail": f"{py_file.name}: Forbidden import from {node.module}"}
+                    )
         bad_roots = sorted(imported & _FORBIDDEN_PIM_IMPORTS)
         if bad_roots:
-            violations.append({"gate": "Gate1_PIM_Purity", "detail": f"Forbidden IO/DB imports: {bad_roots}"})
+            violations.append(
+                {"gate": "Gate1_PIM_Purity", "detail": f"{py_file.name}: Forbidden IO/DB imports: {bad_roots}"}
+            )
+
+    if source_path is not None and source_path.exists():
+        scanned_files: set[Path] = set()
+        in_pkg = source_path.name == "__init__.py" or (source_path.parent / "__init__.py").is_file()
+
+        def _scan_with_deps(py_file: Path) -> None:
+            resolved = py_file.resolve()
+            if resolved in scanned_files or not resolved.is_file():
+                return
+            scanned_files.add(resolved)
+            _scan_ast_purity(resolved)
+            if not in_pkg:
+                return
+            # Inside a package, follow relative/local imports (including test_*.py helper modules)
+            try:
+                tree = ast.parse(resolved.read_text(encoding="utf-8"))
+            except (OSError, SyntaxError, UnicodeDecodeError):
+                return
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level and node.level >= 1:
+                    base_dir = resolved.parent
+                    for _ in range(node.level - 1):
+                        base_dir = base_dir.parent
+                    if node.module:
+                        target_base = base_dir.joinpath(*node.module.split("."))
+                        for cand in (target_base.with_suffix(".py"), target_base / "__init__.py"):
+                            if cand.is_file():
+                                _scan_with_deps(cand)
+                    for alias in node.names:
+                        if alias.name != "*":
+                            cand_py = base_dir / f"{alias.name}.py"
+                            if cand_py.is_file():
+                                _scan_with_deps(cand_py)
+
+        _scan_with_deps(source_path)
+        # When domain is a package (contains __init__.py), recursively scan ALL package .py files regardless of folder name
+        if in_pkg:
+            parent_dir = source_path.parent
+            for sib in sorted(parent_dir.rglob("*.py")):
+                rel_parts = sib.relative_to(parent_dir).parts
+                if any(part in _SKIP_DIR_NAMES or part == "tests" for part in rel_parts[:-1]):
+                    continue
+                _scan_with_deps(sib)
 
     # Gate 1B: Clean subprocess check ensuring sqlalchemy/runtime/DB/HTTP drivers never load transitively
     if check_subprocess_isolation and not violations and source_path is not None:
@@ -550,13 +601,29 @@ def check_pim_gates(
         sub_env = dict(os.environ)
         sub_env["PYTHONPATH"] = build_pythonpath(project_root)
         check_code = (
-            "import json, sys, types\n"
-            f"src_path = {str(source_path)!r}\n"
-            "mod = types.ModuleType('_pim_probe')\n"
-            "mod.__file__ = src_path\n"
-            "sys.modules['_pim_probe'] = mod\n"
+            "import importlib, json, re, sys, types\n"
+            "from pathlib import Path\n"
+            f"src_path = Path({str(source_path)!r}).resolve()\n"
+            "src_text = src_path.read_text(encoding='utf-8')\n"
+            "pkg_parts = []\n"
+            "cur = src_path.parent\n"
+            "while (cur / '__init__.py').is_file():\n"
+            "    pkg_parts.append(cur.name)\n"
+            "    if cur.parent == cur:\n"
+            "        break\n"
+            "    cur = cur.parent\n"
+            "pkg_parts.reverse()\n"
+            "if str(cur) not in sys.path:\n"
+            "    sys.path.insert(0, str(cur))\n"
             "try:\n"
-            "    exec(compile(open(src_path, encoding='utf-8').read(), src_path, 'exec'), mod.__dict__)\n"
+            "    if pkg_parts and (src_path.name == '__init__.py' or re.search(r'^\\s*from\\s+\\.', src_text, re.M)):\n"
+            "        dotted = '.'.join(pkg_parts) if src_path.name == '__init__.py' else '.'.join(pkg_parts + [src_path.stem])\n"
+            "        importlib.import_module(dotted)\n"
+            "    else:\n"
+            "        mod = types.ModuleType('_pim_probe')\n"
+            "        mod.__file__ = str(src_path)\n"
+            "        sys.modules['_pim_probe'] = mod\n"
+            "        exec(compile(src_text, str(src_path), 'exec'), mod.__dict__)\n"
             "except Exception as exc:\n"
             "    print('ERR_JSON:' + json.dumps({'type': type(exc).__name__, 'code': getattr(exc, 'code', ''), 'message': str(exc)}, ensure_ascii=False))\n"
             "    raise SystemExit(2)\n"
@@ -718,6 +785,97 @@ def check_pim_gates(
                                 ),
                             }
                         )
+
+        # RFC-0004 Gate 3 Semantic PIM Purity Advisory: flag legacy external sync fields/actions leaked into PIM
+        _sync_field_names = frozenset({"external_id", "external_doc_no", "sync_status", "sync_revision", "erp_sync_status"})
+        _sync_action_prefixes = ("record_external_", "mark_external_", "upsert_", "sync_")
+        for ename, ecls in onto.entities.items():
+            if ename == "WorkItem" or issubclass(ecls, WorkItem):
+                continue
+            polluted_fields = sorted(
+                fname
+                for fname in ecls.__oo_own_fields__
+                if fname in _sync_field_names or fname.endswith("_sync_status")
+            )
+            if polluted_fields:
+                warnings.append(
+                    {
+                        "gate": "Gate3_PIM_Sync_Pollution_Advisory",
+                        "detail": (
+                            f"实体 {ename!r} 包含疑似外部系统同步技术字段 {polluted_fields}。"
+                            "遵循 PSM 透明原则（RFC-0004），建议将外部单号与同步状态移交 PSM runtime.bind_sync_rule 与 Crosswalk 托管。"
+                        ),
+                    }
+                )
+            # RFC-0004 Ledger Invariant Advisory: explicit kind='ledger' should be guarded by >=1 @invariant referencing it
+            if onto.entity_kinds.get(ename) == "ledger":
+                ledger_guarded = False
+                for inv in onto.invariants.values():
+                    try:
+                        inv_src = textwrap.dedent(inspect.getsource(inv.fn))
+                        inv_tree = ast.parse(inv_src)
+                        ref_names = {
+                            n.id for n in ast.walk(inv_tree) if isinstance(n, ast.Name)
+                        } | {
+                            n.attr for n in ast.walk(inv_tree) if isinstance(n, ast.Attribute)
+                        }
+                        if ename in ref_names:
+                            ledger_guarded = True
+                            break
+                    except (OSError, TypeError, SyntaxError):
+                        ledger_guarded = True
+                        break
+                if not ledger_guarded:
+                    warnings.append(
+                        {
+                            "gate": "Gate_Ledger_Invariant_Advisory",
+                            "detail": (
+                                f"台账实体 {ename!r} (kind='ledger') 尚未被任何全局 @invariant 引用守护（如余额/库存非负红线），"
+                                "建议补充针对该台账的业务红线守护数据一致性。"
+                            ),
+                        }
+                    )
+        # RFC-0004 FlowSpec Reference Advisory: catch typos in onto.flow(entities=..., work_items=..., roles=...)
+        for fname, fspec in onto.flows.items():
+            bad_ents = [e for e in fspec.entities if e not in onto.entities]
+            if bad_ents:
+                warnings.append(
+                    {
+                        "gate": "Gate_Flow_Reference_Advisory",
+                        "detail": f"流程 {fname!r} 引用了未声明实体 {bad_ents}，请核对实体名称拼写。",
+                    }
+                )
+            bad_wis = [w for w in fspec.work_items if w not in onto.entities]
+            if bad_wis:
+                warnings.append(
+                    {
+                        "gate": "Gate_Flow_Reference_Advisory",
+                        "detail": f"流程 {fname!r} 引用了未声明待办实体 {bad_wis}。",
+                    }
+                )
+            bad_roles = [r for r in fspec.roles if r not in valid_targets]
+            if bad_roles:
+                warnings.append(
+                    {
+                        "gate": "Gate_Flow_Reference_Advisory",
+                        "detail": f"流程 {fname!r} 引用了未声明角色/外部接口 {bad_roles}。",
+                    }
+                )
+        for aname, aspec in onto.actions.items():
+            mname = (aspec.method_name or aname).lower()
+            if (
+                mname.startswith(("record_external_", "mark_external_"))
+                or (mname.startswith(_sync_action_prefixes) and ("_from_external" in mname or "_from_erp" in mname))
+            ):
+                warnings.append(
+                    {
+                        "gate": "Gate3_PIM_Sync_Pollution_Advisory",
+                        "detail": (
+                            f"动作 {aname!r} 疑似遗留系统同步/回写技术动作。"
+                            "建议在 PSM runtime/ 中改用 bind_sync_rule 自动回绑 Crosswalk，或让 BidirectionalSyncAdapter 复用纯业务新建/更新动作。"
+                        ),
+                    }
+                )
 
     else:
         warnings = []

@@ -23,14 +23,17 @@ description: "OpenOntology v4 前线部署工程师（AI-FDE · Antigravity 版�
 ## 硬性红线
 0. **面向中国客户的全中文表达**：向用户汇报对接方案、验证结论或询问外部系统信息时，**全程使用自然中文业务语言**，避免 `PSM`、`Adapter`、`RuntimeGateway`、`verify_wiring`、`BidirectionalSyncAdapter` 等英文黑话（改说“外部系统对接”、“对外服务窗口”、“接线体检”、“双向同步检查”），除非用户明确询问代码实现。
 1. 严禁篡改 `domain/` 下的纯 PIM 业务规则；你的产物是 `runtime/` 下的企业装配模块、`RuntimeGateway` 入站暴露装配与外周 Adapters。
-2. 零事务内网络 IO、零轮询（异步外部写走 Post-Commit `WorkItem` 自动推送与 `Clock`；事务外同步外部写走 `sdk.invoke_external(...)` 内部 `ontology_outbox` 表，零污染 `work_items`）、零 `overlay`（异构双向同步用 `BidirectionalSyncAdapter` 含 `Crosswalk` + `LastSyncedShadow` + CAS）。
+2. **PSM 透明与零污染铁律**：严禁以对接老 ERP/CRM 为由倒逼修改 `domain/` 添加 `external_doc_no` / `sync_status` / `upsert_*_from_external`！
+   - **遗留系统单据镜像推送与逆向反审核**：统一用 **`runtime.bind_sync_channel("legacy_erp", ServiceAdapter(...))` + `runtime.bind_sync_rule(SyncRule(...))`** 声明式订阅纯业务状态跃迁，内核在同事务 DB `SAVEPOINT` 入队并在后台自动维护 `ontology_sync_links` Crosswalk（对业务操作员与 M0 卡片 100% 透明；仅耗尽重试进 `DEAD_LETTER` 时亮灯告警 `dead_letter_role`）；
+   - **主数据双向同步**：使用 **`BidirectionalSyncAdapter(create_action=..., update_action=...)`** 直接复用纯业务建档与维护动作（零 `upsert_*` 孪生动作、零 `overlay`），内置 `Crosswalk` + `LastSyncedShadow` + DLQ 脱敏 + CAS；
+   - **真实商业外部承诺与异步协作**：零事务内网络 IO、零轮询（真实商业外部承诺走 `tx.emit_service_call` 事务发件箱，A2A 人/Agent 协作走 `WorkItem` + `AgentAdapter`）。
 3. 统一使用 `AgentAdapter` 绑定外部 `AgentInterface`（旧 `OrganAdapter` / `CounterpartyAdapter` 仅作兼容保留）；对外暴露 `public=True` 的 `Service` / `Role` 统一经 `RuntimeGateway(runtime, resolve_actor=..., sync_agent_timeout_seconds=...)`，严禁解析出 `role="admin"` 或 `unmasked=True`。
 
-## 标准 MCP 验真闭环
+## 标准 MCP 验真闭环（7 项全检）
 1. 调用 `openontology_fde` 的 `list_unbound_targets` 获取未接线缺口清单；
-2. 编写适配器并在 `build_runtime()` 中装配：内部岗位默认使用 `runtime.bind_role(MyRole)`（由官方 OpenAI Agents SDK + DeepSeek 驱动，物理零文件/Shell 工具；仅离线单测传入确定性假 `LLMClient`），外周系统/协作者用 `runtime.bind(...)` 与 `runtime.clock` 装配；
-   - **真实外部系统对账硬闸门**：凡对接了真实外部系统（数据库 / ERP / CRM / SaaS / 飞书等），**必须**在同一模块导出 `build_reconciliation_probe(rt)`（返回 `CallableSnapshotProbe` 或 `SQLiteFootprintProbe`），独立回读外部系统总账（库存合计、账户余额、单据状态）与大脑做双世界波普尔同态差分；
-3. 依次通过 `verify_wiring`、`verify_sync_adapter`、`verify_push_flow`、`verify_differential_falsification`（凡对接真实外部系统必须传 `require_probe=True` 并拿到 `CORROBORATED` 裁决，零 Outbox 死信、零越权逃逸、零对账差额）与 `inspect_ledger` 后再汇报就绪；运行本地回归测试统一使用 `/Users/guci/miniforge3/bin/python3.13 -m pytest`。
+2. 编写适配器并在 `build_runtime()` 中装配：人类在环审批/作业岗位使用 `runtime.bind_human_role(MyRole)`，AI 自主值守岗位使用 `runtime.bind_role(MyRole)`（官方 OpenAI Agents SDK + DeepSeek，物理零文件/Shell 工具；仅离线单测传假 `LLMClient`），外周系统/同步规则用 `runtime.bind(...)`、`runtime.bind_sync_channel(...)`、`runtime.bind_sync_rule(...)` 与 `runtime.clock` 装配；
+   - **真实外部系统对账硬闸门**：凡对接了真实外部系统（数据库 / ERP / CRM / SaaS / 飞书等），**必须**在同一模块导出 `build_reconciliation_probe(rt)`（返回 `CallableSnapshotProbe` 或 `SQLiteFootprintProbe`），独立回读外部系统总账（库存合计、账户余额、单据状态，支持经 PSM Crosswalk 自动匹配 `external_id`）与大脑做双世界波普尔同态差分；
+3. 依次通过 **`verify_wiring`、`verify_sync_adapter`、`verify_push_flow`、`inspect_sync_links`、`verify_differential_falsification`（凡对接真实外部系统必须传 `require_probe=True` 并拿到 `CORROBORATED` 裁决，零 Outbox/SyncLink 死信、零越权逃逸、零对账差额）与 `inspect_ledger`** 后再汇报就绪；运行本地回归测试统一使用 `/Users/guci/miniforge3/bin/python3.13 -m pytest`。
 
 ## 真实外设开通（飞书等通道）
 当用户明确要求接入真实飞书应用且缺少 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 时，使用 `ego-browser` 技能完成应用创建、机器人能力与权限开通，凭证仅落盘到 `<cwd>/<ontology_slug>/.env`（`chmod 600`），严禁打印明文密钥；离线测试与 `build_sandbox_runtime()` 始终保持零外网请求。

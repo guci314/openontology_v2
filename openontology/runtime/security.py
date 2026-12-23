@@ -27,6 +27,7 @@ _SYSTEM_SQL_TABLES: frozenset[str] = frozenset(
         "ontology_actors",
         "ontology_webhook_receipts",
         "ontology_registry",
+        "ontology_sync_links",
         "sqlite_master",
         "sqlite_schema",
         "sqlite_temp_master",
@@ -520,12 +521,17 @@ def validate_and_rewrite_read_sql(
 
     forbidden_tables = _SYSTEM_SQL_TABLES | work_item_tables
 
-    # 1. Block direct non-admin access to system tables, work_items, and SQLite pragma_* functions
+    # 1. Block direct non-admin access to system tables (including any ontology_* PSM table), work_items, and SQLite pragma_* functions
     if actor.role != "admin":
         for tok in tokens:
             if tok.kind in ("WORD", "IDENT"):
                 tl = tok.value.lower()
-                if tl in forbidden_tables or tl == "pragma" or tl.startswith("pragma_"):
+                if (
+                    tl in forbidden_tables
+                    or (tl.startswith("ontology_") and tl not in entity_tables)
+                    or tl == "pragma"
+                    or tl.startswith("pragma_")
+                ):
                     raise PermissionDeniedError(
                         f"Direct SQL access to system/internal table or pragma {tok.value!r} requires role='admin'",
                         code="SYSTEM_TABLE_SQL_FORBIDDEN",

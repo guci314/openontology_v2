@@ -9,9 +9,9 @@
 ## 2. 强制“四问元审计”（每轮裁判交卷后逐一质询）
 对照 `docs/user_manual.md`、`SPEC.md` 与对应 `qa/swarm_sops/eval-*.md`，对每位裁判（`eval-domain` / `eval-fde` / `eval-ops` / `eval-code`）执行四问：
 
-1. **覆盖面漏没漏（Manual, FSM, ΔS_ext & Outbox Coverage）？**
-   - 对照产品手册、`SPEC.md` 及确定性覆盖对账器（`analyze_ledger_coverage` / `verify_differential_falsification(..., require_probe=True)`）产出的 **FSM 边覆盖率、WorkItem 分支覆盖率、`ΔS_ext` 外部物理落盘对账与 Outbox 零死信检查**：裁判是否跳过了关键能力、关键逆向/异常边（如反审核、中途退单、驳回重提）、跨系统物理对账、新增能力面（`Ref.where` / 上下文选价隔离 / 双模式身份切换器 / 一键同意 / `production` 身份锁定 / LRU 淘汰），或高压边界（`run_brain_simulation`、HTTP 真协议、沙盘外写熔断、`Mailbox`/公开门户）？
-   - 若后台 `ontology_outbox` / `dispatch_log` 存在静默失败、`verify_differential_falsification` 未挂真实探针（`require_probe=True`）或跨系统对账存在差额，无论黑盒客户是否自觉“通过”，均**一票否决**，判 `VETO_BACKFILL`！
+1. **覆盖面漏没漏（Manual, FSM, ΔS_ext, Outbox & RFC-0004 Coverage）？**
+   - 对照产品手册、`SPEC.md` 及确定性覆盖对账器（`analyze_ledger_coverage` / `verify_differential_falsification(..., require_probe=True)`）产出的 **FSM 边覆盖率、WorkItem 分支覆盖率、`ledger_entities`、`ΔS_ext` 外部物理落盘对账与 Outbox/SyncLinks 零死信检查**：裁判是否跳过了关键能力、关键逆向/异常边（如反审核、中途退单、驳回重提）、跨系统物理对账、新增能力面（**RFC-0004 多文件 `onto.module` + `kind` + L1/L2 Mermaid 缩放 + `SyncRule` 正逆向同步/死信/沙盘 + 零孪生 `BidirectionalSyncAdapter` + `inspect_sync_links` + 浏览器实测 PSM 透明红线 + Role 模块/原语折叠导航**、以及 `Ref.where` / 上下文选价隔离 / 双模式身份切换器 / 一键同意 / `production` 身份锁定 / LRU 淘汰），或高压边界（`run_brain_simulation`、HTTP 真协议、沙盘外写熔断、`Mailbox`/公开门户）？
+   - 若后台 `ontology_outbox` / `ontology_sync_links` / `dispatch_log` 存在静默失败、`verify_differential_falsification` 未挂真实探针（`require_probe=True`）、跨系统对账存在差额，**或浏览器/M0 卡片向日常操作员泄露了 `origin="psm_sync"` 指令或旧系统同步单号/徽章（违背 PSM 透明宪法第 6 条）**，无论黑盒客户是否自觉“通过”，均**一票否决**，判 `VETO_BACKFILL`！
    - 若存在未覆盖的高危业务边（资金、库存、回滚、权限越界），将其翻译成 **2~3 条纯中文业务情境线索**（严禁剧透源码/类名）派发定向补测；若无高危空洞，不得为凑轮次强行返工。
    - 若裁判声称“环境未配置/受限所以跳过”，是否出示了实际环境探测命令输出？没有即判定为**偷懒漏测**。
 2. **感官与认知边界对不对（Sensory Fidelity & Epistemic Boundary）？**

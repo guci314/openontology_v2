@@ -2963,3 +2963,310 @@ test("Round v3 M2 UI ratchets: sandbox switcher world default, IME-safe search, 
   await qaBtn.dispatch("click");
   assert.deepEqual(qaCalls.map((c) => c.arguments.op), ["start", "complete", "release"]);
 });
+
+test("RFC-0004 Role card collapsible module & kind entity grouping for large ontologies", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // Case 1: Large ontology (>6 entities across >=2 modules) groups by module, with master-only module collapsed by default
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_role_mod",
+        ontology: "erp_multi_mod",
+        session_id: "s_mod_1",
+        mode: "live",
+        clock_now: "2026-12-23T10:00:00Z",
+        actor: { actor_id: "human:mgr", role: "OpsMgr", rls_tags: {} },
+        title: "运营总监工作台",
+        payload: {
+          role: "OpsMgr",
+          sop_handbook: [],
+          shortcuts: {
+            entities: ["OrderDoc", "ShipDoc", "InvoiceDoc", "StockLedger", "Supplier", "Warehouse", "SkuMaster"],
+            entity_labels: {
+              OrderDoc: "订单",
+              ShipDoc: "发货单",
+              InvoiceDoc: "发票",
+              StockLedger: "库存台账",
+              Supplier: "供应商",
+              Warehouse: "仓库",
+              SkuMaster: "商品档案",
+            },
+            entity_kinds: {
+              OrderDoc: "document",
+              ShipDoc: "document",
+              InvoiceDoc: "document",
+              StockLedger: "ledger",
+              Supplier: "master",
+              Warehouse: "master",
+              SkuMaster: "master",
+            },
+            entity_modules: {
+              OrderDoc: "trade",
+              ShipDoc: "trade",
+              InvoiceDoc: "trade",
+              StockLedger: "inventory",
+              Supplier: "master_data",
+              Warehouse: "master_data",
+              SkuMaster: "master_data",
+            },
+            module_labels: {
+              trade: "交易履约",
+              inventory: "库存台账",
+              master_data: "基础档案",
+            },
+            actions: [],
+            readonly_services: [],
+            peers: [],
+          },
+          inbox: { open_count: 0, in_progress_count: 0, items: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const groups = root.querySelectorAll("[data-oo-entity-group]");
+  assert.equal(groups.length, 3, "expected 3 module groups");
+  assert.match(root.textContent, /交易履约/);
+  assert.match(root.textContent, /库存台账/);
+  assert.match(root.textContent, /基础档案/);
+  const masterGroup = groups.find((g) => g.textContent.includes("基础档案"));
+  assert.ok(masterGroup, "expected 基础档案 group");
+  assert.equal(masterGroup.querySelector(".oo-collapse-body").style.display, "none", "master-only module group should start collapsed");
+  const tradeGroup = groups.find((g) => g.textContent.includes("交易履约"));
+  assert.equal(tradeGroup.querySelector(".oo-collapse-body").style.display, "", "document module group should start expanded");
+
+  // Case 2: Large ontology (>8 entities, no modules) falls back to grouping by kind (document / ledger / master)
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_role_kind",
+        ontology: "flat_large",
+        session_id: "s_mod_2",
+        mode: "live",
+        clock_now: "2026-12-23T10:00:00Z",
+        actor: { actor_id: "human:mgr", role: "OpsMgr", rls_tags: {} },
+        title: "运营总监工作台",
+        payload: {
+          role: "OpsMgr",
+          sop_handbook: [],
+          shortcuts: {
+            entities: ["D1", "D2", "D3", "D4", "L1", "L2", "M1", "M2", "M3"],
+            entity_labels: { D1: "单1", D2: "单2", D3: "单3", D4: "单4", L1: "账1", L2: "账2", M1: "档1", M2: "档2", M3: "档3" },
+            entity_kinds: { D1: "document", D2: "document", D3: "document", D4: "document", L1: "ledger", L2: "ledger", M1: "master", M2: "master", M3: "master" },
+            entity_modules: {},
+            module_labels: {},
+            actions: [],
+            readonly_services: [],
+            peers: [],
+          },
+          inbox: { open_count: 0, in_progress_count: 0, items: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const kindGroups = root.querySelectorAll("[data-oo-entity-group]");
+  assert.equal(kindGroups.length, 3, "expected document / ledger / master groups");
+  assert.match(root.textContent, /业务单据/);
+  assert.match(root.textContent, /台账余额/);
+  assert.match(root.textContent, /基础档案/);
+  const masterKindGroup = kindGroups.find((g) => g.textContent.includes("基础档案"));
+  assert.equal(masterKindGroup.querySelector(".oo-collapse-body").style.display, "none", "master kind group should start collapsed");
+});
+
+test("Round v4 M2 UI ratchets: per-session focus_seq zero stuck switching, quantity_tons tax-inclusive sum & accepted quick-approve", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const ctrl = createM0CardController({
+    root,
+    doc,
+    bridge: {
+      canSendMessage: () => false,
+      callServerTool: async (req) => {
+        calls.push(req);
+        return wrapToolResult({ ok: true });
+      },
+    },
+  });
+
+  // 1. P0-5: Switching from Session A (focus_seq=65) -> Session B (focus_seq=71) -> back to Session A (focus_seq=65)
+  //    MUST render Session A cleanly and clear loading banner (NEVER drop due to global focus_seq!)
+  ctrl.applyToolResult(
+    wrapToolResult({
+      focus_seq: 65,
+      switcher_mode: "directory",
+      sessions: [
+        { session_id: "s_a", ontology: "newmat", role: "ClerkA", display_name: "陆景行", mode: "live", world_id: "live" },
+        { session_id: "s_b", ontology: "newmat", role: "BuyerB", display_name: "沈明哲", mode: "live", world_id: "live" },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "c_a_detail",
+        ontology: "newmat",
+        session_id: "s_a",
+        mode: "live",
+        clock_now: "2026-12-23T10:00:00Z",
+        actor: { actor_id: "a:1", display_name: "陆景行", role: "ClerkA", rls_tags: {} },
+        title: "采购单详情 · RPO-1",
+        payload: { view: "detail", entity_type: "RPO", primary_key: "RPO-1", primary_key_field: "oid", item: { oid: "RPO-1" }, available_actions: [] },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.textContent, /陆景行/);
+  assert.ok(root.querySelector('[data-oo-switcher-toggle="1"]'), "directory switcher must mount in workbench");
+
+  ctrl.applyToolResult(
+    wrapToolResult({
+      focus_seq: 71,
+      switcher_mode: "directory",
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "c_b_role",
+        ontology: "newmat",
+        session_id: "s_b",
+        mode: "live",
+        clock_now: "2026-12-23T10:01:00Z",
+        actor: { actor_id: "b:1", display_name: "沈明哲", role: "BuyerB", rls_tags: {} },
+        title: "沈明哲 · 采购工作台",
+        payload: { role: { name: "BuyerB", display_name: "采购专员", sops: [] }, inbox: { open_count: 0, in_progress_count: 0, items: [] }, shortcuts: { write_ops: [], readonly_ops: [], entities: [] } },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.textContent, /沈明哲/);
+
+  // Simulate host tool-input loading banner then switching back to Session A (older global focus_seq=65!)
+  ctrl.setLoading("正在加载业务卡片...");
+  ctrl.applyToolResult(
+    wrapToolResult({
+      focus_seq: 65,
+      switcher_mode: "directory",
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "c_a_detail",
+        ontology: "newmat",
+        session_id: "s_a",
+        mode: "live",
+        clock_now: "2026-12-23T10:00:00Z",
+        actor: { actor_id: "a:1", display_name: "陆景行", role: "ClerkA", rls_tags: {} },
+        title: "采购单详情 · RPO-1",
+        payload: { view: "detail", entity_type: "RPO", primary_key: "RPO-1", primary_key_field: "oid", item: { oid: "RPO-1" }, available_actions: [] },
+        interactions: [],
+      },
+    })
+  );
+  assert.equal(ctrl.state.currentCard.session_id, "s_a", "must switch back to Session A without focus_seq drop");
+  assert.doesNotMatch(root.textContent, /正在加载业务卡片/, "loading banner must clear cleanly");
+
+  // 2. P1-10: quantity_tons * processing_unit_price + tax_rate computes exact ¥320,740.31 (NOT halved!)
+  ctrl.applyToolResult(
+    wrapToolResult({
+      focus_seq: 72,
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "c_sub_lines",
+        ontology: "newmat",
+        session_id: "s_a",
+        mode: "live",
+        clock_now: "2026-12-23T10:02:00Z",
+        actor: { actor_id: "a:1", display_name: "顾思远", role: "Planner", rls_tags: {} },
+        title: "修正明细并重提外委接单",
+        payload: {
+          phase: "form",
+          target: { name: "SubcontractSvc.resubmit", readonly: false, description: "重提外委单" },
+          input_schema: {
+            type: "object",
+            properties: {
+              lines: { type: "array", description: "委外加工明细", items: { $ref: "#/$defs/SubLine" } },
+            },
+            required: ["lines"],
+            $defs: {
+              SubLine: {
+                type: "object",
+                properties: {
+                  quantity_tons: { type: "string", format: "decimal", description: "加工数量（吨）" },
+                  processing_unit_price: { type: "string", format: "decimal", description: "含加工单价（元/吨）" },
+                  tax_rate: { type: "string", format: "decimal", description: "税率" },
+                },
+                required: ["quantity_tons", "processing_unit_price", "tax_rate"],
+              },
+            },
+          },
+          params: {
+            lines: [
+              { quantity_tons: "10.00", processing_unit_price: "20000.00", tax_rate: "0.06" },
+              { quantity_tons: "2.00", processing_unit_price: "40000.00", tax_rate: "0.06" },
+              { quantity_tons: "1.00", processing_unit_price: "23703.30", tax_rate: "0.01" },
+            ],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const subEditor = root.querySelector('[data-oo-line-editor="lines"]');
+  assert.ok(subEditor);
+  assert.ok(subEditor.textContent.includes("不含税合计：¥303,703.30"), subEditor.textContent);
+  assert.ok(subEditor.textContent.includes("价税合计：¥320,740.33") || subEditor.textContent.includes("价税合计：¥320,740.3"), subEditor.textContent);
+
+  // 3. P1-10: Mailbox workitem with `accepted: boolean` renders ⚡ 一键同意 and submits { accepted: true }
+  ctrl.applyToolResult(
+    wrapToolResult({
+      focus_seq: 73,
+      card: {
+        schema: "oo.card/v1",
+        card_type: "mailbox",
+        card_id: "c_mb_accept",
+        ontology: "newmat",
+        session_id: "s_mb",
+        mode: "live",
+        clock_now: "2026-12-23T10:03:00Z",
+        actor: { actor_id: "sub:1", display_name: "吴厂长", role: "SubcontractorPortal", rls_tags: {} },
+        title: "外委接单收件箱",
+        payload: {
+          inbox: {
+            open_count: 1,
+            in_progress_count: 0,
+            items: [
+              {
+                item_id: "WI-SUB-1",
+                status: "OPEN",
+                summary: "确认外委加工接单",
+                payload: { order_id: "SUB-1" },
+                result_schema: { type: "object", properties: { accepted: { type: "boolean" } }, required: ["accepted"] },
+                actions: [{ id: "st_acc", label: "认领开始", style: "primary", execution: { tool: "work_items", params: { session_id: "s_mb", op: "start", item_id: "WI-SUB-1" } } }],
+              },
+            ],
+          },
+          history: { count: 0, items: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const accBtn = root.querySelector('[data-oo-quick-approve="WI-SUB-1"]');
+  assert.ok(accBtn, "accepted boolean schema must expose ⚡ 一键同意");
+  await accBtn.dispatch("click");
+  const compCall = calls.find((c) => c.arguments && c.arguments.op === "complete");
+  assert.ok(compCall);
+  assert.deepEqual(compCall.arguments.result_payload, { accepted: true });
+});

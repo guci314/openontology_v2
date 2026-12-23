@@ -65,6 +65,7 @@ from ..errors import (
     GovernanceViolationError,
     InvariantError,
     NotFoundError,
+    OpenOntologyError,
     PermissionDeniedError,
     SideChannelViolationError,
 )
@@ -82,6 +83,16 @@ from .security import (
     rls_scope_matches,
     sanitize_error_message,
     validate_and_rewrite_read_sql,
+)
+from .sync_rules import (
+    SyncRule,
+    evaluate_sync_rules_in_savepoint,
+    on_sync_outbox_acknowledged,
+    on_sync_outbox_failed,
+    on_sync_outbox_requeued,
+    query_sync_links,
+    sync_link_key,
+    validate_sync_rule,
 )
 
 if TYPE_CHECKING:
@@ -181,12 +192,16 @@ class OntologyRuntime:
             self._outbox_tbl,
             self._webhook_tbl,
             self._actors_tbl,
+            self._sync_links_tbl,
         ) = _build_system_tables(self._sys_meta)
         self._actor_directory: ActorDirectory = SQLActorDirectory(self, self._actors_tbl)
         self.require_registered_actors: bool = False
 
         # Dependency Injection bindings: target_name -> RoleRunner | ServiceAdapter | AgentAdapter
         self._bindings: dict[str, Any] = {}
+        # PSM-private external sync channels & declarative sync rules (invisible to PIM & M0 business cards)
+        self._sync_channels: dict[str, Any] = {}
+        self._sync_rules: list[SyncRule] = []
         self._sandbox_isolated: bool = False
         self._sandbox_allow_readonly: bool = True
         self.sandbox_intercepted_calls: list[dict[str, Any]] = []
@@ -440,7 +455,7 @@ class OntologyRuntime:
         return runner
 
     def enable_sandbox_isolation(self, *, allow_readonly: bool = True) -> None:
-        """Hard-circuit-break all bound external ServiceInterface & AgentInterface write side effects."""
+        """Hard-circuit-break all bound external ServiceInterface, AgentInterface & PSM sync channel writes."""
         from .adapters import SandboxAdapterGuard
 
         self._sandbox_isolated = True
@@ -464,6 +479,72 @@ class OntologyRuntime:
                     intercept_log=self.sandbox_intercepted_calls,
                     allow_readonly=allow_readonly,
                 )
+        for cname, chandler in list(self._sync_channels.items()):
+            if isinstance(chandler, SandboxAdapterGuard):
+                continue
+            self._sync_channels[cname] = SandboxAdapterGuard(
+                chandler,
+                target_name=cname,
+                kind="service_interface",
+                intercept_log=self.sandbox_intercepted_calls,
+                allow_readonly=allow_readonly,
+            )
+
+    def bind_sync_channel(self, channel_name: str, adapter: Any) -> None:
+        """Register a PSM-private external sync adapter (invisible to PIM & M0 business UI)."""
+        from .adapters import SandboxAdapterGuard
+
+        clean = str(channel_name or "").strip()
+        if not clean:
+            raise ValueError("bind_sync_channel requires a non-empty channel_name")
+        eff_adapter = adapter
+        if self._sandbox_isolated and not isinstance(adapter, SandboxAdapterGuard):
+            eff_adapter = SandboxAdapterGuard(
+                adapter,
+                target_name=clean,
+                kind="service_interface",
+                intercept_log=self.sandbox_intercepted_calls,
+                allow_readonly=self._sandbox_allow_readonly,
+            )
+        self._sync_channels[clean] = eff_adapter
+
+    def bind_sync_rule(self, rule: SyncRule) -> None:
+        """Register a declarative PSM transactional sync rule (RFC-0004, transparent to PIM & M0 UI)."""
+        validate_sync_rule(self, rule)
+        self._sync_rules = [r for r in self._sync_rules if r.rule_id != rule.rule_id]
+        self._sync_rules.append(rule)
+
+    def sync_links(
+        self,
+        *,
+        target: str | None = None,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        sync_status: str | None = None,
+        limit: int = 200,
+        actor: Actor | None = None,
+        unmasked: bool = False,
+    ) -> list[dict[str, Any]]:
+        """FDE/diagnostic readback of PSM ``ontology_sync_links`` (RLS & masked-redacted)."""
+        return query_sync_links(
+            self,
+            target=target,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            sync_status=sync_status,
+            limit=limit,
+            actor=actor,
+            unmasked=unmasked,
+        )
+
+    def crosswalk_external_id(self, target: str, entity_type: str, entity_id: str) -> str | None:
+        """Look up the PSM-bound external ID for ``(target, entity_type, entity_id)``."""
+        lkey = sync_link_key(str(target), str(entity_type), str(entity_id))
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                select(self._sync_links_tbl.c.external_id).where(self._sync_links_tbl.c.link_key == lkey)
+            ).first()
+        return str(row[0]) if (row is not None and row[0]) else None
 
     def get_binding(self, target: type | str) -> Any | None:
         name = target.__name__ if isinstance(target, type) else str(target)
@@ -518,6 +599,13 @@ class OntologyRuntime:
                     f"AgentInterface {ag_name!r} trust mismatch: expected {spec.trust!r}, got {h_trust!r}"
                 )
 
+        # Validate declarative PSM SyncRules target bindings (RFC-0004)
+        for srule in self._sync_rules:
+            if srule.target not in self._sync_channels and srule.target not in self._bindings:
+                errors.append(
+                    f"SyncRule {srule.rule_id!r} targets unbound sync channel/service {srule.target!r}"
+                )
+
         if errors:
             raise GovernanceViolationError(
                 "Runtime wiring verification failed:\n- " + "\n- ".join(errors),
@@ -529,6 +617,11 @@ class OntologyRuntime:
             "bound_roles": sorted(r for r in self.ontology.roles if r in self._bindings),
             "bound_services": sorted(s for s in self.ontology.service_interfaces if s in self._bindings),
             "bound_agents": sorted(a for a in self.ontology.agent_interfaces if a in self._bindings),
+            "bound_sync_channels": sorted(self._sync_channels.keys()),
+            "sync_rules": [
+                {"rule_id": r.rule_id, "entity": r.entity_name, "target": r.target, "operation": r.operation}
+                for r in self._sync_rules
+            ],
             "public_services": sorted(self.ontology.public_services.keys()),
             "public_roles": sorted(self.ontology.public_roles.keys()),
         }
@@ -538,11 +631,15 @@ class OntologyRuntime:
         self._commit_listeners.append(listener)
 
     def sandbox_intercepts(self, *, actor: Actor | None = None) -> list[dict[str, Any]]:
-        """Return a snapshot list of external write calls blocked by sandbox isolation (RLS & masked governed)."""
+        """Return a snapshot list of external write calls blocked by sandbox isolation (RLS, PSM transparency & masked governed)."""
         by_ent, all_masked = collect_masked_fields(self.ontology)
+        need_redact = actor is None or not actor.unmasked
+        stored_sens = self._collect_stored_masked_values() if (need_redact and self.sandbox_intercepted_calls and all_masked) else set()
         out: list[dict[str, Any]] = []
         for rec in self.sandbox_intercepted_calls:
             if actor is not None and actor.role != "admin":
+                if str(rec.get("origin") or "domain_commitment") == "psm_sync":
+                    continue
                 scope = rec.get("rls_tags") if isinstance(rec.get("rls_tags"), Mapping) else None
                 if scope is not None and not rls_scope_matches(actor, scope):
                     continue
@@ -551,8 +648,14 @@ class OntologyRuntime:
                     if not rls_scope_matches(actor, wi_scope):
                         continue
             item = dict(rec)
-            if actor is None or not actor.unmasked:
-                item = redact_masked_data(item, masked_keys=all_masked, by_entity=by_ent, match_sensitive_tokens=True)
+            if need_redact:
+                item = redact_masked_data(
+                    item,
+                    masked_keys=all_masked,
+                    by_entity=by_ent,
+                    sensitive_values=stored_sens,
+                    match_sensitive_tokens=True,
+                )
             out.append(item)
         return out
 
@@ -686,6 +789,10 @@ class OntologyRuntime:
             outbox_cols = {c["name"] for c in insp.get_columns("ontology_outbox")}
             outbox_migrations = [
                 ("mode", "VARCHAR NOT NULL DEFAULT 'sync'"),
+                ("origin", "VARCHAR NOT NULL DEFAULT 'domain_commitment'"),
+                ("source_entity_type", "VARCHAR"),
+                ("source_entity_id", "VARCHAR"),
+                ("sync_rule_id", "VARCHAR"),
                 ("attempts", "INTEGER NOT NULL DEFAULT 0"),
                 ("max_retries", "INTEGER NOT NULL DEFAULT 3"),
                 ("dead_letter_role", "VARCHAR NOT NULL DEFAULT ''"),
@@ -1136,8 +1243,24 @@ class OntologyRuntime:
                                 if inv.fn(inv_tx) is False:
                                     raise InvariantError(f"Invariant {inv.name!r} failed", code=inv.code)
 
-                            # Compute TOCTOU hash over UNMASKED raw diffs + staged_outbox so masked-field tampering flips the hash!
-                            raw_diff_hash = compute_diff_hash(diffs, staged_outbox=staged_outbox)
+                            # Evaluate PSM declarative SyncRules atomically inside the SAME SAVEPOINT (RFC-0004).
+                            # These stage origin='psm_sync' records that stay invisible to M0 business operators.
+                            psm_sync_outbox = evaluate_sync_rules_in_savepoint(
+                                self,
+                                session,
+                                inv_tx,
+                                diffs,
+                                actor,
+                                dry_run=dry_run,
+                            )
+                            if psm_sync_outbox:
+                                staged_outbox.extend(psm_sync_outbox)
+
+                            # Compute TOCTOU hash over UNMASKED raw diffs + domain commitments
+                            domain_outbox = [
+                                ob for ob in staged_outbox if str(ob.get("origin") or "domain_commitment") != "psm_sync"
+                            ]
+                            raw_diff_hash = compute_diff_hash(diffs, staged_outbox=domain_outbox)
 
                             visible_diffs = diffs
                             if not actor.unmasked and all_masked_fields:
@@ -1162,6 +1285,8 @@ class OntologyRuntime:
                             if not actor.unmasked and all_masked_fields:
                                 safe_ret = redact_masked_data(safe_ret, masked_keys=all_masked_fields, by_entity=by_entity_masked)
 
+                            # PSM Transparency (Constitution #6): only expose PIM domain_commitment outbox entries
+                            # to business operators; origin='psm_sync' infra mirror sync stays 100% invisible.
                             visible_outbox = [
                                 {
                                     "call_id": str(ob.get("call_id") or ""),
@@ -1179,7 +1304,7 @@ class OntologyRuntime:
                                     ),
                                     "dead_letter_role": str(ob.get("dead_letter_role") or ""),
                                 }
-                                for ob in staged_outbox
+                                for ob in domain_outbox
                             ]
 
                             if dry_run:
@@ -1334,7 +1459,7 @@ class OntologyRuntime:
         dead_letter_role = str(ob_rec.get("dead_letter_role") or "")
         max_retries = max(1, int(ob_rec.get("max_retries", 3)))
         rls_tags = dict(ob_rec.get("rls_tags") or {})
-        adapter = self._bindings.get(target)
+        adapter = self._sync_channels.get(target) or self._bindings.get(target)
         ts = self.clock.now
         if adapter is None:
             entry = {
@@ -1411,6 +1536,9 @@ class OntologyRuntime:
                     idempotency_key=call_id,
                     dispatch_mode="service_outbox",
                     rls_tags=rls_tags,
+                    origin=str(ob_rec.get("origin") or "domain_commitment"),
+                    masked_keys=all_masked,
+                    sensitive_values=sens_vals,
                 )
             else:
                 raw_out = adapter.invoke_sync(operation, params, idempotency_key=call_id)
@@ -1429,6 +1557,12 @@ class OntologyRuntime:
                         updated_at=self.clock.now,
                     )
                 )
+            on_sync_outbox_acknowledged(
+                self,
+                ob_rec,
+                raw_out,
+                is_sandbox_intercepted=isinstance(adapter, SandboxAdapterGuard),
+            )
             entry = {
                 "call_id": call_id,
                 "run_id": run_id,
@@ -1464,6 +1598,7 @@ class OntologyRuntime:
                         updated_at=self.clock.now,
                     )
                 )
+            on_sync_outbox_failed(self, ob_rec, new_status=new_status, safe_error=safe_err)
             entry = {
                 "call_id": call_id,
                 "run_id": run_id,
@@ -1536,6 +1671,9 @@ class OntologyRuntime:
         stored_sens = self._collect_stored_masked_values() if (not eff_unmasked and rows and all_masked) else set()
         out: list[dict[str, Any]] = []
         for r in rows:
+            origin_val = str(r.get("origin") or "domain_commitment")
+            if actor is not None and actor.role != "admin" and origin_val == "psm_sync":
+                continue
             rls_t = json.loads(r["rls_tags_json"]) if r.get("rls_tags_json") else {}
             if actor is not None and actor.role != "admin" and not rls_scope_matches(actor, rls_t):
                 continue
@@ -1561,6 +1699,7 @@ class OntologyRuntime:
                     "error_code": r["error_code"],
                     "error_message": err_msg,
                     "mode": r.get("mode", "sync"),
+                    "origin": origin_val,
                     "attempts": int(r.get("attempts") or 0),
                     "max_retries": int(r.get("max_retries") or 3),
                     "dead_letter_role": r.get("dead_letter_role") or "",
@@ -1621,7 +1760,12 @@ class OntologyRuntime:
                 "dead_letter_role": row.get("dead_letter_role") or "",
                 "max_retries": int(row.get("max_retries") or 3),
                 "rls_tags": rls_t,
+                "origin": row.get("origin") or "domain_commitment",
+                "source_entity_type": row.get("source_entity_type"),
+                "source_entity_id": row.get("source_entity_id"),
+                "sync_rule_id": row.get("sync_rule_id"),
             }
+            on_sync_outbox_requeued(self, conn, rec)
         if dispatch:
             return self._dispatch_service_outbox(rec)
         return {"call_id": str(call_id), "status": "PENDING", "attempts": 0 if reset_attempts else int(row.get("attempts") or 0)}
@@ -1666,6 +1810,10 @@ class OntologyRuntime:
                 "dead_letter_role": r.get("dead_letter_role") or "",
                 "max_retries": int(r.get("max_retries") or 3),
                 "rls_tags": json.loads(r["rls_tags_json"]) if r.get("rls_tags_json") else {},
+                "origin": r.get("origin") or "domain_commitment",
+                "source_entity_type": r.get("source_entity_type"),
+                "source_entity_id": r.get("source_entity_id"),
+                "sync_rule_id": r.get("sync_rule_id"),
             }
             results.append(self._dispatch_service_outbox(rec))
         return results
@@ -1991,7 +2139,22 @@ class OntologyRuntime:
         adapter = self._bindings.get(name)
         if adapter is None:
             raise NotFoundError(f"External interface {name!r} has no bound adapter", code="UNBOUND_SERVICE")
-        raw_out = adapter.invoke_readonly(operation, **kwargs)
+        try:
+            raw_out = adapter.invoke_readonly(operation, **kwargs)
+        except Exception as exc:
+            if _actor is not None and _actor.unmasked:
+                raise
+            _, all_m = collect_masked_fields(self.ontology)
+            sens = collect_sensitive_values(kwargs, all_m) | self._collect_stored_masked_values()
+            safe_msg = sanitize_error_message(str(exc), sensitive_values=sens)
+            if safe_msg != str(exc):
+                if isinstance(exc, OpenOntologyError):
+                    raise type(exc)(safe_msg, code=exc.code) from None
+                try:
+                    raise type(exc)(safe_msg) from None
+                except Exception:
+                    raise RuntimeError(safe_msg) from None
+            raise
         return self._redact_external_output(_actor, raw_out)
 
     def _call_readonly_service(
@@ -2036,6 +2199,7 @@ class OntologyRuntime:
                     f"Role {actor.role!r} is not allowed to delegate to external target {name!r}"
                 )
 
+        call_id = idempotency_key or f"ext:{name}:{operation}:{uuid.uuid4().hex[:12]}"
         out_type: Any = Any
         clean_payload = dict(kwargs)
         if kind == "service":
@@ -2048,6 +2212,8 @@ class OntologyRuntime:
                     f"{name}.{operation} is read-only; use sdk.call_readonly({name!r}, {operation!r}, ...) instead",
                     code="READONLY_OP_USE_CALL_READONLY",
                 )
+            if "idempotency_key" in op_spec.input_model.model_fields and "idempotency_key" not in clean_payload:
+                clean_payload["idempotency_key"] = call_id
             try:
                 validated = op_spec.input_model.model_validate(clean_payload)
                 clean_payload = {k: getattr(validated, k) for k in op_spec.input_model.model_fields}
@@ -2069,8 +2235,6 @@ class OntologyRuntime:
         adapter = self._bindings.get(name)
         if adapter is None:
             raise NotFoundError(f"External interface {name!r} has no bound adapter", code="UNBOUND_SERVICE")
-
-        call_id = idempotency_key or f"ext:{name}:{operation}:{uuid.uuid4().hex[:12]}"
         action_label = f"external:{name}.{operation}"
         now = datetime.now(timezone.utc)
 

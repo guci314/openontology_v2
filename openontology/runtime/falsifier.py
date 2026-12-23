@@ -221,6 +221,7 @@ class CoverageGapReport:
     outbox_failures: tuple[dict[str, Any], ...]
     homomorphism_mismatches: tuple[dict[str, Any], ...]
     business_gap_hints: tuple[str, ...]
+    ledger_entities: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -238,6 +239,7 @@ class CoverageGapReport:
             ],
             "work_item_branches": self.work_item_branches,
             "dead_end_states": [{"entity": e, "state": s} for e, s in self.dead_end_states],
+            "ledger_entities": list(self.ledger_entities),
             "outbox_failure_count": len(self.outbox_failures),
             "outbox_failures": list(self.outbox_failures),
             "homomorphism_mismatch_count": len(self.homomorphism_mismatches),
@@ -412,10 +414,40 @@ def _reconcile_brain_vs_external(
             continue
         ecls = runtime.ontology.entities[ename]
         ent_masked_lower = {m.lower() for m in by_ent_masked.get(ename, set())}
-        pk_field = str(id_fields.get(ename) or ecls.primary_key_name())
+        brain_pk = ecls.primary_key_name()
+        ext_pk = str(id_fields.get(ename) or brain_pk)
         brain_rows = [p.to_dict() for p in admin_sdk.objects(ecls).limit(5000).all()]
-        brain_by_key = {str(r.get(pk_field)): r for r in brain_rows if r.get(pk_field) is not None}
-        ext_by_key = {str(r.get(pk_field)): dict(r) for r in ext_rows if isinstance(r, Mapping) and r.get(pk_field) is not None}
+        brain_by_key = {str(r.get(brain_pk)): r for r in brain_rows if r.get(brain_pk) is not None}
+
+        # RFC-0004: Map external_id <-> entity_id via PSM ontology_sync_links (zero PIM external_id columns needed!)
+        ext_id_to_brain_id: dict[str, str] = {}
+        synced_brain_ids: dict[str, str] = {}
+        try:
+            for link in runtime.sync_links(entity_type=ename, limit=5000, unmasked=True):
+                bid = str(link.get("entity_id") or "")
+                eid_ext = str(link.get("external_id") or "")
+                lst = str(link.get("sync_status") or "").upper()
+                if eid_ext and bid:
+                    ext_id_to_brain_id[eid_ext] = bid
+                if bid and lst == "SYNCED":
+                    synced_brain_ids[bid] = eid_ext or bid
+        except Exception:
+            pass
+
+        ext_by_key: dict[str, dict[str, Any]] = {}
+        for er in ext_rows:
+            if not isinstance(er, Mapping):
+                continue
+            raw_k = er.get(ext_pk)
+            if raw_k is None and ext_pk != brain_pk:
+                raw_k = er.get(brain_pk)
+            if raw_k is None and er.get("external_id") is not None:
+                raw_k = er.get("external_id")
+            if raw_k is None:
+                continue
+            ks = str(raw_k)
+            canonical_k = ext_id_to_brain_id.get(ks, ks)
+            ext_by_key[canonical_k] = dict(er)
 
         for k, erow in ext_by_key.items():
             brow = brain_by_key.get(k)
@@ -430,7 +462,7 @@ def _reconcile_brain_vs_external(
                 )
                 continue
             for fld, ev in erow.items():
-                if fld == pk_field:
+                if fld in (brain_pk, ext_pk, "external_id"):
                     continue
                 if fld not in brow:
                     continue
@@ -451,7 +483,18 @@ def _reconcile_brain_vs_external(
                         )
                     )
         for k in sorted(set(brain_by_key) - set(ext_by_key)):
-            # Only flag records explicitly claiming to be synced if missing from external snapshot
+            # Flag records claimed SYNCED either via PSM ontology_sync_links (RFC-0004) or legacy entity sync_status
+            if k in synced_brain_ids:
+                mismatches.append(
+                    {
+                        "scope": "claimed_synced_missing_in_external",
+                        "entity": ename,
+                        "key": k,
+                        "external_id": synced_brain_ids[k],
+                        "sync_status": "SYNCED",
+                    }
+                )
+                continue
             brow = brain_by_key[k]
             sync_st = ""
             for bkey, bval in brow.items():
@@ -586,7 +629,38 @@ def analyze_ledger_coverage(
                 }
             )
 
+    # Also audit PSM ontology_sync_links for FAILED / DEAD_LETTER links (RFC-0004)
+    seen_outbox_call_ids = {str(f.get("call_id") or "") for f in outbox_failures if f.get("call_id")}
+    try:
+        for sl in runtime.sync_links(limit=5000, unmasked=False):
+            st = str(sl.get("sync_status") or "").upper()
+            cid = str(sl.get("last_call_id") or "")
+            if st in ("FAILED", "DEAD_LETTER") and (not cid or cid not in seen_outbox_call_ids):
+                outbox_failures.append(
+                    {
+                        "source": "ontology_sync_links",
+                        "call_id": cid,
+                        "target": sl.get("target"),
+                        "entity_type": sl.get("entity_type"),
+                        "entity_id": sl.get("entity_id"),
+                        "status": st,
+                        "error_message": sanitize_error_message(
+                            str(sl.get("last_error") or ""),
+                            sensitive_values=stored_sens_cov,
+                        ),
+                    }
+                )
+    except Exception:
+        pass
+
     mismatches = _reconcile_brain_vs_external(runtime, probe)
+    ledger_ents = tuple(
+        sorted(
+            ename
+            for ename in runtime.ontology.entities
+            if runtime.ontology.resolve_entity_kind(ename) == "ledger"
+        )
+    )
 
     decl_acts = tuple(uni["actions"])
     decl_trans = tuple(uni["transitions"])
@@ -631,6 +705,7 @@ def analyze_ledger_coverage(
         outbox_failures=tuple(outbox_failures),
         homomorphism_mismatches=tuple(mismatches),
         business_gap_hints=tuple(hints),
+        ledger_entities=ledger_ents,
     )
 
 

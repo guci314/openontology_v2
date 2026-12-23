@@ -26,6 +26,7 @@ import {
   _formatScaledDecimal,
   _parseScaledDecimal,
   buildSyncMessage,
+  entityKindIcon,
   extractToolPayload,
   filterRedundantAliasColumns,
   formatActionLabel,
@@ -36,6 +37,7 @@ import {
   formatStatus,
   formatSubtitle,
   formatValue,
+  groupEntitiesForRoleNav,
   inferSchemaFromParams,
   isHiddenNoiseField,
   orderedParamEntries,
@@ -83,7 +85,7 @@ export function createM0CardController({ root, doc, bridge }) {
     banner: null,
     rawFallback: null,
     activeRelTabByKey: new Map(), dismissedReplies: new Set(), lastCommittedCard: null,
-    focusSeq: 0, isFormDirty: false, pendingRemoteCard: null, hideSessionBar: false,
+    focusSeq: 0, focusSeqBySession: {}, isFormDirty: false, pendingRemoteCard: null, hideSessionBar: false,
     switcherMode: "directory", identityRoster: null, _switcherOpen: false, _switcherUi: null,
   };
   let dirtyGuardHost = null;
@@ -129,10 +131,14 @@ export function createM0CardController({ root, doc, bridge }) {
       el,
       state,
       (c) => {
-        if (typeof state.pendingRemoteFocusSeq === "number" && state.pendingRemoteFocusSeq > (state.focusSeq || 0)) {
-          state.focusSeq = state.pendingRemoteFocusSeq;
+        if (typeof state.pendingRemoteFocusSeq === "number" && state.pendingRemoteFocusSeq > 0) {
+          const psid = state.pendingRemoteSessionId || (c && c.session_id) || state.activeSessionId || "__default__";
+          state.focusSeqBySession = state.focusSeqBySession || {};
+          state.focusSeqBySession[psid] = Math.max(state.focusSeqBySession[psid] || 0, state.pendingRemoteFocusSeq);
+          state.focusSeq = state.focusSeqBySession[psid];
         }
         state.pendingRemoteFocusSeq = 0;
+        state.pendingRemoteSessionId = null;
         state.isFormDirty = false;
         state.pendingRemoteCard = null;
         pushCard(c);
@@ -228,7 +234,12 @@ export function createM0CardController({ root, doc, bridge }) {
       state.loadingText = "";
       if (parsed.sessions) state.sessions = parsed.sessions;
       const seq = (parsed.data && parsed.data.focus_seq) || (res && res.structuredContent && res.structuredContent.focus_seq);
-      if (typeof seq === "number") state.focusSeq = Math.max(state.focusSeq || 0, seq);
+      if (typeof seq === "number" && seq > 0) {
+        const resSid = (parsed.card && parsed.card.session_id) || (args && args.session_id) || state.activeSessionId || "__default__";
+        state.focusSeqBySession = state.focusSeqBySession || {};
+        state.focusSeqBySession[resSid] = Math.max(state.focusSeqBySession[resSid] || 0, seq);
+        state.focusSeq = state.focusSeqBySession[resSid];
+      }
       if (opts.silent) return parsed;
       if (parsed.card) {
         pushCard(parsed.card, {
@@ -473,8 +484,22 @@ export function createM0CardController({ root, doc, bridge }) {
 
         const tbody = documentRef.createElement("tbody");
         const rowEntries = [];
-        const qtyKey = Object.keys(itemProps).find((k) => /^(qty|quantity|count|num)$/i.test(k));
-        const priceKey = Object.keys(itemProps).find((k) => /(unit_price|price|unit_cost)/i.test(k) && !RATE_FIELD_RE.test(k));
+        const qtyKey =
+          Object.keys(itemProps).find((k) =>
+            /^(?:qty|quantity|count|num|units|pieces)$/i.test(k) ||
+            /^(?:qty|quantity)_/i.test(k) ||
+            /_(?:qty|quantity|count|units|pieces)$/i.test(k)
+          ) ||
+          Object.keys(itemProps).find((k) => {
+            const sc = itemProps[k];
+            if (!sc || typeof sc !== "object") return false;
+            const t = resolvePropType(sc);
+            if (t !== "integer" && t !== "number" && t !== "decimal") return false;
+            const desc = String(sc.description || sc.title || "");
+            return /(?:数量|吨数|件数|台数|套数|重量)/.test(desc) && !/(?:单价|价格|金额|税率|费率|合计)/.test(desc);
+          }) ||
+          null;
+        const priceKey = Object.keys(itemProps).find((k) => /(unit_price|price|unit_cost|unit_fee)/i.test(k) && !RATE_FIELD_RE.test(k));
         const taxKey = Object.keys(itemProps).find((k) => /^(?:tax_amount|vat_amount|tax)$/i.test(k) || /_tax_amount$/i.test(k));
         const taxRateKey = Object.keys(itemProps).find((k) => /(?:^tax_rate$|_tax_rate$|^vat_rate$|^rate$)/i.test(k));
         const amountKey =
@@ -1373,29 +1398,17 @@ export function createM0CardController({ root, doc, bridge }) {
         body.appendChild(pBar);
       }
       if (entities.length > 0) {
-        const sortedEntities = [...entities].sort((a, b) => {
-          const aWi = a === "WorkItem" ? 1 : 0;
-          const bWi = b === "WorkItem" ? 1 : 0;
-          if (aWi !== bWi) return aWi - bWi;
-          const ca = typeof entityCounts[a] === "number" ? entityCounts[a] : -1;
-          const cb = typeof entityCounts[b] === "number" ? entityCounts[b] : -1;
-          if (ca !== cb) return cb - ca;
-          return a.localeCompare(b);
-        });
-        const shouldCollapseZero =
-          sortedEntities.length > 6 && sortedEntities.some((e) => (entityCounts[e] ?? 0) > 0);
-        const mainEntities = shouldCollapseZero
-          ? sortedEntities.filter((e) => (entityCounts[e] ?? 0) > 0)
-          : sortedEntities;
-        const zeroEntities = shouldCollapseZero
-          ? sortedEntities.filter((e) => (entityCounts[e] ?? 0) === 0)
-          : [];
+        const entityKinds = shortcuts.entity_kinds && typeof shortcuts.entity_kinds === "object" ? shortcuts.entity_kinds : {};
+        const entityModules = shortcuts.entity_modules && typeof shortcuts.entity_modules === "object" ? shortcuts.entity_modules : {};
+        const moduleLabels = shortcuts.module_labels && typeof shortcuts.module_labels === "object" ? shortcuts.module_labels : {};
+        const navPlan = groupEntitiesForRoleNav(entities, entityKinds, entityModules, moduleLabels, entityCounts);
 
         const makeEntBtn = (ename) => {
           const dispName = formatEntityLabel(ename, entityLabels);
           const cnt = entityCounts[ename];
           const countSuffix = typeof cnt === "number" ? `（${cnt}）` : "";
-          const eBtn = el("button", "oo-btn", `📋 ${dispName}${countSuffix}`);
+          const icon = entityKindIcon(entityKinds[ename]);
+          const eBtn = el("button", "oo-btn", `${icon} ${dispName}${countSuffix}`);
           eBtn.type = "button";
           eBtn.title = dispName !== ename ? `${dispName}（${ename}）` : ename;
           eBtn.addEventListener("click", () =>
@@ -1408,25 +1421,59 @@ export function createM0CardController({ root, doc, bridge }) {
           return eBtn;
         };
 
-        const eBar = el("div", "oo-actions");
-        for (const ename of mainEntities) eBar.appendChild(makeEntBtn(ename));
-        body.appendChild(eBar);
+        if (navPlan.grouped && navPlan.groups.length > 0) {
+          for (const grp of navPlan.groups) {
+            const gWrap = el("div", "oo-collapse-wrap");
+            gWrap.setAttribute("data-oo-entity-group", grp.key);
+            let isOpen = !grp.defaultCollapsed;
+            const gToggle = el(
+              "button",
+              "oo-btn oo-btn-subtle",
+              `${grp.label}（${grp.items.length}） ${isOpen ? "▾" : "▸"}`
+            );
+            gToggle.type = "button";
+            const gBody = el("div", "oo-actions oo-collapse-body");
+            gBody.style.display = isOpen ? "" : "none";
+            for (const ename of grp.items) gBody.appendChild(makeEntBtn(ename));
+            gToggle.addEventListener("click", () => {
+              isOpen = !isOpen;
+              gBody.style.display = isOpen ? "" : "none";
+              gToggle.textContent = `${grp.label}（${grp.items.length}） ${isOpen ? "▾" : "▸"}`;
+            });
+            gWrap.append(gToggle, gBody);
+            body.appendChild(gWrap);
+          }
+        } else {
+          const sortedEntities = navPlan.flat;
+          const shouldCollapseZero =
+            sortedEntities.length > 6 && sortedEntities.some((e) => (entityCounts[e] ?? 0) > 0);
+          const mainEntities = shouldCollapseZero
+            ? sortedEntities.filter((e) => (entityCounts[e] ?? 0) > 0)
+            : sortedEntities;
+          const zeroEntities = shouldCollapseZero
+            ? sortedEntities.filter((e) => (entityCounts[e] ?? 0) === 0)
+            : [];
 
-        if (zeroEntities.length > 0) {
-          const zWrap = el("div", "oo-collapse-wrap");
-          const zToggle = el("button", "oo-btn oo-btn-subtle", `📁 其他暂无记录的台账（${zeroEntities.length}） ▸`);
-          zToggle.type = "button";
-          const zBody = el("div", "oo-actions oo-collapse-body");
-          zBody.style.display = "none";
-          for (const ename of zeroEntities) zBody.appendChild(makeEntBtn(ename));
-          let zOpen = false;
-          zToggle.addEventListener("click", () => {
-            zOpen = !zOpen;
-            zBody.style.display = zOpen ? "" : "none";
-            zToggle.textContent = `📁 其他暂无记录的台账（${zeroEntities.length}） ${zOpen ? "▾" : "▸"}`;
-          });
-          zWrap.append(zToggle, zBody);
-          body.appendChild(zWrap);
+          const eBar = el("div", "oo-actions");
+          for (const ename of mainEntities) eBar.appendChild(makeEntBtn(ename));
+          body.appendChild(eBar);
+
+          if (zeroEntities.length > 0) {
+            const zWrap = el("div", "oo-collapse-wrap");
+            const zToggle = el("button", "oo-btn oo-btn-subtle", `📁 其他暂无记录的台账（${zeroEntities.length}） ▸`);
+            zToggle.type = "button";
+            const zBody = el("div", "oo-actions oo-collapse-body");
+            zBody.style.display = "none";
+            for (const ename of zeroEntities) zBody.appendChild(makeEntBtn(ename));
+            let zOpen = false;
+            zToggle.addEventListener("click", () => {
+              zOpen = !zOpen;
+              zBody.style.display = zOpen ? "" : "none";
+              zToggle.textContent = `📁 其他暂无记录的台账（${zeroEntities.length}） ${zOpen ? "▾" : "▸"}`;
+            });
+            zWrap.append(zToggle, zBody);
+            body.appendChild(zWrap);
+          }
         }
       }
     }
@@ -2779,7 +2826,8 @@ export function createM0CardController({ root, doc, bridge }) {
           const matchedS = state.sessions.find((s) => s.session_id === parsed.card.session_id);
           if (matchedS) recordRecentIdentity(state, matchedS);
         }
-        focusSync.handleRemoteCard(parsed.card, parsed.data && parsed.data.focus_seq, { fromAgent: true });
+        const applied = focusSync.handleRemoteCard(parsed.card, parsed.data && parsed.data.focus_seq, { fromAgent: true });
+        if (!applied) refreshBannerBar();
         return;
       }
       if (parsed.error) {

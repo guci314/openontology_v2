@@ -65,7 +65,7 @@ def test_workbench_harness_auto_discovers_roles_mailbox_sandbox_and_serves_rpc(
         assert code_h == 200 and json.loads(body_h)["ok"] is True
 
         code_i, body_i = _get(f"{base}/")
-        assert code_i == 200 and "业务工作台" in body_i and "林采购" in body_i and "hideSessionBar: true" in body_i
+        assert code_i == 200 and "业务工作台" in body_i and "林采购" in body_i and "hideSessionBar: false" in body_i
 
         code_a, body_a = _get(f"{base}/app.html")
         assert code_a == 200 and "OpenOntology M0" in body_a

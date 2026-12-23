@@ -48,6 +48,35 @@ from .errors import GovernanceViolationError, InvariantError, PermissionDeniedEr
 
 _UNSET = object()
 TEntity = TypeVar("TEntity", bound="Entity")
+EntityKind = Literal["master", "document", "ledger"]
+_VALID_ENTITY_KINDS: frozenset[str] = frozenset({"master", "document", "ledger"})
+_MASTER_LIFECYCLE_STATES: frozenset[str] = frozenset(
+    {
+        "active",
+        "enabled",
+        "inactive",
+        "disabled",
+        "suspended",
+        "blacklisted",
+        "archived",
+        "discontinued",
+        "retired",
+        "obsolete",
+        "frozen",
+        "maintenance",
+    }
+)
+_LEDGER_NUMERIC_FIELD_TOKENS: tuple[str, ...] = (
+    "balance",
+    "available",
+    "used_",
+    "limit",
+    "stock",
+    "inventory",
+    "quota",
+    "credit",
+    "reserve",
+)
 
 
 def _to_snake_case(name: str) -> str:
@@ -2285,8 +2314,170 @@ class ScheduleSpec:
     description: str = ""
 
 
+@dataclass(frozen=True)
+class ModuleSpec:
+    """Lightweight static domain module / package descriptor (RFC-0004)."""
+
+    name: str
+    label: str
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class FlowSpec:
+    """Explicit end-to-end cross-role business value-stream descriptor (RFC-0004)."""
+
+    name: str
+    title: str
+    description: str = ""
+    entities: tuple[str, ...] = ()
+    work_items: tuple[str, ...] = ()
+    roles: tuple[str, ...] = ()
+
+
+class DomainModule:
+    """Lightweight logical namespace mounted on a single ``Ontology`` (RFC-0004).
+
+    Enables splitting large PIM domains across multiple Python files while preserving
+    single-database ACID transactions, typed ``Ref[T]`` across modules, and global ``@invariant``.
+    """
+
+    def __init__(self, ontology: "Ontology", spec: ModuleSpec) -> None:
+        self._ontology = ontology
+        self.spec = spec
+
+    @property
+    def name(self) -> str:
+        return self.spec.name
+
+    @property
+    def label(self) -> str:
+        return self.spec.label
+
+    @property
+    def description(self) -> str:
+        return self.spec.description
+
+    def entity(
+        self,
+        cls: type[Entity] | None = None,
+        *,
+        kind: EntityKind | None = None,
+    ) -> Any:
+        return self._ontology.entity(cls, kind=kind, module=self.name)
+
+    def service(self, cls: type[Service] | None = None) -> Any:
+        return self._ontology.service(cls, module=self.name)
+
+    def role(self, cls: type[Role] | None = None) -> Any:
+        return self._ontology.role(cls, module=self.name)
+
+    def action(
+        self,
+        fn: Callable[..., Any] | None = None,
+        *,
+        name: str | None = None,
+        roles: Sequence[str] = (),
+        description: str = "",
+        requires_confirm: bool = False,
+        schedule_every: Any = None,
+        schedule_role: str = "ClockDaemon",
+        schedule_rls_tags: Mapping[str, str] | None = None,
+    ) -> Any:
+        return self._ontology.action(
+            fn,
+            name=name,
+            roles=roles,
+            description=description,
+            requires_confirm=requires_confirm,
+            schedule_every=schedule_every,
+            schedule_role=schedule_role,
+            schedule_rls_tags=schedule_rls_tags,
+            module=self.name,
+        )
+
+    def invariant(
+        self,
+        fn: Callable[[TxContext], Any] | None = None,
+        *,
+        name: str | None = None,
+        code: str = "INVARIANT_VIOLATION",
+        description: str = "",
+    ) -> Any:
+        return self._ontology.invariant(
+            fn,
+            name=name,
+            code=code,
+            description=description,
+            module=self.name,
+        )
+
+    def use(
+        self,
+        contract_cls: type[ServiceInterface] | type[AgentInterface],
+        *,
+        trust: str | None = None,
+        alias: str | None = None,
+    ) -> ServiceInterfaceSpec | AgentInterfaceSpec:
+        return self._ontology.use(contract_cls, trust=trust, alias=alias)
+
+
+def infer_entity_kind(onto: "Ontology", entity_name: str) -> EntityKind | None:
+    """Resolve explicit ``EntityKind`` or infer a zero-breaking fallback archetype (RFC-0004).
+
+    * ``WorkItem`` subclasses return ``None`` (first-class async collaboration envelopes).
+    * Explicit ``@onto.entity(kind=...)`` declarations ALWAYS take precedence.
+    """
+    ecls = onto.entities.get(entity_name)
+    if ecls is None or issubclass(ecls, WorkItem):
+        return None
+    explicit = onto.entity_kinds.get(entity_name)
+    if explicit is not None:
+        return explicit
+
+    non_wi = {k: v for k, v in onto.entities.items() if not issubclass(v, WorkItem)}
+    trans = ecls.__oo_transitions__ or {}
+    if trans:
+        states = set(trans.keys()) | {d for dsts in trans.values() for d in dsts}
+        if states and states <= _MASTER_LIFECYCLE_STATES:
+            return "master"
+        return "document"
+
+    # Count distinct non-WorkItem entities pointing to this entity via Ref[T]
+    incoming_refs = sum(
+        1
+        for other_name, other_cls in non_wi.items()
+        if other_name != entity_name and entity_name in other_cls.__oo_refs__.values()
+    )
+    own_fields = ecls.__oo_fields__
+    has_ledger_numeric = any(
+        fm.base_type in (Decimal, float, int)
+        and any(tok in fname.lower() for tok in _LEDGER_NUMERIC_FIELD_TOKENS)
+        for fname, fm in own_fields.items()
+    )
+    # Subordinate line-item entities point to a parent stateful document and have 0 incoming refs
+    points_to_stateful_doc = any(
+        tgt in non_wi
+        and bool(non_wi[tgt].__oo_transitions__)
+        and not (
+            (set(non_wi[tgt].__oo_transitions__.keys()) | {d for ds in non_wi[tgt].__oo_transitions__.values() for d in ds})
+            <= _MASTER_LIFECYCLE_STATES
+        )
+        for tgt in ecls.__oo_refs__.values()
+    )
+    if points_to_stateful_doc and incoming_refs == 0:
+        return "document"
+    if has_ledger_numeric and incoming_refs == 0:
+        return "ledger"
+    if incoming_refs >= 2:
+        return "master"
+    if incoming_refs >= 1 and not has_ledger_numeric:
+        return "master"
+    return "document"
+
+
 class Ontology:
-    """Pure PIM domain ontology container (RFC-0002 clean metamodel)."""
+    """Pure PIM domain ontology container (RFC-0002 clean metamodel + RFC-0004 archetypes/modules/flows)."""
 
     def __init__(self, name: str = "default", *, description: str = "", extends: Sequence["Ontology"] = ()) -> None:
         self.name = name
@@ -2300,6 +2491,15 @@ class Ontology:
         self.actions: dict[str, ActionSpec] = {}
         self.invariants: dict[str, InvariantSpec] = {}
         self.schedules: dict[str, ScheduleSpec] = {}
+        self.modules: dict[str, ModuleSpec] = {}
+        self._module_handles: dict[str, DomainModule] = {}
+        self.flows: dict[str, FlowSpec] = {}
+        self.entity_kinds: dict[str, EntityKind] = {}
+        self.entity_modules: dict[str, str] = {}
+        self.service_modules: dict[str, str] = {}
+        self.role_modules: dict[str, str] = {}
+        self.action_modules: dict[str, str] = {}
+        self.invariant_modules: dict[str, str] = {}
 
         self.entity(WorkItem)
         for parent in extends:
@@ -2325,7 +2525,91 @@ class Ontology:
             self.invariants.setdefault(k, v)
         for k, v in parent.schedules.items():
             self.schedules.setdefault(k, v)
+        for k, v in parent.modules.items():
+            self.modules.setdefault(k, v)
+        for k, v in parent.flows.items():
+            self.flows.setdefault(k, v)
+        for k, v in parent.entity_kinds.items():
+            self.entity_kinds.setdefault(k, v)
+        for k, v in parent.entity_modules.items():
+            self.entity_modules.setdefault(k, v)
+        for k, v in parent.service_modules.items():
+            self.service_modules.setdefault(k, v)
+        for k, v in parent.role_modules.items():
+            self.role_modules.setdefault(k, v)
+        for k, v in parent.action_modules.items():
+            self.action_modules.setdefault(k, v)
+        for k, v in parent.invariant_modules.items():
+            self.invariant_modules.setdefault(k, v)
         return self
+
+    def module(self, name: str, *, label: str = "", description: str = "") -> DomainModule:
+        """Register or retrieve a lightweight static ``DomainModule`` on this Ontology."""
+        clean = str(name or "").strip()
+        if not clean:
+            raise ValueError("Ontology.module() requires a non-empty module name")
+        existing = self.modules.get(clean)
+        spec = ModuleSpec(
+            name=clean,
+            label=label.strip() or (existing.label if existing else clean),
+            description=description.strip() or (existing.description if existing else ""),
+        )
+        self.modules[clean] = spec
+        handle = self._module_handles.get(clean)
+        if handle is None:
+            handle = DomainModule(self, spec)
+            self._module_handles[clean] = handle
+        else:
+            handle.spec = spec
+        return handle
+
+    def flow(
+        self,
+        name: str,
+        *,
+        title: str = "",
+        description: str = "",
+        entities: Sequence[type[Entity] | str] = (),
+        work_items: Sequence[type[WorkItem] | str] = (),
+        roles: Sequence[type[Role] | str] = (),
+    ) -> FlowSpec:
+        """Declare an explicit end-to-end business value-stream view (RFC-0004)."""
+        clean = str(name or "").strip()
+        if not clean:
+            raise ValueError("Ontology.flow() requires a non-empty flow name")
+
+        def _norm_names(items: Sequence[Any]) -> tuple[str, ...]:
+            out: list[str] = []
+            for it in items:
+                n = it.__name__ if isinstance(it, type) else str(it).strip()
+                if n and n not in out:
+                    out.append(n)
+            return tuple(out)
+
+        spec = FlowSpec(
+            name=clean,
+            title=title.strip() or clean,
+            description=description.strip(),
+            entities=_norm_names(entities),
+            work_items=_norm_names(work_items),
+            roles=_norm_names(roles),
+        )
+        self.flows[clean] = spec
+        return spec
+
+    def resolve_entity_kind(self, entity_name: str) -> EntityKind | None:
+        """Return explicit or deterministically inferred ``EntityKind`` for an entity."""
+        return infer_entity_kind(self, entity_name)
+
+    def _ensure_module(self, module: str | None) -> str | None:
+        if module is None:
+            return None
+        clean = str(module).strip()
+        if not clean:
+            return None
+        if clean not in self.modules:
+            self.module(clean)
+        return clean
 
     @property
     def public_services(self) -> dict[str, ServiceSpec]:
@@ -2335,55 +2619,95 @@ class Ontology:
     def public_roles(self) -> dict[str, RoleSpec]:
         return {k: v for k, v in self.roles.items() if v.public}
 
-    def entity(self, cls: type[Entity]) -> type[Entity]:
-        if not (isinstance(cls, type) and issubclass(cls, Entity) and getattr(cls, "__oo_concrete__", False)):
-            raise TypeError(f"@ontology.entity requires a concrete Entity subclass, got {cls!r}")
-        self.entities[cls.__name__] = cls
+    def entity(
+        self,
+        cls: type[Entity] | None = None,
+        *,
+        kind: EntityKind | None = None,
+        module: str | None = None,
+    ) -> Any:
+        if kind is not None and kind not in _VALID_ENTITY_KINDS:
+            raise ValueError(
+                f"@ontology.entity(kind=...) must be one of {sorted(_VALID_ENTITY_KINDS)}, got {kind!r}"
+            )
 
-        seen_methods: set[str] = set()
-        for base in cls.__mro__:
-            if base is object or base is Entity:
-                continue
-            for attr_name, raw_val in base.__dict__.items():
-                if attr_name in seen_methods:
-                    continue
-                if getattr(raw_val, "__oo_action_meta__", None) is not None:
-                    seen_methods.add(attr_name)
-                    spec = _compile_action_spec(raw_val, entity_cls=cls, method_name=attr_name)
-                    self.actions[spec.name] = spec
-        return cls
-
-    def service(self, cls: type[Service]) -> type[Service]:
-        """Register a first-class deterministic ``Service`` actor (private or public/implements)."""
-        if not (isinstance(cls, type) and issubclass(cls, Service) and cls is not Service):
-            raise TypeError(f"@ontology.service requires a Service subclass, got {cls!r}")
-        spec = cls.compile_spec(known_entities=self.entities)
-        self.services[spec.name] = spec
-
-        for op_spec in spec.operations.values():
-            if not op_spec.readonly:
-                act_spec = ActionSpec(
-                    name=op_spec.full_name,
-                    fn=op_spec.fn,
-                    entity_cls=None,
-                    service_cls=cls,
-                    method_name=op_spec.name,
-                    roles=op_spec.roles,
-                    description=op_spec.description,
-                    params_model=op_spec.params_model,
-                    tx_param_name=op_spec.ctx_param_name,
-                    injects_actor=op_spec.injects_actor,
-                    requires_confirm=op_spec.requires_confirm,
+        def _register(entity_cls: type[Entity]) -> type[Entity]:
+            if not (
+                isinstance(entity_cls, type)
+                and issubclass(entity_cls, Entity)
+                and getattr(entity_cls, "__oo_concrete__", False)
+            ):
+                raise TypeError(f"@ontology.entity requires a concrete Entity subclass, got {entity_cls!r}")
+            if kind is not None and issubclass(entity_cls, WorkItem):
+                raise ValueError(
+                    f"WorkItem subclass {entity_cls.__name__!r} is already an async collaboration envelope and cannot declare kind={kind!r}"
                 )
-                self.actions[act_spec.name] = act_spec
-        return cls
+            self.entities[entity_cls.__name__] = entity_cls
+            if kind is not None:
+                self.entity_kinds[entity_cls.__name__] = kind
+            eff_mod = self._ensure_module(module)
+            if eff_mod is not None:
+                self.entity_modules[entity_cls.__name__] = eff_mod
 
-    def role(self, cls: type[Role]) -> type[Role]:
-        if not (isinstance(cls, type) and issubclass(cls, Role)):
-            raise TypeError(f"@ontology.role requires a Role subclass, got {cls!r}")
-        spec = cls.compile_spec()
-        self.roles[spec.name] = spec
-        return cls
+            seen_methods: set[str] = set()
+            for base in entity_cls.__mro__:
+                if base is object or base is Entity:
+                    continue
+                for attr_name, raw_val in base.__dict__.items():
+                    if attr_name in seen_methods:
+                        continue
+                    if getattr(raw_val, "__oo_action_meta__", None) is not None:
+                        seen_methods.add(attr_name)
+                        spec = _compile_action_spec(raw_val, entity_cls=entity_cls, method_name=attr_name)
+                        self.actions[spec.name] = spec
+            return entity_cls
+
+        return _register(cls) if cls is not None else _register
+
+    def service(self, cls: type[Service] | None = None, *, module: str | None = None) -> Any:
+        """Register a first-class deterministic ``Service`` actor (private or public/implements)."""
+
+        def _register(svc_cls: type[Service]) -> type[Service]:
+            if not (isinstance(svc_cls, type) and issubclass(svc_cls, Service) and svc_cls is not Service):
+                raise TypeError(f"@ontology.service requires a Service subclass, got {svc_cls!r}")
+            spec = svc_cls.compile_spec(known_entities=self.entities)
+            self.services[spec.name] = spec
+            eff_mod = self._ensure_module(module)
+            if eff_mod is not None:
+                self.service_modules[spec.name] = eff_mod
+
+            for op_spec in spec.operations.values():
+                if not op_spec.readonly:
+                    act_spec = ActionSpec(
+                        name=op_spec.full_name,
+                        fn=op_spec.fn,
+                        entity_cls=None,
+                        service_cls=svc_cls,
+                        method_name=op_spec.name,
+                        roles=op_spec.roles,
+                        description=op_spec.description,
+                        params_model=op_spec.params_model,
+                        tx_param_name=op_spec.ctx_param_name,
+                        injects_actor=op_spec.injects_actor,
+                        requires_confirm=op_spec.requires_confirm,
+                    )
+                    self.actions[act_spec.name] = act_spec
+            return svc_cls
+
+        return _register(cls) if cls is not None else _register
+
+    def role(self, cls: type[Role] | None = None, *, module: str | None = None) -> Any:
+        def _register(role_cls: type[Role]) -> type[Role]:
+            if not (isinstance(role_cls, type) and issubclass(role_cls, Role)):
+                raise TypeError(f"@ontology.role requires a Role subclass, got {role_cls!r}")
+            spec = role_cls.compile_spec()
+            self.roles[spec.name] = spec
+            eff_mod = self._ensure_module(module)
+            if eff_mod is not None:
+                self.role_modules[spec.name] = eff_mod
+            return role_cls
+
+        return _register(cls) if cls is not None else _register
 
     def service_interface(self, cls: type[ServiceInterface]) -> type[ServiceInterface]:
         if not (isinstance(cls, type) and issubclass(cls, ServiceInterface)):
@@ -2443,6 +2767,7 @@ class Ontology:
         schedule_every: Any = None,
         schedule_role: str = "ClockDaemon",
         schedule_rls_tags: Mapping[str, str] | None = None,
+        module: str | None = None,
     ) -> Any:
         def _decorator(func: Callable[..., Any]) -> Callable[..., Any]:
             eff_roles = list(roles)
@@ -2457,6 +2782,9 @@ class Ontology:
             )
             spec = _compile_action_spec(wrapped, name_override=name, roles=tuple(eff_roles), description=description)
             self.actions[spec.name] = spec
+            eff_mod = self._ensure_module(module)
+            if eff_mod is not None:
+                self.action_modules[spec.name] = eff_mod
             if schedule_every is not None:
                 from datetime import timedelta as _td
 
@@ -2482,6 +2810,7 @@ class Ontology:
         name: str | None = None,
         code: str = "INVARIANT_VIOLATION",
         description: str = "",
+        module: str | None = None,
     ) -> Any:
         def _decorator(func: Callable[[TxContext], Any]) -> Callable[[TxContext], Any]:
             inv_name = name or func.__name__
@@ -2491,6 +2820,9 @@ class Ontology:
                 fn=func,
                 description=description or inspect.getdoc(func) or inv_name,
             )
+            eff_mod = self._ensure_module(module)
+            if eff_mod is not None:
+                self.invariant_modules[inv_name] = eff_mod
             return func
 
         return _decorator(fn) if fn is not None else _decorator
@@ -3479,6 +3811,9 @@ class Ontology:
                     "table": ecls.__oo_tablename__,
                     "primary_key": ecls.primary_key_name(),
                     "parent": ecls.__oo_parent_entity__.__name__ if ecls.__oo_parent_entity__ else None,
+                    "kind": self.resolve_entity_kind(ename),
+                    "kind_explicit": ename in self.entity_kinds,
+                    "module": self.entity_modules.get(ename),
                     "refs": dict(ecls.__oo_refs__),
                     "ref_where": {
                         fname: dict(fm.ref_where)
@@ -3497,11 +3832,32 @@ class Ontology:
                 }
                 for ename, ecls in self.entities.items()
             },
+            "modules": {
+                mname: {
+                    "label": mspec.label,
+                    "description": mspec.description,
+                    "entities": sorted(e for e, m in self.entity_modules.items() if m == mname),
+                    "services": sorted(s for s, m in self.service_modules.items() if m == mname),
+                    "roles": sorted(r for r, m in self.role_modules.items() if m == mname),
+                }
+                for mname, mspec in self.modules.items()
+            },
+            "flows": {
+                fname: {
+                    "title": fspec.title,
+                    "description": fspec.description,
+                    "entities": list(fspec.entities),
+                    "work_items": list(fspec.work_items),
+                    "roles": list(fspec.roles),
+                }
+                for fname, fspec in self.flows.items()
+            },
             "services": {
                 sname: {
                     "description": sspec.description,
                     "public": sspec.public,
                     "implements": list(sspec.implements),
+                    "module": self.service_modules.get(sname),
                     "operations": {
                         oname: {
                             "readonly": ospec.readonly,
@@ -3521,6 +3877,7 @@ class Ontology:
                     "description": rspec.description,
                     "public": rspec.public,
                     "implements": list(rspec.implements),
+                    "module": self.role_modules.get(rname),
                     "allowed_actions": list(rspec.allowed_actions),
                     "can_delegate_to": list(rspec.can_delegate_to),
                     "sops": [

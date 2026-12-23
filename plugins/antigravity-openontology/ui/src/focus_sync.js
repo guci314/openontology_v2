@@ -100,15 +100,24 @@ export function createFocusSyncManager({ state, bridge, extractToolPayload, onAp
   }
 
   function handleRemoteCard(card, focusSeq, { fromAgent = false, fromPoll = false } = {}) {
-    if (!card) return;
+    if (!card) return false;
+    state.focusSeqBySession = state.focusSeqBySession || {};
+    const sid = card.session_id || state.activeSessionId || "__default__";
+    const prevSid = (state.currentCard && state.currentCard.session_id) || state.activeSessionId || "__default__";
+    const switchingSession = Boolean(sid && prevSid && sid !== prevSid);
     const seqNum = typeof focusSeq === "number" && focusSeq > 0 ? focusSeq : 0;
+    const sessionPrevSeq = state.focusSeqBySession[sid] || 0;
     if (seqNum > 0) {
-      if (seqNum < (state.focusSeq || 0)) return;
-      if (fromPoll && seqNum <= (state.focusSeq || 0) && state.currentCard) return;
+      // Only enforce monotonic focus_seq drop during background polling (or same-session strictly older seq);
+      // NEVER drop an explicit session switch (!fromPoll) just because a different session had a higher global seq!
+      if (fromPoll && seqNum < sessionPrevSeq) return false;
+      if (fromPoll && seqNum <= sessionPrevSeq && !switchingSession && state.currentCard) return false;
+      if (!fromPoll && !switchingSession && seqNum < sessionPrevSeq) return false;
     }
-    if (state.currentCard && card.card_id && state.currentCard.card_id === card.card_id) {
-      if (seqNum > (state.focusSeq || 0)) state.focusSeq = seqNum;
-      return;
+    if (state.currentCard && card.card_id && state.currentCard.card_id === card.card_id && !switchingSession) {
+      if (seqNum > sessionPrevSeq) state.focusSeqBySession[sid] = seqNum;
+      if (seqNum > 0) state.focusSeq = Math.max(state.focusSeqBySession[sid] || 0, seqNum);
+      return false;
     }
     const inProtectedConfirm = Boolean(
       fromPoll &&
@@ -120,22 +129,32 @@ export function createFocusSyncManager({ state, bridge, extractToolPayload, onAp
     if (fromAgent && (state.isFormDirty || inProtectedConfirm) && state.currentCard) {
       state.pendingRemoteCard = card;
       state.pendingRemoteFocusSeq = seqNum;
+      state.pendingRemoteSessionId = sid;
       if (typeof onPendingChange === "function") onPendingChange();
-      return;
+      return false;
     }
-    if (seqNum > (state.focusSeq || 0)) state.focusSeq = seqNum;
+    if (seqNum > 0) {
+      state.focusSeqBySession[sid] = Math.max(sessionPrevSeq, seqNum);
+      state.focusSeq = state.focusSeqBySession[sid];
+    } else if (switchingSession) {
+      state.focusSeq = state.focusSeqBySession[sid] || 0;
+    }
     onApplyRemoteCard(card);
+    return true;
   }
 
   async function pollFocus() {
     if (polling || !bridge || typeof bridge.callServerTool !== "function") return null;
     polling = true;
     try {
+      state.focusSeqBySession = state.focusSeqBySession || {};
+      const curSid = state.activeSessionId || (state.currentCard && state.currentCard.session_id) || "";
+      const sinceSeq = curSid ? (state.focusSeqBySession[curSid] || state.focusSeq || 0) : (state.focusSeq || 0);
       const res = await bridge.callServerTool({
         name: "get_workbench_focus",
         arguments: {
-          session_id: state.activeSessionId || undefined,
-          since_seq: state.focusSeq || 0,
+          session_id: curSid || undefined,
+          since_seq: sinceSeq,
           current_card_id: (state.currentCard && state.currentCard.card_id) || "",
         },
       });
@@ -145,8 +164,10 @@ export function createFocusSyncManager({ state, bridge, extractToolPayload, onAp
       if (d.switcher_mode) state.switcherMode = d.switcher_mode;
       if (d.unchanged === false && parsed.card) {
         handleRemoteCard(parsed.card, d.focus_seq, { fromAgent: true, fromPoll: true });
-      } else if (typeof d.focus_seq === "number" && d.focus_seq > (state.focusSeq || 0)) {
-        state.focusSeq = d.focus_seq;
+      } else if (typeof d.focus_seq === "number" && d.focus_seq > sinceSeq) {
+        const targetSid = (parsed.card && parsed.card.session_id) || curSid || "__default__";
+        state.focusSeqBySession[targetSid] = Math.max(state.focusSeqBySession[targetSid] || 0, d.focus_seq);
+        if (!curSid || targetSid === curSid) state.focusSeq = state.focusSeqBySession[targetSid];
       }
       return parsed;
     } catch {
@@ -321,7 +342,7 @@ export function mountMailboxAssigneeList(el, clearNode, container, items, render
   container.append(filterBar, listWrap);
 }
 
-const _APPROVAL_BOOL_KEYS = new Set(["approved", "is_approved", "pass", "passed", "agree"]);
+const _APPROVAL_BOOL_KEYS = new Set(["approved", "is_approved", "pass", "passed", "agree", "accepted", "accept", "confirmed"]);
 
 export function findQuickApprovalBoolKey(resultSchema) {
   if (!resultSchema || typeof resultSchema !== "object" || !resultSchema.properties) return null;

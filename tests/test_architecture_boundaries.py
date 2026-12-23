@@ -68,7 +68,7 @@ def _layer_of(rel_path: Path) -> str:
     parts = rel_path.with_suffix("").parts
     if len(parts) == 2 and parts[1] == "errors":
         return "errors"
-    if len(parts) == 2 and parts[1] in ("dsl", "dsl_mermaid", "__init__"):
+    if len(parts) == 2 and parts[1] in ("dsl", "dsl_mermaid", "dsl_mermaid_views", "__init__"):
         return "dsl"
     if len(parts) == 2 and parts[1] == "serve":
         return "serve"
@@ -181,7 +181,14 @@ def test_gate1_auto_discovered_m1_and_dsl_pim_purity() -> None:
     domain_files = [p for p in _discover_m1_domain_files() if p.name != "__init__.py"]
     assert len(domain_files) >= 6, f"Expected >=6 auto-discovered M1 domain files, got {len(domain_files)}"
 
-    targets = [PKG_ROOT / "dsl.py", PKG_ROOT / "dsl_mermaid.py", PKG_ROOT / "__init__.py", PKG_ROOT / "errors.py", *domain_files]
+    targets = [
+        PKG_ROOT / "dsl.py",
+        PKG_ROOT / "dsl_mermaid.py",
+        PKG_ROOT / "dsl_mermaid_views.py",
+        PKG_ROOT / "__init__.py",
+        PKG_ROOT / "errors.py",
+        *domain_files,
+    ]
     violations: list[str] = []
     for path in targets:
         bad = _scan_pim_imports(path.read_text(encoding="utf-8"))

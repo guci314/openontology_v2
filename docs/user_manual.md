@@ -22,14 +22,16 @@ OpenOntology v4 将企业应用拆解为三个职责清晰、物理隔离的层�
 
 ```text
 <workspace>/<ontology_slug>/
-├── domain/
-│   ├── __init__.py
-│   └── <biz>_domain.py        # 纯 PIM 业务蓝图（只导入 openontology 与标准库）
+├── domain/                    # 纯 PIM 业务蓝图（只导入 openontology 与标准库；支持单文件或按 onto.module 拆多文件）
+│   ├── __init__.py            # 多文件拆包时导出 onto 及全部子模块，Gate 1 递归扫描全包纯净度
+│   ├── _onto.py               # （多文件模式）共享 Ontology 实例声明
+│   ├── master_data.py         # （多文件模式）onto.module("master_data", ...) 基础档案子模块
+│   └── orders.py              # （多文件模式）onto.module("orders", ...) 交易单据子模块（小本体可合为 <biz>_domain.py）
 ├── runtime/
 │   ├── __init__.py
 │   └── <biz>_runtime.py       # 企业运行态装配：提供 build_runtime(db_url=..., adapter_state_dir=...)
 ├── data/                      # 运行期持久化数据（加入 .gitignore，严禁提交 Git）
-│   ├── brain.sqlite3          # 本体业务状态、待办与不可篡改账本
+│   ├── brain.sqlite3          # 本体业务状态、待办、不可篡改账本与 PSM 透明同步链接表（ontology_sync_links）
 │   └── adapters.sqlite3       # 外部系统 ID 映射（Crosswalk）与同步影子（LastSyncedShadow）
 ├── tests/
 │   ├── test_<biz>_domain.py   # 领域规则单元测试
@@ -49,20 +51,26 @@ OpenOntology v4 将企业应用拆解为三个职责清晰、物理隔离的层�
 
 ### 2.1 纯 PIM 铁律
 
-1. `domain/` 下的模块**只允许导入 `openontology` 与 Python 标准库**（如 `datetime`、`typing`、`decimal`）。严禁导入 `sqlalchemy`、`openontology.runtime`、HTTP 客户端、数据库驱动或第三方 SDK。
-2. **禁止使用已废弃概念**：不要使用 `ProvidedPort`、`RequiredPort`、独立 `@query`、`overlay` 或 `Automation`。
-3. **纯中文业务可读性**：为每个 `Entity`（类 docstring 首句）、`field(description="...")`、`@action`、`@op`、`@role`、`@invariant`、`ServiceInterface` 与 `AgentInterface` 编写简明中文描述。内核会自动将四张确定性 Mermaid 蓝图和运行态卡片字段全部投影为中文。
+1. `domain/` 下的模块**只允许导入 `openontology` 与 Python 标准库**（如 `datetime`、`typing`、`decimal`）。严禁导入 `sqlalchemy`、`openontology.runtime`、HTTP 客户端、数据库驱动或第三方 SDK。当 `domain/` 按 `onto.module(...)` 拆分为多文件包时，`check_pim_gates` 会**自动递归扫描同包全部子模块**并做干净子进程导入校验。
+2. **PSM 透明原则（架构宪法第 6 条）**：遗留 ERP/CRM 镜像同步、外部单号映射（Crosswalk）、发件箱重试与沙盘熔断均属于 PSM 基础设施，对 `domain/`（纯 PIM）和日常业务操作员**完全透明**：
+   - **严禁**在 PIM 实体上污染 `external_doc_no`、`erp_*_id`、`sync_status`、`sync_error` 等技术同步字段；
+   - **严禁**为迎合老 ERP 同步而在 PIM 编写 `record_external_doc_no`、`mark_synced` 或 `upsert_*_from_external` 孪生动作（`check_pim_gates` 的 `Gate3_PIM_Sync_Pollution_Advisory` 会主动告警）；
+   - 只有**真实的外部商业承诺**（如调用银行网关打款、通知承运商发货）才声明 `ServiceInterface` 并在 `@action` 内调用 `tx.emit_service_call(...)`；纯旧系统镜像同步全部交由 `runtime/` 层的 `SyncRule` 声明式透明接管。
+3. **禁止使用已废弃概念**：不要使用 `ProvidedPort`、`RequiredPort`、独立 `@query`、`overlay` 或 `Automation`。
+4. **纯中文业务可读性**：为每个 `Entity`（类 docstring 首句）、`field(description="...")`、`@action`、`@op`、`@role`、`@invariant`、`ServiceInterface` 与 `AgentInterface` 编写简明中文描述。内核会自动将分层 Mermaid 蓝图和运行态卡片字段全部投影为中文。
 
-### 2.2 核心元模型（八大一等公民）
+### 2.2 核心元模型与规模化组织原语
 
 | 概念 | 装饰器 / 基类 | 定位与职责 |
 | :--- | :--- | :--- |
-| **业务对象 (`Entity`)** | `@onto.entity` 继承 `Entity` | 拥有唯一主键、生命周期状态机（`__transitions__`）、行级隔离标签（`rls_tag`）与脱敏字段（`masked`）；单实体状态流转写在 `Entity.@action` 中 |
+| **业务对象 (`Entity`)** | `@onto.entity(kind=...)` 继承 `Entity` | 支持三种封闭业务原语分类：**`kind="master"`**（主数据/基础档案）、**`kind="document"`**（业务单据/价值流核心，带状态机）、**`kind="ledger"`**（台账/余额，须受 `@invariant` 守恒保护）；省略时由 `infer_entity_kind()` 确定性兜底推断 |
+| **业务模块 (`DomainModule`)** | `m = onto.module("name", label=..., description=...)` | 中大型本体（>6 个实体）按业务域静态拆包与多文件组织：`@m.entity` / `@m.service` / `@m.role` / `@m.invariant` 自动归属该模块，同时保持**单一 ACID 事务、跨模块 `Ref[T]` 与全局 `@invariant` 零折损** |
+| **价值流切片 (`FlowSpec`)** | `onto.flow("id", title=..., entities=(...), roles=(...))` | （可选）显式声明核心业务协同子流程；省略时内核自动按 `document` 单据引用链切片生成 ≤15 节点的清晰 L2 子流程图 |
 | **复合值对象 (`Value`)** | 继承 `Value` | 无独立主键的不可变数据结构（如订单明细行、金额摘要、对外请求/响应 DTO）；直接支持 `openontology.field(description=..., default=...)` |
 | **类型化引用 (`Ref[T]`)** | `supplier_id: Ref[Supplier]` | 声明实体间强类型外键关系；M0 卡片会自动渲染**外键下拉框**与**主从关联子表** |
 | **业务服务 (`Service`)** | `@onto.service` 继承 `Service` | 承载跨实体事务编排（`@op`）与只读查询（`@op(readonly=True)`）；继承某个 `ServiceInterface` 即自动成为对外公开服务（`public=True`） |
 | **业务岗位 (`Role`)** | `@onto.role` 继承 `Role` | 声明内部人类或 AI 岗位的权限边界（`allowed_actions`）、委派权限（`can_delegate_to`）与操作指引（`@sop`）；继承 `AgentInterface` 即成为公开柜台岗位 |
-| **外部系统契约 (`ServiceInterface`)** | 继承 `ServiceInterface` | 定义确定性同步/异步接口契约（`@op` / `@op(readonly=True)`）；出站依赖通过 `onto.use(MyApi)` 声明，入站暴露通过 `Service` 继承实现 |
+| **外部系统契约 (`ServiceInterface`)** | 继承 `ServiceInterface` | 定义**真实业务外部承诺**或实时只读直查契约（`@op` / `@op(readonly=True)`，如银行打款、实时库存查询）；纯旧系统镜像同步无需在 PIM 写接口，直接走 `runtime/` `SyncRule` |
 | **外部协作者 (`AgentInterface`)** | 继承 `AgentInterface` | 定义弱耦合的外部 Agent / 人工通道（如飞书审批、供应商门户、物流承运商），用 `@skill` 声明能力；出站依赖通过 `onto.use(MyAgent)` 声明 |
 | **协作待办 (`WorkItem`)** | 内置基类 `WorkItem` | 跨岗位、跨系统的异步协作与发件箱载体（`OPEN -> IN_PROGRESS -> COMPLETED / REJECTED / CANCELLED`），事务提交后由运行态自动推送 |
 
@@ -111,15 +119,16 @@ class OrderBrief(Value):
     total_amount: float = field(description="采购总额（元）")
 
 
-# 2. 外部接口契约：出站依赖统一用 onto.use(...) 声明；对外暴露由 Service 继承实现
-class LegacyErpApi(ServiceInterface):
-    """遗留 ERP 系统接口：同步供应商主数据并回写已审批采购单。"""
+# 2. 外部接口契约：仅声明“真实商业外部承诺 / 只读直查”与外部协作者；
+#    旧 ERP 单据镜像同步由 PSM 层 runtime.bind_sync_rule(...) 透明接管，严禁污染 PIM！
+class BankPaymentApi(ServiceInterface):
+    """外部银行支付接口：执行真实的对公打款与余额直查。"""
 
     @op(readonly=True)
-    def query_stock(self, sku_code: str) -> dict: ...
+    def query_balance(self, account_code: str) -> dict: ...
 
     @op
-    def push_approved_po(self, po_id: str, total_amount: float) -> dict: ...
+    def pay_supplier(self, po_id: str, amount: str) -> dict: ...
 
 
 class SupplierPortalAgent(AgentInterface):
@@ -136,12 +145,12 @@ class PublicProcurementApi(ServiceInterface):
     def get_order_brief(self, po_id: str) -> OrderBrief: ...
 
 
-onto.use(LegacyErpApi)
+onto.use(BankPaymentApi)
 onto.use(SupplierPortalAgent)
 
 
-# 3. 业务对象：主键自动编号、行级隔离 rls_tag、敏感脱敏 masked、状态机 __transitions__
-@onto.entity
+# 3. 业务对象：显式标注 kind="master" | "document" | "ledger"，零外部同步技术字段
+@onto.entity(kind="master")
 class Supplier(Entity):
     """供应商档案：维护合格供应商主数据与结算信息。"""
 
@@ -157,8 +166,16 @@ class Supplier(Entity):
         "blacklisted": (),
     }
 
+    @action(roles=("Buyer", "admin"))
+    def update_profile(self, tx: TxContext, name: str = "", bank_account: str = "") -> None:
+        """维护供应商基础资料（供人类与外部主数据同步共用，零 upsert 孪生动作）。"""
+        if name.strip():
+            self.name = name.strip()
+        if bank_account.strip():
+            self.bank_account = bank_account.strip()
 
-@onto.entity
+
+@onto.entity(kind="document")
 class PurchaseOrder(Entity):
     """采购订单：记录多行物料采购的审批与发单全生命周期。"""
 
@@ -180,7 +197,7 @@ class PurchaseOrder(Entity):
         "cancelled": (),
     }
 
-    # 注意：@action(roles=...) 只填内部岗位 Role / "admin" / "ClockDaemon" / 同步源，
+    # 注意：@action(roles=...) 只填内部岗位 Role / "admin" / "ClockDaemon"，
     # 不要把内部 Service 类名写进 roles（否则会触发 Gate 7 治理告警）！
     @action(roles=("Buyer",))
     def submit_for_approval(self, tx: TxContext) -> None:
@@ -192,22 +209,22 @@ class PurchaseOrder(Entity):
 
     @action(roles=("ProcurementDirector",))
     def approve(self, tx: TxContext) -> None:
-        """审批通过：推送至遗留 ERP 并通知供应商。"""
+        """审批通过：纯业务状态推进（底层旧 ERP 镜像同步由 PSM SyncRule 自动透明执行）。"""
         self.status = "approved"
-        tx.add(
-            WorkItem(
-                item_id=f"WI-ERP-{self.po_id}",
-                from_role="ProcurementDirector",
-                to_target="LegacyErpApi",
-                operation="push_approved_po",
-                summary=f"回写已审批采购单 {self.po_id} 至 ERP",
-                payload={"po_id": self.po_id, "total_amount": self.total_amount},
-                rls_scope={"plant_code": self.plant_code},
-            )
+
+    @action(roles=("ProcurementDirector",))
+    def settle_payment(self, tx: TxContext) -> None:
+        """向供应商发起银行打款（真实商业外部承诺，写入事务发件箱并在预演卡可见）。"""
+        tx.emit_service_call(
+            BankPaymentApi,
+            "pay_supplier",
+            params={"po_id": self.po_id, "amount": str(self.total_amount)},
+            idempotency_key=f"PAY:{self.po_id}",
+            dead_letter_role="ProcurementDirector",
         )
 
 
-@onto.entity
+@onto.entity(kind="document")
 class PurchaseOrderLine(Entity):
     """采购订单明细行：归属采购订单的物料行项目。"""
 
@@ -385,7 +402,9 @@ class ProcurementDirector(Role):
 每次编写或修订 `domain/<biz>_domain.py` 后，按以下顺序验证（**工具参数一律传绝对路径**）：
 
 1. **`check_pim_gates(module_path)`**：执行 Gate 1–7 静态门禁体检（纯净度、对外契约防泄、FSM 活性、权限与治理完整性）。
-2. **`inspect_ontology(module_path)`**：生成确定性中文四段式 Mermaid 蓝图、OpenAPI 3.1 与 A2A 卡片。
+2. **`inspect_ontology(module_path)`**：生成确定性中文 Mermaid 蓝图、OpenAPI 3.1 与 A2A 卡片：
+   - 小本体（≤6 实体）输出标准四段式图（`service_boundary`、`domain_model`、`state_diagrams`、`business_process`）；
+   - 中大型多模块本体额外自动生成分层缩放视图：**L1 `module_overview`（模块依赖地图）**、**L2 `module_class_diagrams`（单模块类图，跨模块引用用 `<<外部模块>>` 轻量桩表达）**、**L1 `value_stream_overview`（≤12 节点价值流总览）**、**L2 `process_flows`（≤15 节点/条的业务主干子流程）**与独立 **`master_data_governance`（主数据维护清单）**，彻底消除百边面条图与认知过载。
 3. **`simulate_scenario(module_path, steps=[...], advance_clock_seconds=...)`**：确定性动作回放，单步支持 `advance_clock_seconds` 推进虚拟时钟与 `expect_error_code="INSUFFICIENT_STOCK"` 断言红线拦截（未知字段将被严格拒绝，绝不静默丢弃）。
 4. **`run_domain_tests(test_path)`**：运行领域 `pytest` 单元测试。
 5. **`run_brain_simulation(module_path, scenarios=[...])`**：基于 DeepSeek + OpenAI Agents SDK 的纯 PIM 脑内真 Agent 自主推演，验证 `@sop` 清晰度、权限完备性与异常恢复能力。
@@ -495,60 +514,91 @@ def build_runtime(
 > - **人类在环岗位**（由真人在 M0 卡片上审批或操作）务必使用 **`rt.bind_human_role(MyRole)`**（或 `HumanInboxAdapter`），这样待办会安稳留在收件箱等待人工处理，不会意外触发 LLM 自动代批；
 > - **AI 自主值守岗位**才使用 **`rt.bind_role(MyRole)`**。
 
-### 3.2 外部系统适配器（`ServiceInterface`）
+### 3.2 外部系统适配器、PSM 声明式同步（`SyncRule`）与透明性原则
 
-#### A. 确定性单向/RPC 外部系统：`ServiceAdapter`
+> **PSM 透明铁律（架构宪法第 6 条）**：遗留 ERP/CRM 单据同步、外部单号映射（Crosswalk）与发件箱重放对 `domain/` 和日常 M0 业务操作员**完全不可见**——业务员在 `Entity` 卡片与 `dry_run` 预览卡中不会看到任何 `origin="psm_sync"` 技术指令或外部系统单号。仅 FDE 专属工具 **`inspect_sync_links`**、波普尔证伪器以及不可恢复 `DEAD_LETTER` 故障告警灯打开引擎盖。
+
+#### A. 遗留系统单据透明镜像同步：`bind_sync_channel` + `SyncRule`（推荐！）
+
+无需在 PIM 中写 `external_doc_no`、`sync_status`、`record_external_doc_no` 或 `LegacyErpApi`！直接在 `runtime/` 订阅实体的纯业务状态变迁：
 
 ```python
-def _on_erp_push_completed(runtime: OntologyRuntime, work_item: dict, result: dict) -> None:
-    """外部 ERP 推单成功后，经受控 OSDK（携带原任务 rls_scope）将外部单号自动回写到采购单主表。"""
-    erp_no = str(result.get("erp_po_number") or "")
-    po_id = str((work_item.get("payload") or {}).get("po_id") or "")
-    if erp_no and po_id:
-        sdk = runtime.osdk(
-            Actor(
-                actor_id="adapter:erp_push",
-                role="LegacyErpApi",
-                rls_tags=dict(work_item.get("rls_scope") or {}),
-            )
-        )
-        sdk.actions.invoke("PurchaseOrder.record_erp_po_number", po_id=po_id, erp_po_number=erp_no)
+from openontology.runtime import ServiceAdapter, SyncRule
 
-erp_adapter = ServiceAdapter(
-    {
-        "query_stock": lambda sku_code: {"sku_code": sku_code, "qty": 120},
-        "push_approved_po": lambda po_id, total_amount: external_erp.post_po(po_id, total_amount),
-    },
-    # 成功/失败后置回调签名：(runtime, work_item, result_or_exc)
-    on_completed=_on_erp_push_completed,
-    # 遇到 503 / 连接超时等瞬时故障时，自动保留 WorkItem 并记入 rt.failed_dispatches（零回滚主事务）
-    retryable_exceptions=(ConnectionError, TimeoutError),
+# 1. 注册 PSM 专属同步通道（不在 PIM 中暴露为业务 ServiceInterface）
+rt.bind_sync_channel(
+    "legacy_erp_sync",
+    ServiceAdapter(
+        {
+            "push_approved_po": lambda po_id, total_amount: external_erp.post_po(po_id, total_amount),
+            "revert_po": lambda po_id, external_doc_no: external_erp.unaudit_po(external_doc_no),
+        },
+        retryable_exceptions=(ConnectionError, TimeoutError),
+    ),
 )
-rt.bind(dom.LegacyErpApi, erp_adapter)
 
-# 业务/测试代码调用外部只读接口：统一走 sdk.call_readonly(InterfaceCls, "op_name", **kwargs)
-# stock = sdk.call_readonly(dom.LegacyErpApi, "query_stock", sku_code="SKU-1")
+# 2. 声明式订阅 PurchaseOrder.status 的纯业务跃迁（与主事务同 DB SAVEPOINT 原子入队！）
+rt.bind_sync_rule(
+    SyncRule(
+        rule_id="erp_push_po_on_approve",
+        entity=dom.PurchaseOrder,
+        on_transition=(("pending_approval",), ("approved",)),
+        target="legacy_erp_sync",
+        operation="push_approved_po",
+        build_payload=lambda ctx: {
+            "po_id": ctx.entity_id,
+            "total_amount": str(ctx.read_tx.require(dom.PurchaseOrder, ctx.entity_id).total_amount),
+        },
+        # 成功后内核自动将返回的外部单号静默回绑到 PSM ontology_sync_links（Crosswalk），绝不污染 PIM！
+        extract_external_id=lambda res: str(res.get("erp_po_number") or ""),
+        dead_letter_role="OpsRole",  # 仅耗尽重试进入 DEAD_LETTER 时亮故障灯通知运维岗
+    )
+)
+
+# 3. 逆向同步（如反审核）：直接通过 ctx.external_id 从 PSM Crosswalk 取回外部单号！
+rt.bind_sync_rule(
+    SyncRule(
+        rule_id="erp_revert_po_on_unaudit",
+        entity=dom.PurchaseOrder,
+        on_transition=(("approved",), ("draft",)),
+        when=lambda ctx: bool(ctx.external_id),
+        target="legacy_erp_sync",
+        operation="revert_po",
+        build_payload=lambda ctx: {"po_id": ctx.entity_id, "external_doc_no": ctx.external_id},
+        on_acknowledged="mark_unsynced",
+        dead_letter_role="OpsRole",
+    )
+)
 ```
 
-当外设发生瞬时故障（如 503 服务不可用）时，状态流转为 **`OPEN -> IN_PROGRESS（记录到 rt.failed_dispatches）-> 重放成功后 COMPLETED`**：
-1. 主业务事务（如采购单审批）**已经安全提交，绝不回滚**；
-2. 对应的 Post-Commit `WorkItem` 进入 `IN_PROGRESS` 并记入 `rt.failed_dispatches`（不会触发 `on_completed`）；
-3. 待外部系统恢复后（甚至**跨进程重启后**），调用 **`rt.retry_failed_dispatches()`**（默认 `include_persisted_in_progress=True` 自动恢复持久化库中的 `IN_PROGRESS` 外设待办）即可幂等重放所有失败外发，成功后自动触发 `on_completed` 并将待办推进至 `COMPLETED`。
-4. 在 `rt.enable_sandbox_isolation()` 沙盘隔离模式下，外设写调用被内核熔断拦截，`on_completed` 不会误触发。
+核心运行机制：
+1. **原子提交 + 对业务透明**：规则在 `@invariant` 校验通过后、与业务状态变更同一数据库事务中写入 `ontology_outbox(origin="psm_sync")`；`dry_run` 与正常提交返回结果自动过滤 `origin="psm_sync"`，业务操作员零感知；
+2. **故障隔离与按值脱敏**：瞬时 503 绝不回滚主业务事务；耗尽重试进 `DEAD_LETTER` 后错误信息按实体 `masked=True` 字段按值清洗为 `***`，并向 `dead_letter_role` 发送脱敏故障告警待办；恢复后由运维调用 `rt.requeue_outbox(call_id, dispatch=True)` 重放；
+3. **沙盘外写熔断**：在 `rt.enable_sandbox_isolation()` 下，`SyncRule` 外写同样被内核熔断拦截，链接标记为 `SANDBOX_INTERCEPTED`，真实外部 ERP 零污染。
 
-#### B. 遗留 ERP / CRM 异构双向同步：`BidirectionalSyncAdapter`
+#### B. 真实商业外部承诺适配器：`ServiceAdapter`
 
-无需编写脆弱的 `overlay`，`BidirectionalSyncAdapter` 在本体内核外完整封装了：
-- **`CrosswalkTable`**：维护外部系统 ID 与本体主键 ID 的双向映射；
-- **`LastSyncedShadow`**：记录上次同步影子，天然抑制「上行→下行→再上行」乒乓回声循环；
-- **单行脏数据死信隔离（DLQ）与异构敏感字段脱敏**：遇到空外部 ID（`EMPTY_EXTERNAL_ID`）、非法格式或触发业务红线（`InvariantError`）的脏行时，**仅隔离该行进入 `report.failed_rows` / `adapter.dead_letters`**，同批次其余正常数据照常入库；适配器会自动结合本体 `masked=True` 字段、`onto_to_ext_transform` 反向映射及 `sensitive_external_fields=("BANK_ACCT", ...)` 对遗留系统异构敏感列脱敏为 `***`，杜绝 DLQ 明文泄露。
-- **增量自动补全（`payload_mode="auto"`）**：外部系统仅变更单个字段时，自动补全上行 `@action` 所需的必填参数，避免 `INVALID_PARAMS`；
-- **CAS 乐观锁与超时对账**：下行写回时支持 `expected_before` 乐观冲突检测与 `reconcile_after_timeout(...)` 超时前观测对账；
-- **只读透传**：可通过 `readonly_handlers={"query_stock": ...}` 直接承接同一 `ServiceInterface` 上的 `@op(readonly=True)` 查询。
+对于 PIM 中通过 `onto.use(BankPaymentApi)` + `tx.emit_service_call(...)` 声明的**真实商业外部承诺**（如银行打款、税务开票）或只读直查，使用 `rt.bind(dom.BankPaymentApi, ServiceAdapter(...))`：
+
+```python
+bank_adapter = ServiceAdapter(
+    {
+        "query_balance": lambda account_code: {"account_code": account_code, "balance": "125000.00"},
+        "pay_supplier": lambda po_id, amount: bank_gateway.transfer(po_id, amount),
+    },
+    retryable_exceptions=(ConnectionError, TimeoutError),
+)
+rt.bind(dom.BankPaymentApi, bank_adapter)
+```
+与 `origin="psm_sync"` 不同，这类真实商业承诺（`origin="domain_commitment"`）会在 M0 `dry_run` 预演卡片上**清晰展示给业务操作员双哈希确认**。
+
+#### C. 遗留 ERP / CRM 主数据零孪生双向同步：`BidirectionalSyncAdapter`
+
+无需编写脆弱的 `overlay`，也**无需**在 PIM 写 `upsert_supplier_from_erp` 孪生动作！直接指定 **`create_action`** 与 **`update_action`** 复用纯业务建档/维护动作：
 
 ```python
 sync_adapter = BidirectionalSyncAdapter(
-    service_name="LegacyErpApi",
+    service_name="legacy_erp_suppliers",
     id_prefix="SUP-",
     ext_to_onto_transform=lambda raw: {
         "name": str(raw.get("vendor_name", "")).strip(),
@@ -558,15 +608,17 @@ sync_adapter = BidirectionalSyncAdapter(
     onto_to_ext_transform=lambda patch: {"vendor_name": patch["name"]} if "name" in patch else {},
     read_external=lambda ext_id: erp_store.get(ext_id),
     write_external=lambda ext_id, patch: erp_store[ext_id].update(patch),
-    uplink_action="sync_supplier_from_erp",
+    # 零孪生动作！首次拉取调纯业务建档，后续变更调纯业务资料维护：
+    create_action="MasterService.register_supplier",
+    update_action="Supplier.update_profile",
     pk_param_name="supplier_id",
     actor=Actor(actor_id="adapter:erp_sync", role="admin", rls_tags={"plant_code": "*"}, unmasked=True),
     state_store=state_store,
     payload_mode="auto",
-    readonly_handlers={"query_stock": lambda sku_code: {"sku_code": sku_code, "qty": 120}},
     sensitive_external_fields=("BANK_ACCT",),
 )
 ```
+内部同样完整封装：`CrosswalkTable`、`LastSyncedShadow`（含 `Decimal`/`date` 跨重启回声抑制）、单行脏数据死信隔离（DLQ + 异构敏感字段脱敏）、CAS 乐观冲突检测与超时对账。
 
 ### 3.3 外部协作者适配器（`AgentInterface`）与离线 `LLMClient`
 
@@ -628,17 +680,18 @@ rt.bind(dom.SupplierPortalAgent, supplier_adapter)
 
 ### 3.5 AI-FDE 验真闭环（`openontology_fde` MCP）
 
-完成 `runtime/<biz>_runtime.py` 后，按顺序通过以下 6 项体检（参数一律传绝对路径）：
+完成 `runtime/<biz>_runtime.py` 后，按顺序通过以下 7 项体检（参数一律传绝对路径）：
 
 1. **`list_unbound_targets(runtime_module)`**：列出所有尚未绑定的内部 `Role`、外部 `ServiceInterface` 与 `AgentInterface`。
-2. **`verify_wiring(runtime_module)`**：静态校验所有绑定完备性、人类/AI 岗位装配、已挂接公开网关与持久化参数支持。
-3. **`verify_sync_adapter(runtime_module, ...)`**：实测双向同步上行、死信脏行隔离（返回 `dead_lettered` 与脱敏后的 `failed_rows`）及回声抑制（第二次重复拉取变更数为 0）。
-4. **`verify_push_flow(runtime_module, steps=[...], advance_clock_seconds=..., advance_hours=...)`**：端到端验证「写动作 → Post-Commit 自动推送 `WorkItem` → 虚拟时钟推进 → 状态闭环」；任一步骤异常或任一 `dispatch_log` 外发 `FAILED` 均立即返回 `passed=False`（除非显式测试 503 故障传入 `allow_dispatch_failures=True`），并自动折叠空跑心跳日志。
+2. **`verify_wiring(runtime_module)`**：静态校验所有绑定完备性、人类/AI 岗位装配、PSM 同步通道与 `SyncRule` 目标校验、已挂接公开网关与持久化参数支持。
+3. **`verify_sync_adapter(runtime_module, ...)`**：实测双向同步上行（含 `create_action`/`update_action` 零孪生）、死信脏行隔离（返回 `dead_lettered` 与脱敏后的 `failed_rows`）及回声抑制（第二次重复拉取变更数为 0）。
+4. **`verify_push_flow(runtime_module, steps=[...], advance_clock_seconds=..., advance_hours=...)`**：端到端验证「写动作 → Post-Commit 自动推送 `WorkItem`/`SyncRule` → 虚拟时钟推进 → 状态闭环」；任一步骤异常或任一 `dispatch_log` 外发 `FAILED` 均立即返回 `passed=False`（除非显式测试 503 故障传入 `allow_dispatch_failures=True`），并自动折叠空跑心跳日志。
 5. **`inspect_ledger(runtime_module)`**：核查不可篡改审计账本，确认默认查询视图对 `masked=True` 敏感字段严格脱敏，零明文泄露。
-6. **`verify_differential_falsification(runtime_module, steps=..., db_path=..., require_probe=True)`**：波普尔覆盖率引导差分证伪与外部物理落盘对账门禁（`CORROBORATED` / `FALSIFIED`）：
-   - 在 `runtime/<biz>_runtime.py` 中导出 **`build_reconciliation_probe(rt)`**，返回 `SQLiteFootprintProbe(ext_db_path, snapshot_m0_fn=..., expected_tables=(...))` 或 `CallableSnapshotProbe(snapshot_m0_fn=..., brain_aggregates_fn=..., physical_snapshot_fn=..., expected_tables=(...))`（均从 `openontology.runtime` 导入）；其中 `snapshot_m0_fn` 返回的字典键支持两种形式：**实体类名**（映射到规范字典列表，与本体同实体逐行比对）以及精确保留键 **`"__aggregates__"`**（映射到 `{指标名: 外部值}`，与 `brain_aggregates_fn(rt)` 逐项比对；切勿误写为 `"aggregates"` 或扁平键，未知键会被证伪器显式报错拦截）；
+6. **`inspect_sync_links(runtime_module, db_path=..., entity_type=..., sync_status=...)`**：**AI-FDE 专属后台透视工具**——在遵守 PSM 透明原则（对日常业务操作员完全不可见）的前提下，供运维/集成工程师审计 `ontology_sync_links` 外部单号 Crosswalk 映射、`SYNCED / PENDING / FAILED / DEAD_LETTER / SANDBOX_INTERCEPTED` 同步状态与脱敏故障原因。
+7. **`verify_differential_falsification(runtime_module, steps=..., db_path=..., require_probe=True)`**：波普尔覆盖率引导差分证伪与外部物理落盘对账门禁（`CORROBORATED` / `FALSIFIED`）：
+   - 在 `runtime/<biz>_runtime.py` 中导出 **`build_reconciliation_probe(rt)`**，返回 `SQLiteFootprintProbe(ext_db_path, snapshot_m0_fn=..., expected_tables=(...))` 或 `CallableSnapshotProbe(snapshot_m0_fn=..., brain_aggregates_fn=..., physical_snapshot_fn=..., expected_tables=(...))`（均从 `openontology.runtime` 导入）；其中 `snapshot_m0_fn` 返回的字典键支持两种形式：**实体类名**（映射到规范字典列表，与本体同实体逐行比对；支持经 PSM `ontology_sync_links` 自动以 `external_id` 关联核对！）以及精确保留键 **`"__aggregates__"`**（映射到 `{指标名: 外部值}`，与 `brain_aggregates_fn(rt)` 逐项比对；切勿误写为 `"aggregates"` 或扁平键，未知键会被证伪器显式报错拦截）；
    - 当存在真实外部系统对接且传入 **`require_probe=True`** 时，缺失探针将被直接以 `MISSING_RECONCILIATION_PROBE` 硬拦截；
-   - 自动串联：覆盖率引导 BFS 动作/状态边探索 + 越权角色/非法状态红队攻击 + 外部物理库表写足迹（`ΔS_ext`）与双世界同态总账对账 + `ontology_outbox` 零静默失败检查，并输出完整的动作/状态边/`WorkItem` 覆盖率 X 光报告（也可独立调 `analyze_ledger_coverage(rt)`）。
+   - 自动串联：覆盖率引导 BFS 动作/状态边探索 + 越权角色/非法状态红队攻击 + 外部物理库表写足迹（`ΔS_ext`）与双世界同态总账对账（含检测 `SYNCED` 链接在外部系统失踪的 `claimed_synced_missing_in_external` 漂移！）+ `ontology_outbox` 与 `ontology_sync_links` 零静默失败检查，并输出完整的动作/状态边/`WorkItem`/`ledger_entities` 覆盖率 X 光报告（也可独立调 `analyze_ledger_coverage(rt)`）。
 
 ---
 
@@ -674,7 +727,8 @@ OpenOntology v4 不再让用户面对成百上千个静态 ERP 菜单，而是�
 - **我的待办收件箱**：展示指派给当前岗位池或定向给本人的活跃待办，支持认领（`start`）、释放回池（`release`）、标记完成、驳回或一键穿透关联业务对象。
 - **收到协作回执**：展示下级岗位或外周终端（如外勤维修工、飞书审批）完成/拒单后路由回本岗位的 A2A 任务回执，可直接查看回执内容并跳转原单据推进后续流转。
 - **常用业务操作**：仅展示与你岗位直接相关的顶层建单与核心服务入口（系统后台定时任务与单据详情页内的状态流转按钮已自动归类隐藏，界面清爽无噪音）。
-- **业务对象快查 & 只读服务**：一键打开任意业务对象列表或查询服务。
+- **业务对象快查 & 只读服务**：一键打开任意业务对象列表或查询服务。对于实体数量较多的中大型本体，Role 卡片自动按 **`onto.module` 业务模块**（>6 实体且 ≥2 模块）或按 **`kind` 原语类别**（>8 实体：业务单据 / 台账余额 / 基础档案）折叠分组，基础档案组默认折叠以降低日常作业视觉噪声。
+- **业务视图绝对清爽（PSM 透明）**：日常操作员在 `Entity` 详情卡、`dry_run` 预演卡与已提交结果卡中只看到纯粹业务字段与真实商业外部承诺（如银行打款），不会看到任何后台旧 ERP 同步单号、同步徽章或 `psm_sync` 底层发件箱噪音。
 
 #### 2. 任务收件箱卡片（Mailbox Card · 面向外周 `AgentInterface`）
 面向不需要理解内部本体论结构的自有外部终端经办人（如外勤维修工、仅做审批签字的负责人），通过 `open_session(surface="mailbox", role="<AgentInterface>", actor_id="<具体经办人>")` 打开：
