@@ -48,13 +48,34 @@ def default_http_actor_resolver(request_context: Mapping[str, Any]) -> Actor:
     return Actor(actor_id=actor_id, role="ExternalConsumer", rls_tags={}, unmasked=False)
 
 
-def _extract_request_context(headers: Any) -> dict[str, Any]:
+def _extract_request_context(headers: Any, *, signed_payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
     actor_id = (headers.get("X-Actor-Id") or headers.get("X-Client-Id") or "").strip()
     raw_headers = {str(k).lower(): str(v).strip() for k, v in headers.items()}
-    return {
-        "actor_id": actor_id or "ext:anonymous",
+    org_id = (headers.get("X-Federation-Org") or "").strip()
+    sig = (headers.get("X-Federation-Signature") or "").strip()
+    raw_ts = (headers.get("X-Federation-Timestamp") or "").strip()
+    idem = (headers.get("Idempotency-Key") or headers.get("X-Idempotency-Key") or "").strip()
+    corr = (headers.get("X-Correlation-Id") or "").strip()
+    ctx: dict[str, Any] = {
+        "actor_id": actor_id or (f"fed:{org_id}" if org_id else "ext:anonymous"),
         "headers": raw_headers,
     }
+    if org_id:
+        ctx["org_id"] = org_id
+    if sig:
+        ctx["signature"] = sig
+    if raw_ts:
+        try:
+            ctx["timestamp"] = int(raw_ts)
+        except ValueError:
+            ctx["timestamp"] = raw_ts
+    if idem:
+        ctx["idempotency_key"] = idem
+    if corr:
+        ctx["correlation_id"] = corr
+    if signed_payload is not None:
+        ctx["signed_payload"] = dict(signed_payload)
+    return ctx
 
 
 def _http_status_for_error(exc: Exception) -> int:
@@ -65,6 +86,14 @@ def _http_status_for_error(exc: Exception) -> int:
     if isinstance(exc, GovernanceViolationError):
         if exc.code == "PAYLOAD_TOO_LARGE":
             return 413
+        if exc.code in (
+            "FEDERATION_UNTRUSTED_ORG",
+            "FEDERATION_SIGNATURE_REQUIRED",
+            "FEDERATION_INVALID_SIGNATURE",
+            "FEDERATION_REPLAY_EXPIRED",
+            "FEDERATION_SECRET_MISSING",
+        ):
+            return 401
         return 403 if exc.code in ("PUBLIC_BOUNDARY_REQUIRED", "GATEWAY_UNSAFE_ACTOR") else 400
     if isinstance(exc, InvariantError):
         return 422
@@ -94,15 +123,27 @@ def create_http_gateway_server(
     host: str = "127.0.0.1",
     port: int = 8080,
     resolve_actor: Callable[[Mapping[str, Any]], Actor] | None = None,
+    trust_policy: Any | None = None,
     sync_agent_timeout_seconds: float | None = 30.0,
     require_auth_header: bool = False,
     bearer_token: str | None = None,
     max_body_bytes: int = _DEFAULT_MAX_BODY_BYTES,
 ) -> tuple[ThreadingHTTPServer, RuntimeGateway]:
-    """Create a stdlib ``ThreadingHTTPServer`` backed strictly by ``RuntimeGateway``."""
+    """Create a stdlib ``ThreadingHTTPServer`` backed strictly by ``RuntimeGateway``.
+
+    When ``trust_policy`` (e.g. ``FederationTrustPolicy``) is provided and ``resolve_actor``
+    is not overridden, inbound requests are authenticated via ``trust_policy.verify_and_resolve``
+    with organization-scoped least-privilege ``Actor`` derivation and HMAC-SHA256 anti-replay.
+    """
+    eff_resolver = resolve_actor
+    if eff_resolver is None:
+        if trust_policy is not None:
+            eff_resolver = lambda ctx: trust_policy.verify_and_resolve(ctx)  # noqa: E731
+        else:
+            eff_resolver = default_http_actor_resolver
     gateway = RuntimeGateway(
         runtime,
-        resolve_actor=resolve_actor or default_http_actor_resolver,
+        resolve_actor=eff_resolver,
         sync_agent_timeout_seconds=sync_agent_timeout_seconds,
     )
 
@@ -122,7 +163,8 @@ def create_http_gateway_server(
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header(
                 "Access-Control-Allow-Headers",
-                "Content-Type, Authorization, X-Actor-Id, X-Client-Id, Idempotency-Key",
+                "Content-Type, Authorization, X-Actor-Id, X-Client-Id, Idempotency-Key, "
+                "X-Federation-Org, X-Federation-Timestamp, X-Federation-Signature, X-Correlation-Id",
             )
             self.end_headers()
             self.wfile.write(body)
@@ -174,7 +216,8 @@ def create_http_gateway_server(
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header(
                 "Access-Control-Allow-Headers",
-                "Content-Type, Authorization, X-Actor-Id, X-Client-Id, Idempotency-Key",
+                "Content-Type, Authorization, X-Actor-Id, X-Client-Id, Idempotency-Key, "
+                "X-Federation-Org, X-Federation-Timestamp, X-Federation-Signature, X-Correlation-Id",
             )
             self.end_headers()
 
@@ -196,17 +239,21 @@ def create_http_gateway_server(
                 if path == "/openapi.json":
                     per_service = runtime.ontology.export_public_openapi()
                     merged_paths: dict[str, Any] = {}
+                    merged_webhooks: dict[str, Any] = {}
                     for doc in per_service.values():
-                        if isinstance(doc, Mapping) and isinstance(doc.get("paths"), Mapping):
-                            merged_paths.update(doc["paths"])
-                    self._send_json(
-                        200,
-                        {
-                            "openapi": "3.1.0",
-                            "info": {"title": runtime.ontology.name, "version": "1.0.0"},
-                            "paths": merged_paths,
-                        },
-                    )
+                        if isinstance(doc, Mapping):
+                            if isinstance(doc.get("paths"), Mapping):
+                                merged_paths.update(doc["paths"])
+                            if isinstance(doc.get("webhooks"), Mapping):
+                                merged_webhooks.update(doc["webhooks"])
+                    spec_doc: dict[str, Any] = {
+                        "openapi": "3.1.0",
+                        "info": {"title": runtime.ontology.name, "version": "1.0.0"},
+                        "paths": merged_paths,
+                    }
+                    if merged_webhooks:
+                        spec_doc["webhooks"] = merged_webhooks
+                    self._send_json(200, spec_doc)
                     return
                 if path == "/.well-known/agent-card.json":
                     self._send_json(200, runtime.ontology.export_public_agent_cards())
@@ -234,7 +281,7 @@ def create_http_gateway_server(
                     res = gateway.invoke_service(
                         sname,
                         op_name,
-                        request_context=_extract_request_context(self.headers),
+                        request_context=_extract_request_context(self.headers, signed_payload=q_params),
                         **q_params,
                     )
                     self._send_json(res.http_status, {"ok": res.status == "OK", **res.model_dump(mode="json")})
@@ -253,18 +300,19 @@ def create_http_gateway_server(
                 if not self._check_auth():
                     return
                 body = self._read_json_body()
-                req_ctx = _extract_request_context(self.headers)
                 if len(parts) == 3 and parts[0] == "agents":
                     role_name, skill_or_op = parts[1], parts[2]
-                    async_mode = bool(body.pop("async_mode", False))
-                    summary = str(body.pop("summary", "") or f"Inbound {role_name}.{skill_or_op}")
+                    req_ctx = _extract_request_context(self.headers, signed_payload=body)
+                    body_copy = dict(body)
+                    async_mode = bool(body_copy.pop("async_mode", False))
+                    summary = str(body_copy.pop("summary", "") or f"Inbound {role_name}.{skill_or_op}")
                     res = gateway.invoke_agent(
                         role_name,
                         skill_or_op,
                         request_context=req_ctx,
                         async_mode=async_mode,
                         summary=summary,
-                        payload=body,
+                        payload=body_copy,
                     )
                     self._send_json(res.http_status, {"ok": res.status in ("OK", "ACCEPTED", "PENDING"), **res.model_dump(mode="json")})
                     return
@@ -272,6 +320,7 @@ def create_http_gateway_server(
                 if len(parts) == 2:
                     sname, op_name = parts
                     safe_body = {k: v for k, v in body.items() if k != "request_context"}
+                    req_ctx = _extract_request_context(self.headers, signed_payload=safe_body)
                     svc = runtime.ontology.services.get(sname)
                     op_spec = svc.operations.get(op_name) if svc is not None else None
                     if op_spec is not None and op_spec.is_webhook:

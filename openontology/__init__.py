@@ -55,6 +55,13 @@ from .errors import (
     SettlementError,
     SideChannelViolationError,
 )
+from .primitives import (
+    DateRange,
+    ExternalIdentifier,
+    Money,
+    ProtocolEnvelope,
+    Quantity,
+)
 
 __all__ = [
     # Clean M2 Metamodel (RFC-0002)
@@ -100,6 +107,12 @@ __all__ = [
     "InvariantSpec",
     "FieldSpec",
     "FieldMeta",
+    # Standard Cross-Industry Value Primitives (RFC-0006)
+    "Money",
+    "Quantity",
+    "DateRange",
+    "ExternalIdentifier",
+    "ProtocolEnvelope",
     # Errors
     "OpenOntologyError",
     "InvariantError",
