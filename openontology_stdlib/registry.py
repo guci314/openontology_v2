@@ -13,6 +13,7 @@ Pure PIM (zero SQLAlchemy / zero Runtime coupling):
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import Any, Literal, Sequence
 
 from openontology import Ontology
 from .l1 import (
+    capital_equity,
     clearing_bank,
     household_economy,
     inventory_ledger,
@@ -133,15 +135,34 @@ class StdlibRegistry:
         return Ontology(name, description=eff_desc, extends=selected_ontos)
 
     def promote_with_certificate(self, pack_id: str, certificate_path: str | Path) -> StdlibPackEntry:
-        """Promote a draft stdlib pack to ``certified`` after verifying an ``oo-distill`` certificate."""
+        """Promote a draft stdlib pack to ``certified`` after verifying an ``oo-distill`` certificate.
+
+        Supports both full ``DistillationCertificate`` (``overall_passed`` + ``source_sha256`` tamper
+        check against the live stdlib module) and minimal test certificates (``passed`` / ``verdict``).
+        """
         entry = self.get(pack_id)
         cpath = Path(certificate_path)
         if not cpath.is_file():
             raise FileNotFoundError(f"Certificate file not found: {cpath}")
         cert = json.loads(cpath.read_text(encoding="utf-8"))
-        if not bool(cert.get("passed")) and str(cert.get("verdict") or "").upper() != "PASS":
+        passed = (
+            bool(cert.get("overall_passed"))
+            or bool(cert.get("passed"))
+            or str(cert.get("verdict") or "").upper() == "PASS"
+        )
+        if not passed:
             raise ValueError(f"Certificate {cpath} did not pass certification gates")
-        sha = str(cert.get("sealed_exam_sha256") or cert.get("certificate_sha256") or "verified")
+        expected_src_sha = str(cert.get("source_sha256") or "").strip()
+        if expected_src_sha and entry.module_path:
+            mod_path = Path(entry.module_path)
+            if mod_path.is_file():
+                actual_sha = hashlib.sha256(mod_path.read_bytes()).hexdigest()
+                if actual_sha != expected_src_sha:
+                    raise ValueError(
+                        f"Certificate {cpath} is stale for {pack_id!r}: "
+                        f"source_sha256={expected_src_sha[:12]} != live={actual_sha[:12]}"
+                    )
+        sha = str(cert.get("sealed_exam_sha256") or cert.get("certificate_sha256") or expected_src_sha or "verified")
         promoted = replace(entry, stability="certified", certificate_sha256=sha)
         self._entries[pack_id] = promoted
         return promoted
@@ -307,6 +328,20 @@ def default_stdlib_registry() -> StdlibRegistry:
     )
     reg.register(
         StdlibPackEntry(
+            pack_id="capital_equity",
+            layer="L1",
+            version="1.0.0",
+            ontology=capital_equity,
+            module_path=str(base_dir / "l1" / "capital_equity.py"),
+            description="标准企业资本、企业所得税与股权分红回流：支持民营、国有与混合所有制持股分配",
+            depends_on=("party_catalog",),
+            uses_protocols=("proto-clearing@1.0.0", "proto-fiscal@1.0.0"),
+            tags=("capital", "equity", "cit", "dividend", "mvcs"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
             pack_id="cn_vat_invoicing",
             layer="L2",
             version="1.0.0",
@@ -332,6 +367,18 @@ def default_stdlib_registry() -> StdlibRegistry:
             stability="draft",
         )
     )
+    # Auto-promote any pack that ships a live-verified passing oo-distill certificate on disk
+    cert_dir = base_dir / "certificates"
+    if cert_dir.is_dir():
+        for entry in list(reg.list_packs()):
+            if entry.stability != "draft":
+                continue
+            cpath = cert_dir / f"{entry.pack_id}.certificate.json"
+            if cpath.is_file():
+                try:
+                    reg.promote_with_certificate(entry.pack_id, cpath)
+                except ValueError:
+                    pass
     return reg
 
 

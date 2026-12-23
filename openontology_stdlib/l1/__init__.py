@@ -1,5 +1,13 @@
 """OpenOntology Standard Library — L1 Jurisdiction-Agnostic Domain Packs."""
 
+from .capital_equity import (
+    CapitalController,
+    CapitalEquityService,
+    EquityShareRegister,
+    ProfitDistributionDoc,
+    RetainedEarningsLedger,
+    capital_equity,
+)
 from .clearing_bank import (
     ClearingAccount,
     ClearingBankAdminService,
@@ -10,6 +18,7 @@ from .clearing_bank import (
     clearing_bank,
 )
 from .household_economy import (
+    HouseholdDividendReceipt,
     HouseholdEconomyService,
     HouseholdLaborDelivery,
     HouseholdMember,
@@ -154,9 +163,16 @@ __all__ = [
     "HouseholdLaborDelivery",
     "HouseholdPurchaseOrder",
     "HouseholdTransferReceipt",
+    "HouseholdDividendReceipt",
     "HouseholdEconomyService",
     "StdLaborSupplyService",
     "HouseholdMember",
+    "capital_equity",
+    "EquityShareRegister",
+    "RetainedEarningsLedger",
+    "ProfitDistributionDoc",
+    "CapitalEquityService",
+    "CapitalController",
     "public_treasury",
     "FiscalBudgetLedger",
     "TaxAssessmentReceipt",

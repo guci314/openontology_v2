@@ -22,7 +22,7 @@ from .models import (
     SealedExamManifest,
     StratificationPlan,
 )
-from .pipeline import OntologyDistillationPipeline
+from .pipeline import OntologyDistillationPipeline, certify_existing_ontology
 from .probes import ContextStratifier, FourChannelProber, TriPartitionClassifier
 
 __all__ = [
@@ -42,6 +42,7 @@ __all__ = [
     "IndustrySpec",
     "ModelEndpointConfig",
     "OntologyDistillationPipeline",
+    "certify_existing_ontology",
     "PimCompiler",
     "ProbedScenario",
     "RedTeamAttackerRunner",

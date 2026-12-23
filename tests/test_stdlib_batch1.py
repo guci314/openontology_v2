@@ -49,6 +49,7 @@ from openontology.mcp.builder_tools import check_pim_gates
 from openontology.primitives import Money
 from openontology.runtime import OntologyRuntime
 from openontology_stdlib import (
+    capital_equity,
     clearing_bank,
     cn_e_archive,
     cn_vat_invoicing,
@@ -110,7 +111,7 @@ def test_stdlib_pure_pim_isolation_gates_and_mermaid_dual_views() -> None:
 
     reg = default_stdlib_registry()
     entries = reg.list_packs()
-    assert len(entries) == 11
+    assert len(entries) == 12
     assert {e.pack_id for e in entries} == {
         "party_catalog",
         "inventory_ledger",
@@ -121,6 +122,7 @@ def test_stdlib_pure_pim_isolation_gates_and_mermaid_dual_views() -> None:
         "workforce_payroll",
         "household_economy",
         "public_treasury",
+        "capital_equity",
         "cn_vat_invoicing",
         "cn_e_archive",
     }
@@ -149,6 +151,8 @@ def test_stdlib_pure_pim_isolation_gates_and_mermaid_dual_views() -> None:
     assert verify_protocol_conformance(workforce_payroll, PROTO_LABOR_V1, role="consumer").ok
     assert verify_protocol_conformance(workforce_payroll, PROTO_CLEARING_V1, role="consumer").ok
     assert verify_protocol_conformance(cn_vat_invoicing, PROTO_FISCAL_V1, role="consumer").ok
+    assert verify_protocol_conformance(capital_equity, PROTO_CLEARING_V1, role="consumer").ok
+    assert verify_protocol_conformance(capital_equity, PROTO_FISCAL_V1, role="consumer").ok
 
 
 def test_one_line_diamond_composition_full_enterprise_erp_with_cn_vat_and_e_archive() -> None:
@@ -536,4 +540,4 @@ def test_stdlib_registry_promotion_gate_and_prompt_catalog(tmp_path: Path) -> No
     assert cat["root_pack"] == "party_catalog"
     assert "openontology_stdlib.l1.party_catalog" in cat["root_import"]
     assert "openontology.protocols" in cat["protocol_import"]
-    assert len(cat["packs"]) == 11
+    assert len(cat["packs"]) == 12

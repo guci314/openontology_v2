@@ -20,6 +20,7 @@ from openontology import (
     Role,
     Service,
     TxContext,
+    WorkItem,
     action,
     field,
     op,
@@ -41,7 +42,7 @@ mod_inv = inventory_ledger.module(
     description="分仓实时库存守恒台账、入出库调拨单据与跨组织物理保管交接",
 )
 
-_MOVE_TYPES = ("inbound", "outbound", "transfer", "adjustment")
+_MOVE_TYPES = ("inbound", "outbound", "transfer", "adjustment", "red_reversal")
 
 
 def _stock_key(site_id: str, sku_code: str) -> str:
@@ -86,6 +87,7 @@ class StockMovementDoc(Entity):
     sku_code: Ref[CatalogItem] = field(index=True, description="商品编码")
     qty: Decimal = field(description="变动数量")
     ref_doc_no: str = field(default="", description="来源业务单号")
+    source_doc_id: str = field(default="", index=True, description="红字冲销关联原单号")
     remark: str = field(default="", description="备注说明")
     status: str = field(default="draft", index=True, description="单据状态")
 
@@ -125,12 +127,16 @@ class StockMovementDoc(Entity):
                 raise InvariantError(f"盘点仓库 {self.target_site_id} 已停用", code="SITE_INACTIVE")
             bal = _get_or_init_stock(tx, self.target_site_id, self.sku_code)
             bal.on_hand_qty = bal.on_hand_qty + self.qty
+        elif self.move_type == "red_reversal":
+            raise InvariantError("红字冲销单须通过原单 reverse 动作自动生成过账，禁止手工重复过账", code="RED_REVERSAL_MANUAL_POST_FORBIDDEN")
         self.status = "posted"
 
-    @action(roles=("WarehouseOperator", "admin"), description="红字冲销已过账库存变动单")
-    def reverse(self, tx: TxContext, reason: str = "") -> None:
+    @action(roles=("WarehouseOperator", "admin"), description="红字冲销已过账库存变动单并生成独立红字审计凭证")
+    def reverse(self, tx: TxContext, reason: str = "") -> str:
         if self.status != "posted":
             raise InvariantError(f"库存单 {self.move_id} 仅已过账状态可冲销", code="MOVE_NOT_POSTED")
+        if self.move_type == "red_reversal":
+            raise InvariantError("红字冲销凭证本身禁止再次冲销", code="RED_REVERSAL_CANNOT_REVERSE")
         if self.move_type == "inbound":
             bal = _get_or_init_stock(tx, self.target_site_id, self.sku_code)
             bal.on_hand_qty = bal.on_hand_qty - self.qty
@@ -148,6 +154,22 @@ class StockMovementDoc(Entity):
         if reason:
             self.remark = f"{self.remark} [冲销:{reason}]".strip()
         self.status = "reversed"
+        rev_id = f"REV-{self.move_id}"
+        tx.add(
+            StockMovementDoc(
+                move_id=rev_id,
+                move_type="red_reversal",
+                source_site_id=self.source_site_id,
+                target_site_id=self.target_site_id,
+                sku_code=self.sku_code,
+                qty=self.qty,
+                ref_doc_no=self.ref_doc_no,
+                source_doc_id=self.move_id,
+                remark=f"红字冲销原单 {self.move_id}" + (f": {reason}" if reason else ""),
+                status="posted",
+            )
+        )
+        return rev_id
 
     @action(roles=("WarehouseOperator", "admin"), description="作废草稿库存变动单")
     def cancel(self, reason: str = "") -> None:
@@ -158,9 +180,16 @@ class StockMovementDoc(Entity):
         self.status = "cancelled"
 
 
+@mod_inv.entity
+class CustodyDisputeWorkItem(WorkItem):
+    """在途货损核验与理赔调查待办：发生破损签收时自动派发至物流理赔协同窗口。"""
+
+    handoff_ref: str = field(index=True, description="关联交接运单号")
+
+
 @mod_inv.entity(kind="document")
 class CustodyHandoffOrder(Entity):
-    """跨组织物理保管交接单：追踪承运在途、签收交付与在途货损证明。"""
+    """跨组织物理保管交接单：追踪承运在途、签收交付、签收人与在途货损证明。"""
 
     __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
         "in_transit": ("delivered",),
@@ -177,7 +206,18 @@ class CustodyHandoffOrder(Entity):
     delivered_qty: Decimal = field(default=Decimal("0"), description="完好签收数量")
     damaged_qty: Decimal = field(default=Decimal("0"), description="在途货损数量")
     damage_reason: str = field(default="", description="货损原因说明")
+    signed_by: str = field(default="", description="签收经办人")
+    loss_proof_ref: str = field(default="", description="货损证明或现场影像凭证号")
     status: str = field(default="in_transit", index=True, description="交接状态")
+
+    @action(roles=("WarehouseOperator", "admin"), description="登记交接签收人与在途货损影像凭证号")
+    def attach_delivery_proof(self, signed_by: str, loss_proof_ref: str = "") -> None:
+        if not signed_by.strip():
+            raise InvariantError("签收经办人不可为空", code="EMPTY_SIGNED_BY")
+        if self.damaged_qty > Decimal("0") and not loss_proof_ref.strip():
+            raise InvariantError("存在在途货损时必须登记货损证明或影像凭证号", code="MISSING_LOSS_PROOF_REF")
+        self.signed_by = signed_by.strip()
+        self.loss_proof_ref = loss_proof_ref.strip()
 
 
 @mod_inv.invariant(
@@ -217,6 +257,8 @@ class InventoryControlService(Service):
     ) -> str:
         if move_type not in _MOVE_TYPES:
             raise InvariantError(f"不支持的库存变动类型: {move_type!r}", code="INVALID_MOVE_TYPE")
+        if move_type == "red_reversal":
+            raise InvariantError("红字冲销单须通过原单 reverse 动作自动生成", code="RED_REVERSAL_MANUAL_CREATE_FORBIDDEN")
         if move_type != "adjustment" and qty <= Decimal("0"):
             raise InvariantError("入库、出库及调拨数量必须大于零", code="NON_POSITIVE_QTY")
         if move_type == "adjustment" and qty == Decimal("0"):
@@ -277,7 +319,7 @@ class StdCustodyService(Service, CustodyCarrierProtocol):
         tx.add(rec)
         return CustodyHandoffDTO(**{k: getattr(rec, k) for k in CustodyHandoffDTO.model_fields})
 
-    @op(description="完成签收交割并记录实收及在途货损数量")
+    @op(description="完成签收交割并记录实收及在途货损证明（存在货损时强制校验原因并派发核验待办）")
     def complete_handoff(
         self,
         tx: TxContext,
@@ -290,11 +332,33 @@ class StdCustodyService(Service, CustodyCarrierProtocol):
             return CustodyHandoffDTO(**{k: getattr(rec, k) for k in CustodyHandoffDTO.model_fields})
         if damaged_qty < Decimal("0") or damaged_qty > rec.dispatched_qty:
             raise InvariantError("在途货损数量超出合理范围", code="INVALID_DAMAGED_QTY")
+        if damaged_qty > Decimal("0") and not damage_reason.strip():
+            raise InvariantError(
+                f"交接单 {handoff_ref} 申报在途货损 ({damaged_qty}) 必须提供明确货损原因或证明说明",
+                code="MISSING_DAMAGE_PROOF",
+            )
         rec.damaged_qty = damaged_qty
         rec.delivered_qty = rec.dispatched_qty - damaged_qty
-        rec.damage_reason = damage_reason
+        rec.damage_reason = damage_reason.strip()
         rec.custodian_org = rec.to_org
         rec.status = "delivered"
+        if damaged_qty > Decimal("0"):
+            tx.add(
+                CustodyDisputeWorkItem(
+                    item_id=f"WI-LOSS-{handoff_ref}",
+                    handoff_ref=handoff_ref,
+                    from_role="WarehouseOperator",
+                    reply_role="WarehouseOperator",
+                    to_target="CustodyServiceDesk",
+                    operation="resolve_loss_claim",
+                    summary=f"【在途货损核验】运单 {handoff_ref} 破损 {damaged_qty}（{rec.damage_reason}）",
+                    payload={
+                        "handoff_ref": handoff_ref,
+                        "damaged_qty": str(damaged_qty),
+                        "damage_reason": rec.damage_reason,
+                    },
+                )
+            )
         return CustodyHandoffDTO(**{k: getattr(rec, k) for k in CustodyHandoffDTO.model_fields})
 
     @op(readonly=True, description="查询交接运单实时状态")
@@ -312,7 +376,9 @@ class WarehouseOperator(Role):
         StockMovementDoc.post,
         StockMovementDoc.reverse,
         StockMovementDoc.cancel,
+        CustodyHandoffOrder.attach_delivery_proof,
     )
+    can_delegate_to = ("CustodyServiceDesk",)
 
     @sop(trigger="收到入库、出库、仓间调拨或库存盘点任务")
     def execute_stock_movement(self) -> str:
@@ -337,7 +403,8 @@ inventory_ledger.flow(
     "inventory_flow",
     title="库存入出库与调拨主流程",
     description="制单入出库或仓间调拨、审核过账更新分仓守恒台账及红字安全冲销闭环",
-    entities=(StockMovementDoc,),
+    entities=(StockMovementDoc, CustodyHandoffOrder),
+    work_items=(CustodyDisputeWorkItem,),
     roles=(WarehouseOperator,),
 )
 
@@ -345,6 +412,7 @@ __all__ = [
     "inventory_ledger",
     "SiteStockBalance",
     "StockMovementDoc",
+    "CustodyDisputeWorkItem",
     "CustodyHandoffOrder",
     "InventoryControlService",
     "StdCustodyService",

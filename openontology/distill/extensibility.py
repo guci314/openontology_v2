@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from openontology.dsl import Actor, Ontology
 from openontology.mcp.builder_tools import check_pim_gates
 from openontology.runtime.engine import OntologyRuntime
-from openontology.runtime.loader import load_fresh_runtime_module
+from openontology.runtime.loader import _detect_package_chain, load_fresh_runtime_module
 
 from .compiler import find_ontology_in_module
 from .llm import DistillLLMRouter, extract_python_code
@@ -92,18 +92,26 @@ class ExtensibilityStressTester:
         results: list[ExtensibilityCheckResult] = []
 
         base_code_excerpt = base_domain_file.read_text(encoding="utf-8")[:6000]
-        base_dir = str(base_domain_file.parent.resolve())
-        base_stem = base_domain_file.stem
+        abs_base = base_domain_file.resolve()
+        pkg_parts, import_root = _detect_package_chain(abs_base)
+        base_import_module = ".".join((*pkg_parts, abs_base.stem)) if pkg_parts else abs_base.stem
 
         with tempfile.TemporaryDirectory(prefix="oo_ext_test_") as td:
             td_path = Path(td)
-            # Copy base module alongside temp child modules so pure relative/local import works in subprocess check
-            (td_path / base_domain_file.name).write_text(
-                base_domain_file.read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
+            added_paths: list[str] = []
+            if pkg_parts:
+                if str(import_root) not in sys.path:
+                    sys.path.insert(0, str(import_root))
+                    added_paths.append(str(import_root))
+            else:
+                # Copy standalone base module alongside temp child modules for local import
+                (td_path / base_domain_file.name).write_text(
+                    base_domain_file.read_text(encoding="utf-8"),
+                    encoding="utf-8",
+                )
             if str(td_path) not in sys.path:
                 sys.path.insert(0, str(td_path))
+                added_paths.append(str(td_path))
             try:
                 for prof in profiles:
                     child_slug = f"{spec.slug}_{prof.style_id}".replace("-", "_")
@@ -111,7 +119,7 @@ class ExtensibilityStressTester:
                     res = self._test_single_child(
                         child_file=child_file,
                         child_slug=child_slug,
-                        base_stem=base_stem,
+                        base_import_module=base_import_module,
                         base_var_name=base_var_name,
                         base_code_excerpt=base_code_excerpt,
                         profile=prof,
@@ -120,8 +128,9 @@ class ExtensibilityStressTester:
                     )
                     results.append(res)
             finally:
-                if str(td_path) in sys.path:
-                    sys.path.remove(str(td_path))
+                for p in added_paths:
+                    if p in sys.path:
+                        sys.path.remove(p)
 
         # Final sanity guarantee that base source was untouched
         after_hash = _sha256_file(base_domain_file)
@@ -138,7 +147,7 @@ class ExtensibilityStressTester:
         *,
         child_file: Path,
         child_slug: str,
-        base_stem: str,
+        base_import_module: str,
         base_var_name: str,
         base_code_excerpt: str,
         profile: EnterpriseStyleProfile,
@@ -149,22 +158,22 @@ class ExtensibilityStressTester:
             "你是 OpenOntology v4 子本体继承扩展工程师（RFC-0005 v2 Gate 5 真种子+差异剧本验证）。\n"
             "请编写一个简洁、100% 纯 PIM 的子本体模块，演示该企业如何在**不改动母体一行代码**的前提下定制业务，并提供可执行的差异化种子与业务验收步骤清单：\n"
             "严格遵守 OpenOntology v4 精确语法：\n"
-            f"1. 导入方式：`from openontology import Entity, InvariantError, Ontology, ReadContext, Ref, Service, TxContext, action, field, op`（**不存在 lowercase `service`！**），以及从同目录导入母体：`from {base_stem} import {base_var_name}`。\n"
+            f"1. 导入方式：`from openontology import Entity, InvariantError, Ontology, ReadContext, Ref, Service, TxContext, action, field, op`（**不存在 lowercase `service`！**），以及导入母体：`from {base_import_module} import {base_var_name}`。\n"
             f"2. 定义子本体：`child_onto = Ontology({child_slug!r}, extends=({base_var_name},), description=...)`。\n"
             "3. **覆层与扩展硬规范**：\n"
-            "   - 若要给母体实体扩展属性，推荐 1:1 伴生实体（带 `Ref[Parent]`），严禁多具体父类继承，严禁覆盖母体同名 `@invariant`；\n"
+            "   - 若要给母体实体扩展属性，推荐 1:1 伴生实体（带 `Ref[Parent]`），`@child_onto.entity(kind=...)` 的 `kind` 仅允许 `'master'` / `'document'` / `'ledger'` 三者之一（严禁臆造 `'tag'` 等值），严禁多具体父类继承，严禁覆盖母体同名 `@invariant`；\n"
             "   - `@child_onto.service`（严禁传 `description=` 参数！）装饰 `class XxxService(Service):`，方法用 `@op(readonly=True|False, roles=('admin', ...))`；\n"
             "   - `@child_onto.invariant` 装饰新的企业专属红线（名称必须与母体红线不同）。\n"
             "4. **必须导出两个运行态测试夹具常量（供 Gate 5 真正灌入运行态执行，绝不放水！）**：\n"
             "   - `POLICY_SEED_OVERRIDES: dict = {...}`：该企业的差异化策略参数字典；\n"
             "   - `ACCEPTANCE_STEPS: list[dict] = [{'action': 'Service.op', 'role': 'admin', 'params': {...}, 'expect_error': False}, ...]`：\n"
             "     至少包含 2 条按依赖顺序执行的真实动作（第 1 条用母体建档动作创建该企业的差异化 Policy 种子或主数据；第 2 条调用业务动作或企业新增只读服务，支持在参数中用 `$step[0].id` 引用第 0 步生成的主键！也可包含 `expect_error: True` 验证差异化红线拦截）。\n"
-            "5. 严禁导入 sqlalchemy/os/openontology.runtime，严禁复制母体代码，只写增量定制。\n"
-            "6. 只输出完整 Python 代码（放在 ```python ... ``` 中）。"
+            "5. 严禁导入 sqlalchemy/os/openontology.runtime，严禁复制母体代码，只写简洁的 35~70 行增量定制。\n"
+            "6. 请精简内部推理，直接输出完整 Python 代码（放在 ```python ... ``` 中）。"
         )
         user = (
             f"目标企业画像：\n{profile.model_dump_json(indent=2)}\n\n"
-            f"母体文件（{base_stem}.py，顶级变量 `{base_var_name}`）核心片段：\n```python\n{base_code_excerpt}\n```\n\n"
+            f"母体模块（`from {base_import_module} import {base_var_name}`）核心片段：\n```python\n{base_code_excerpt}\n```\n\n"
             "请输出干净的子本体定制代码（含 `POLICY_SEED_OVERRIDES` 与可执行的 `ACCEPTANCE_STEPS`）。"
         )
         from .adversarial import resolve_and_execute_seed_steps
@@ -177,9 +186,13 @@ class ExtensibilityStressTester:
                 system=system,
                 user=user if attempt == 0 else f"{user}\n\n上次验证失败原因（请精准修复）：{last_err}",
                 temperature=0.15,
-                max_tokens=3072,
+                max_tokens=16384,
             )
-            child_file.write_text(extract_python_code(raw), encoding="utf-8")
+            extracted = extract_python_code(raw)
+            if not extracted.strip():
+                last_err = "Model returned empty content (reasoning budget exhausted); keep output concise and complete."
+                continue
+            child_file.write_text(extracted, encoding="utf-8")
             try:
                 gate = check_pim_gates(str(child_file), check_subprocess_isolation=True)
                 viols = list(gate.get("violations") or [])

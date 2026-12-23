@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 from pathlib import Path
 from typing import Any, Sequence
@@ -163,49 +164,71 @@ def find_ontology_in_module(mod: Any) -> Any:
 
 
 def _check_creation_reachability(domain_file: Path, onto: Any) -> list[dict[str, str]]:
-    """Verify every non-WorkItem entity has at least one creation path (`tx.add(EntityCls(...))`) in actions/ops."""
-    source = domain_file.read_text(encoding="utf-8")
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return []
+    """Verify every non-WorkItem entity has at least one creation path (`tx.add(EntityCls(...))`) in actions/ops.
+
+    Scans both ``domain_file`` and any parent-ontology modules contributing inherited actions/services
+    so ``Ontology(..., extends=(parent,))`` packs cleanly recognize inherited creation operations.
+    """
+    source_files: list[Path] = [domain_file.resolve()]
+    seen_files: set[Path] = {source_files[0]}
+    for obj in (
+        *(getattr(a, "fn", None) for a in getattr(onto, "actions", {}).values()),
+        *(getattr(s, "cls", s) for s in getattr(onto, "services", {}).values()),
+    ):
+        if obj is None:
+            continue
+        try:
+            sf = inspect.getsourcefile(obj)
+        except TypeError:
+            sf = None
+        if sf:
+            p = Path(sf).resolve()
+            if p.is_file() and p not in seen_files:
+                seen_files.add(p)
+                source_files.append(p)
+
     created_names: set[str] = set()
     # Track both direct `tx.add(Cls(...))` and variable assignment `x = Cls(...); tx.add(x)`
-    for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
-        var_types: dict[str, str] = {}
-        has_tx_add = False
-        for node in ast.walk(fn):
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
-                callee = node.value.func
-                cname = callee.id if isinstance(callee, ast.Name) else (callee.attr if isinstance(callee, ast.Attribute) else "")
-                if cname:
-                    for tgt in node.targets:
-                        if isinstance(tgt, ast.Name):
-                            var_types[tgt.id] = cname
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "add"
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "tx"
-            ):
-                has_tx_add = True
-                for arg in node.args:
-                    if isinstance(arg, ast.Call):
-                        callee = arg.func
-                        cname = callee.id if isinstance(callee, ast.Name) else (callee.attr if isinstance(callee, ast.Attribute) else "")
-                        if cname:
-                            created_names.add(cname)
-                    elif isinstance(arg, ast.Name) and arg.id in var_types:
-                        created_names.add(var_types[arg.id])
-        if has_tx_add:
-            # Also catch list-comprehension/loop `for item in created_list: tx.add(item)`
+    for src_path in source_files:
+        try:
+            tree = ast.parse(src_path.read_text(encoding="utf-8"))
+        except SyntaxError:
+            continue
+        for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+            var_types: dict[str, str] = {}
+            has_tx_add = False
             for node in ast.walk(fn):
-                if isinstance(node, ast.Call):
-                    callee = node.func
-                    cname = callee.id if isinstance(callee, ast.Name) else ""
-                    if cname in onto.entities:
-                        created_names.add(cname)
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                    callee = node.value.func
+                    cname = callee.id if isinstance(callee, ast.Name) else (callee.attr if isinstance(callee, ast.Attribute) else "")
+                    if cname:
+                        for tgt in node.targets:
+                            if isinstance(tgt, ast.Name):
+                                var_types[tgt.id] = cname
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "add"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "tx"
+                ):
+                    has_tx_add = True
+                    for arg in node.args:
+                        if isinstance(arg, ast.Call):
+                            callee = arg.func
+                            cname = callee.id if isinstance(callee, ast.Name) else (callee.attr if isinstance(callee, ast.Attribute) else "")
+                            if cname:
+                                created_names.add(cname)
+                        elif isinstance(arg, ast.Name) and arg.id in var_types:
+                            created_names.add(var_types[arg.id])
+            if has_tx_add:
+                # Also catch list-comprehension/loop `for item in created_list: tx.add(item)`
+                for node in ast.walk(fn):
+                    if isinstance(node, ast.Call):
+                        callee = node.func
+                        cname = callee.id if isinstance(callee, ast.Name) else ""
+                        if cname in onto.entities:
+                            created_names.add(cname)
 
     issues: list[dict[str, str]] = []
     for ename in sorted(onto.entities.keys()):

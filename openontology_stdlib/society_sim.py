@@ -66,6 +66,7 @@ from .l1 import (
     P2PPurchaseLineInput,
     P2PPurchaseOrder,
     ProductionWorkOrder,
+    ProfitDistributionDoc,
     SiteStockBalance,
 )
 from .l2 import CnVatInvoiceProfile
@@ -138,6 +139,18 @@ class SocietyShockSpec(BaseModel):
     transit_damaged_qty: int = 0
     utility_per_unit: Decimal = Decimal("10.00")
     freight_fee_override: Decimal | None = None
+
+
+class InstitutionalRegimeSpec(BaseModel):
+    """Macro institutional design parameters (profit taxation & equity dividend return)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    regime_id: str = "no_capital_return"
+    enable_capital_return: bool = False
+    cit_rate: Decimal = Decimal("0.20")
+    dividend_payout_ratio: Decimal = Decimal("0.60")
+    state_ownership_bps: int = 0  # 0 = 100% private household equity; 10000 = 100% SOE; 5000 = mixed
 
 
 class TreasuryDecision(BaseModel):
@@ -215,6 +228,8 @@ class SocietyPeriodTelemetry(BaseModel):
     total_labor_hours: Decimal
     total_wages_paid: Decimal
     vat_collected: Decimal
+    cit_collected: Decimal = Decimal("0.00")
+    dividends_paid: Decimal = Decimal("0.00")
     fiscal_transfer: Decimal
     household_utility_period: Decimal
     household_utility_cumulative: Decimal
@@ -233,6 +248,7 @@ class DynamicSocietyReport(BaseModel):
 
     periods_run: int
     policy_label: str
+    regime_id: str = "no_capital_return"
     overall_verdict: str
     cumulative_physics: FederationPhysicsReport
     cumulative_conservation_loss: Decimal
@@ -241,6 +257,8 @@ class DynamicSocietyReport(BaseModel):
     total_labor_hours: Decimal
     total_wages_paid: Decimal
     total_vat_collected: Decimal
+    total_cit_collected: Decimal = Decimal("0.00")
+    total_dividends_paid: Decimal = Decimal("0.00")
     total_fiscal_transfers: Decimal
     final_household_utility: Decimal
     final_sector_cash_balances: dict[str, Decimal] = Field(default_factory=dict)
@@ -481,18 +499,20 @@ class MVCSVirtualSociety:
         periods: int,
         policy: SocietyPolicyProtocol,
         period_shocks: Mapping[int, SocietyShockSpec] | None = None,
+        regime: InstitutionalRegimeSpec | None = None,
     ) -> DynamicSocietyReport:
         if periods < 1:
             raise ValueError("periods must be >= 1")
+        eff_regime = regime or InstitutionalRegimeSpec()
 
         # 1. Compose all 6 social nodes strictly from unmodified openontology_stdlib packs
         onto_bank = clearing_bank
-        onto_raw = compose_ontology("dyn_raw_producer", ("production_bom", "order_to_cash", "workforce_payroll"))
+        onto_raw = compose_ontology("dyn_raw_producer", ("production_bom", "order_to_cash", "workforce_payroll", "capital_equity"))
         onto_mfg = compose_ontology(
             "dyn_manufacturer",
-            ("procure_to_pay", "production_bom", "order_to_cash", "workforce_payroll", "cn_vat_invoicing", "cn_e_archive"),
+            ("procure_to_pay", "production_bom", "order_to_cash", "workforce_payroll", "capital_equity", "cn_vat_invoicing", "cn_e_archive"),
         )
-        onto_carrier = compose_ontology("dyn_logistics_carrier", ("inventory_ledger", "order_to_cash", "workforce_payroll"))
+        onto_carrier = compose_ontology("dyn_logistics_carrier", ("inventory_ledger", "order_to_cash", "workforce_payroll", "capital_equity"))
         onto_hh = household_economy
         onto_gov = public_treasury
 
@@ -699,27 +719,40 @@ class MVCSVirtualSociety:
             # * Manufacturing: 1 batch = 2 RAW_ORE + 1h labor -> 1 CONSUMER_GOOD
             rt_raw.execute(adm, "CatalogAdminService.register_party", party_id="manufacturer", name="制造厂", party_role="customer")
             rt_raw.execute(adm, "CatalogAdminService.register_party", party_id="household_sector", name="居民劳动部门", party_role="both")
+            rt_raw.execute(adm, "CatalogAdminService.register_party", party_id="public_treasury", name="公共国资出资人", party_role="both")
             rt_raw.execute(adm, "CatalogAdminService.register_item", sku_code="RAW_ORE", name="基础矿石原料", unit="unit", cost_price=Decimal("60.00"), min_sale_price=Decimal("60.00"), list_price=Decimal("80.00"))
             rt_raw.execute(adm, "CatalogAdminService.register_site", site_id="RAW-WH", name="矿区原料仓", org="HQ")
             rt_raw.execute(adm, "CatalogAdminService.open_cash_account", account_id="ACCT", name="原料厂户", opening_balance=self.opening_cash["raw_producer"])
             rt_raw.execute(adm, "ProductionControlService.define_recipe", recipe_id="REC-EXT-U", name="单位矿石开采", output_sku="RAW_ORE", output_qty_per_batch=Decimal("2"), labor_hours_per_batch=Decimal("1"), recipe_kind="extraction")
+            rt_raw.execute(adm, "CapitalEquityService.open_earnings_ledger", ledger_id="LED-MAIN", entity_name="原料开采厂")
 
             rt_mfg.execute(adm, "CatalogAdminService.register_party", party_id="raw_producer", name="原料开采厂", party_role="supplier")
             rt_mfg.execute(adm, "CatalogAdminService.register_party", party_id="logistics_carrier", name="标准承运商", party_role="supplier")
             rt_mfg.execute(adm, "CatalogAdminService.register_party", party_id="household_sector", name="居民部门", party_role="both")
+            rt_mfg.execute(adm, "CatalogAdminService.register_party", party_id="public_treasury", name="公共国资出资人", party_role="both")
             rt_mfg.execute(adm, "CatalogAdminService.register_item", sku_code="RAW_ORE", name="基础矿石原料", unit="unit", cost_price=Decimal("80.00"), list_price=Decimal("80.00"))
             rt_mfg.execute(adm, "CatalogAdminService.register_item", sku_code="FREIGHT_SVC", name="原料物流服务", unit="unit", cost_price=self.base_freight_fee, list_price=self.base_freight_fee)
             rt_mfg.execute(adm, "CatalogAdminService.register_item", sku_code="CONSUMER_GOOD", name="智能消费终端", unit="unit", cost_price=Decimal("250.00"), min_sale_price=Decimal("260.00"), list_price=Decimal("339.00"))
             rt_mfg.execute(adm, "CatalogAdminService.register_site", site_id="MFG-WH", name="制造总仓", org="HQ")
             rt_mfg.execute(adm, "CatalogAdminService.open_cash_account", account_id="ACCT", name="制造厂户", opening_balance=self.opening_cash["manufacturer"])
             rt_mfg.execute(adm, "ProductionControlService.define_recipe", recipe_id="REC-MFG-U", name="单位终端BOM", output_sku="CONSUMER_GOOD", output_qty_per_batch=Decimal("1"), labor_hours_per_batch=Decimal("1"), recipe_kind="manufacturing", input_sku="RAW_ORE", input_qty_per_batch=Decimal("2"))
+            rt_mfg.execute(adm, "CapitalEquityService.open_earnings_ledger", ledger_id="LED-MAIN", entity_name="终端制造厂")
 
             rt_carrier.execute(adm, "CatalogAdminService.register_party", party_id="manufacturer", name="制造厂", party_role="customer")
             rt_carrier.execute(adm, "CatalogAdminService.register_party", party_id="household_sector", name="居民司机部门", party_role="both")
+            rt_carrier.execute(adm, "CatalogAdminService.register_party", party_id="public_treasury", name="公共国资出资人", party_role="both")
             rt_carrier.execute(adm, "CatalogAdminService.register_item", sku_code="FREIGHT_SVC", name="原料物流服务", unit="unit", cost_price=Decimal("250.00"), min_sale_price=Decimal("250.00"), list_price=self.base_freight_fee)
             rt_carrier.execute(adm, "CatalogAdminService.register_site", site_id="HUB-WH", name="物流分拨中心", org="HQ")
             rt_carrier.execute(adm, "CatalogAdminService.open_cash_account", account_id="ACCT", name="承运商户", opening_balance=self.opening_cash["logistics_carrier"])
             rt_carrier.execute(adm, "WorkforcePayrollService.hire_worker", contract_id="EMP-CAR", worker_party_id="household_sector", skill_code="DRIVING", hourly_wage=_q2(self.carrier_wage_bill / Decimal("2")))
+            rt_carrier.execute(adm, "CapitalEquityService.open_earnings_ledger", ledger_id="LED-MAIN", entity_name="物流承运商")
+
+            # Register shareholder ownership structure according to institutional regime (private / SOE / mixed)
+            for rt_corp in (rt_raw, rt_mfg, rt_carrier):
+                if eff_regime.state_ownership_bps > 0:
+                    rt_corp.execute(adm, "CapitalEquityService.register_shareholder", share_id="SH-STATE", shareholder_id="public_treasury", ownership_bps=eff_regime.state_ownership_bps, shareholder_sector="public_treasury")
+                if eff_regime.state_ownership_bps < 10000:
+                    rt_corp.execute(adm, "CapitalEquityService.register_shareholder", share_id="SH-HH", shareholder_id="household_sector", ownership_bps=10000 - eff_regime.state_ownership_bps, shareholder_sector="household")
 
             rt_hh.execute(adm, "CatalogAdminService.register_item", sku_code="CONSUMER_GOOD", name="智能消费终端", unit="unit", list_price=Decimal("339.00"))
             rt_hh.execute(adm, "CatalogAdminService.open_cash_account", account_id="ACCT", name="居民家庭户", opening_balance=self.opening_cash["household_sector"])
@@ -762,10 +795,13 @@ class MVCSVirtualSociety:
             tot_labor = Decimal("0")
             tot_wages = Decimal("0.00")
             tot_vat = Decimal("0.00")
+            tot_cit = Decimal("0.00")
+            tot_dividends = Decimal("0.00")
             tot_transfers = Decimal("0.00")
 
             for t in range(1, periods + 1):
                 period_tag = f"P{t}"
+                corp_cash_start = {org: _cash(org) for org in ("raw_producer", "manufacturer", "logistics_carrier")}
                 shock = shocks_map.get(t)
                 shock_id = shock.shock_id if shock else ""
                 shock_headline = shock.headline if shock else "宏观环境平稳，无外部异常冲击。"
@@ -999,9 +1035,53 @@ class MVCSVirtualSociety:
                         bus.invoke_service("manufacturer", "public_treasury", "StdPublicFiscalService", "file_tax_remittance", payload={"remittance_ref": f"TAX-VAT-{t}", "taxpayer_org": "manufacturer", "tax_type": "CN_VAT", "period": period_tag, "taxable_base": vat_prof.net_amount, "tax_amount": vat_collected})
                         rt_gov.execute(adm, "TaxAssessmentReceipt.collect", remittance_ref=f"TAX-VAT-{t}")
 
-                    # Counter-cyclical fiscal transfer back to household (capped by Treasury liquidity!)
+                # 4B. Optional Capital-Return Institutional Channel: Corporate Income Tax (CIT) + Equity Dividends
+                period_cit_collected = Decimal("0.00")
+                period_dividends_paid = Decimal("0.00")
+                period_soe_dividends = Decimal("0.00")
+                if eff_regime.enable_capital_return:
+                    for corp_org, rt_corp in (("raw_producer", rt_raw), ("manufacturer", rt_mfg), ("logistics_carrier", rt_carrier)):
+                        pretax_profit = _q2(_cash(corp_org) - corp_cash_start[corp_org])
+                        if pretax_profit <= Decimal("0.00"):
+                            continue
+                        dist_id = f"DIST-{corp_org[:3].upper()}-{t}"
+                        rt_corp.execute(
+                            adm,
+                            "CapitalEquityService.declare_profit_distribution",
+                            dist_id=dist_id,
+                            ledger_id="LED-MAIN",
+                            period=period_tag,
+                            pretax_profit=pretax_profit,
+                            cit_rate=eff_regime.cit_rate,
+                            payout_ratio=eff_regime.dividend_payout_ratio,
+                            account_id="ACCT",
+                        )
+                        rt_corp.execute(adm, "ProfitDistributionDoc.distribute", dist_id=dist_id)
+                        dist_doc = rt_corp.osdk(adm).objects(ProfitDistributionDoc).get(dist_id)
+                        if dist_doc.cit_amount > Decimal("0.00"):
+                            bus.invoke_service(corp_org, "central_bank", "StdClearingHouseService", "transfer_direct", payload={"transfer_ref": f"PAY-CIT-{dist_id}", "commitment_ref": dist_id, "from_org": corp_org, "to_org": "public_treasury", "amount": dist_doc.cit_amount})
+                            bus.invoke_service(corp_org, "public_treasury", "StdPublicFiscalService", "file_tax_remittance", payload={"remittance_ref": f"TAX-CIT-{dist_id}", "taxpayer_org": corp_org, "tax_type": "CIT", "period": period_tag, "taxable_base": pretax_profit, "tax_amount": dist_doc.cit_amount})
+                            rt_gov.execute(adm, "TaxAssessmentReceipt.collect", remittance_ref=f"TAX-CIT-{dist_id}")
+                            period_cit_collected = _q2(period_cit_collected + dist_doc.cit_amount)
+                        if dist_doc.dividend_amount > Decimal("0.00"):
+                            state_div = _q2(dist_doc.dividend_amount * Decimal(eff_regime.state_ownership_bps) / Decimal(10000))
+                            hh_div = _q2(dist_doc.dividend_amount - state_div)
+                            if state_div > Decimal("0.00"):
+                                bus.invoke_service(corp_org, "central_bank", "StdClearingHouseService", "transfer_direct", payload={"transfer_ref": f"PAY-SOEDIV-{dist_id}", "commitment_ref": dist_id, "from_org": corp_org, "to_org": "public_treasury", "amount": state_div})
+                                bus.invoke_service(corp_org, "public_treasury", "StdPublicFiscalService", "file_tax_remittance", payload={"remittance_ref": f"SOE-DIV-{dist_id}", "taxpayer_org": corp_org, "tax_type": "SOE_DIVIDEND", "period": period_tag, "taxable_base": dist_doc.net_profit, "tax_amount": state_div})
+                                rt_gov.execute(adm, "TaxAssessmentReceipt.collect", remittance_ref=f"SOE-DIV-{dist_id}")
+                                period_soe_dividends = _q2(period_soe_dividends + state_div)
+                            if hh_div > Decimal("0.00"):
+                                bus.invoke_service(corp_org, "central_bank", "StdClearingHouseService", "transfer_direct", payload={"transfer_ref": f"PAY-DIV-{dist_id}", "commitment_ref": dist_id, "from_org": corp_org, "to_org": "household_sector", "amount": hh_div})
+                                rt_hh.execute(adm, "HouseholdEconomyService.record_dividend_receipt", dividend_id=f"DIV-{dist_id}", household_id="household_sector", issuer_org=corp_org, period=period_tag, amount=hh_div, account_id="ACCT")
+                                rt_hh.execute(adm, "HouseholdDividendReceipt.receive", dividend_id=f"DIV-{dist_id}")
+                            period_dividends_paid = _q2(period_dividends_paid + dist_doc.dividend_amount)
+
+                # 4C. Counter-cyclical fiscal transfer back to household (from total period fiscal inflows!)
+                total_fiscal_inflow = _q2(vat_collected + period_cit_collected + period_soe_dividends)
+                if total_fiscal_inflow > Decimal("0.00"):
                     gov_cash_avail = _cash("public_treasury")
-                    desired_transfer = _q2(vat_collected * gov_dec.transfer_payout_ratio)
+                    desired_transfer = _q2(total_fiscal_inflow * gov_dec.transfer_payout_ratio)
                     fiscal_transfer = min(desired_transfer, max(Decimal("0.00"), _q2(gov_cash_avail - Decimal("500.00"))))
                     if fiscal_transfer > Decimal("0.00"):
                         bus.invoke_service("household_sector", "public_treasury", "StdPublicFiscalService", "request_public_transfer", payload={"disbursement_ref": f"DISB-HH-{t}", "recipient_org": "household_sector", "program_code": "MACRO_STABILIZER", "amount": fiscal_transfer})
@@ -1059,6 +1139,8 @@ class MVCSVirtualSociety:
                     total_labor_hours=period_labor,
                     total_wages_paid=period_wages,
                     vat_collected=vat_collected,
+                    cit_collected=period_cit_collected,
+                    dividends_paid=period_dividends_paid,
                     fiscal_transfer=fiscal_transfer,
                     household_utility_period=period_util,
                     household_utility_cumulative=hh_cum_util,
@@ -1085,6 +1167,8 @@ class MVCSVirtualSociety:
                 tot_labor += period_labor
                 tot_wages = _q2(tot_wages + period_wages)
                 tot_vat = _q2(tot_vat + vat_collected)
+                tot_cit = _q2(tot_cit + period_cit_collected)
+                tot_dividends = _q2(tot_dividends + period_dividends_paid)
                 tot_transfers = _q2(tot_transfers + fiscal_transfer)
 
                 last_macro = {
@@ -1110,6 +1194,7 @@ class MVCSVirtualSociety:
             return DynamicSocietyReport(
                 periods_run=periods,
                 policy_label=policy.policy_label,
+                regime_id=eff_regime.regime_id,
                 overall_verdict="CORROBORATED" if (cum_report.verdict == "CORROBORATED" and all_parity and all_phys) else "FALSIFIED",
                 cumulative_physics=cum_report.physics,
                 cumulative_conservation_loss=cum_report.losses.l_conservation,
@@ -1118,6 +1203,8 @@ class MVCSVirtualSociety:
                 total_labor_hours=tot_labor,
                 total_wages_paid=tot_wages,
                 total_vat_collected=tot_vat,
+                total_cit_collected=tot_cit,
+                total_dividends_paid=tot_dividends,
                 total_fiscal_transfers=tot_transfers,
                 final_household_utility=snapshots[-1].household_utility_cumulative if snapshots else Decimal("0.00"),
                 final_sector_cash_balances=snapshots[-1].sector_cash_balances if snapshots else {},
@@ -1130,6 +1217,7 @@ class MVCSVirtualSociety:
 
 __all__ = [
     "SocietyShockSpec",
+    "InstitutionalRegimeSpec",
     "TreasuryDecision",
     "RawProducerDecision",
     "ManufacturerDecision",

@@ -17,6 +17,7 @@ import json
 from decimal import Decimal
 
 from openontology_stdlib.society_sim import (
+    InstitutionalRegimeSpec,
     LLMSocietyPolicy,
     MVCSVirtualSociety,
     RuleBasedMacroPolicy,
@@ -107,3 +108,65 @@ def test_llm_society_policy_json_parsing_fallback_and_epistemic_isolation() -> N
     assert "my_raw_stock" not in hh_obs
     assert "manufacturer_cash" not in hh_obs
     assert "public_treasury_cash" not in hh_obs
+
+
+def test_ab_institutional_regime_capital_return_prevents_household_cash_drain() -> None:
+    """Compare Regime A (No CIT / No Dividends) vs Regime B (20% CIT + 60% Dividends) under identical profit margins."""
+
+    class _StickyHighMarginPolicy(RuleBasedMacroPolicy):
+        """Reproduces profit-hoarding high-margin corporate pricing observed in live LLM runs."""
+
+        policy_label = "sticky_high_margin_ab"
+
+        def decide_raw_producer(self, obs):
+            dec = super().decide_raw_producer(obs)
+            return dec.model_copy(update={"raw_unit_price": Decimal("98.00"), "hourly_wage": Decimal("125.00")})
+
+        def decide_manufacturer(self, obs):
+            dec = super().decide_manufacturer(obs)
+            return dec.model_copy(update={"retail_unit_price": Decimal("420.00"), "hourly_wage": Decimal("100.00")})
+
+        def decide_household(self, obs):
+            cash = Decimal(str(obs.get("my_cash", "7500")))
+            price = Decimal(str(obs.get("retail_unit_price", "420.00")))
+            avail = int(obs.get("available_supply", 10))
+            affordable = int((cash - Decimal("3000.00")) // price) if cash > Decimal("3000.00") else 0
+            qty = max(1, min(10, avail, max(1, affordable))) if avail > 0 else 0
+            return super().decide_household(obs).model_copy(update={"desired_buy_qty": qty})
+
+    sim = MVCSVirtualSociety()
+    rep_no_return = sim.run(
+        periods=5,
+        policy=_StickyHighMarginPolicy(),
+        regime=InstitutionalRegimeSpec(regime_id="no_capital_return", enable_capital_return=False),
+    )
+    rep_with_return = sim.run(
+        periods=5,
+        policy=_StickyHighMarginPolicy(),
+        regime=InstitutionalRegimeSpec(
+            regime_id="cit_20_dividend_60_private",
+            enable_capital_return=True,
+            cit_rate=Decimal("0.20"),
+            dividend_payout_ratio=Decimal("0.60"),
+            state_ownership_bps=0,
+        ),
+    )
+
+    assert rep_no_return.overall_verdict == "CORROBORATED"
+    assert rep_with_return.overall_verdict == "CORROBORATED"
+    assert rep_no_return.cumulative_conservation_loss == Decimal("0")
+    assert rep_with_return.cumulative_conservation_loss == Decimal("0")
+
+    # Regime B collects real CIT & pays real equity dividends back to households!
+    assert rep_no_return.total_cit_collected == Decimal("0.00")
+    assert rep_no_return.total_dividends_paid == Decimal("0.00")
+    assert rep_with_return.total_cit_collected > Decimal("0.00")
+    assert rep_with_return.total_dividends_paid > Decimal("0.00")
+
+    # Capital return materially sustains household purchasing power, real consumption & utility!
+    hh_cash_a = rep_no_return.final_sector_cash_balances["household_sector"]
+    hh_cash_b = rep_with_return.final_sector_cash_balances["household_sector"]
+    assert hh_cash_b > hh_cash_a + Decimal("1500.00")
+    assert rep_with_return.total_real_units_consumed > rep_no_return.total_real_units_consumed
+    assert rep_with_return.final_household_utility > rep_no_return.final_household_utility
+

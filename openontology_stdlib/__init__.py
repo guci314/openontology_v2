@@ -14,6 +14,7 @@ multi-period circular economic operation:
 """
 
 from .l1 import (
+    capital_equity,
     clearing_bank,
     household_economy,
     inventory_ledger,
@@ -49,6 +50,7 @@ __all__ = [
     "workforce_payroll",
     "household_economy",
     "public_treasury",
+    "capital_equity",
     # L2 Overlays
     "cn_vat_invoicing",
     "cn_e_archive",

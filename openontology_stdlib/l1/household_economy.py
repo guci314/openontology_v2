@@ -72,6 +72,7 @@ class HouseholdWellbeingLedger(Entity):
     default_account_id: Ref[CashAccount] = field(index=True, description="默认收支资金账户")
     total_labor_hours_supplied: Decimal = field(default=Decimal("0"), description="累计供给工时")
     total_wages_earned: Decimal = field(default=Decimal("0.00"), description="累计实收工资")
+    total_dividends_received: Decimal = field(default=Decimal("0.00"), description="累计实收股权股息")
     total_transfers_received: Decimal = field(default=Decimal("0.00"), description="累计公共转移支付")
     total_consumption_spend: Decimal = field(default=Decimal("0.00"), description="累计消费支出")
     cumulative_utility: Decimal = field(default=Decimal("0.00"), description="累计最终消费效用")
@@ -204,15 +205,53 @@ class HouseholdTransferReceipt(Entity):
         self.status = "cancelled"
 
 
+@mod_hh.entity(kind="document")
+class HouseholdDividendReceipt(Entity):
+    """企业股权股息分红入账单：承接企业向居民股东派发的资本回报。"""
+
+    __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
+        "draft": ("received", "cancelled"),
+        "received": (),
+        "cancelled": (),
+    }
+
+    dividend_id: str = field(primary_key=True, description="股息入账单号")
+    household_id: Ref[HouseholdWellbeingLedger] = field(index=True, description="收款居民户")
+    issuer_org: str = field(index=True, description="分红企业")
+    period: str = field(index=True, description="分红会计期")
+    amount: Decimal = field(description="股息金额")
+    account_id: Ref[CashAccount] = field(index=True, description="收款资金账户")
+    status: str = field(default="draft", index=True, description="入账状态")
+
+    @action(roles=("HouseholdMember", "admin"), description="确认企业股权股息分红到账")
+    def receive(self, tx: TxContext) -> None:
+        if self.status != "draft":
+            raise InvariantError(f"股息单 {self.dividend_id} 仅草稿可确认到账", code="DIVIDEND_NOT_DRAFT")
+        hh = tx.require(HouseholdWellbeingLedger, self.household_id)
+        acct = tx.require(CashAccount, self.account_id)
+        if acct.status != "active":
+            raise InvariantError(f"居民资金户 {acct.account_id} 已冻结", code="ACCOUNT_FROZEN")
+        acct.balance = _q2(acct.balance + self.amount)
+        hh.total_dividends_received = _q2(hh.total_dividends_received + self.amount)
+        self.status = "received"
+
+    @action(roles=("HouseholdMember", "admin"), description="取消未入账股息草稿单")
+    def cancel(self) -> None:
+        if self.status != "draft":
+            raise InvariantError("仅草稿股息单可取消", code="DIVIDEND_NOT_DRAFT")
+        self.status = "cancelled"
+
+
 @mod_hh.invariant(
     code="STD_HOUSEHOLD_WELLBEING_NON_NEGATIVE",
-    description="居民福利台账所有累计劳动、收入、消费与效用指标均不得为负",
+    description="居民福利台账所有累计劳动、收入、股息、消费与效用指标均不得为负",
 )
 def inv_household_wellbeing_non_negative(ctx: ReadContext) -> None:
     for hh in ctx.query(HouseholdWellbeingLedger):
         if (
             hh.total_labor_hours_supplied < Decimal("0")
             or hh.total_wages_earned < Decimal("0.00")
+            or hh.total_dividends_received < Decimal("0.00")
             or hh.total_transfers_received < Decimal("0.00")
             or hh.total_consumption_spend < Decimal("0.00")
             or hh.cumulative_utility < Decimal("0.00")
@@ -303,6 +342,34 @@ class HouseholdEconomyService(Service):
         )
         return transfer_id
 
+    @op(roles=("HouseholdMember", "admin"), description="登记企业股权分红股息草稿单")
+    def record_dividend_receipt(
+        self,
+        tx: TxContext,
+        dividend_id: str,
+        household_id: Ref[HouseholdWellbeingLedger],
+        issuer_org: str,
+        period: str,
+        amount: Decimal,
+        account_id: Ref[CashAccount],
+    ) -> str:
+        tx.require(HouseholdWellbeingLedger, household_id)
+        tx.require(CashAccount, account_id)
+        if amount <= Decimal("0.00"):
+            raise InvariantError("股息金额必须大于零", code="INVALID_DIVIDEND_AMOUNT")
+        tx.add(
+            HouseholdDividendReceipt(
+                dividend_id=dividend_id,
+                household_id=household_id,
+                issuer_org=issuer_org,
+                period=period,
+                amount=_q2(amount),
+                account_id=account_id,
+                status="draft",
+            )
+        )
+        return dividend_id
+
 
 @mod_hh.service
 class StdLaborSupplyService(Service, LaborSupplyProtocol):
@@ -387,6 +454,9 @@ class HouseholdMember(Role):
         HouseholdEconomyService.record_transfer_receipt,
         HouseholdTransferReceipt.receive,
         HouseholdTransferReceipt.cancel,
+        HouseholdEconomyService.record_dividend_receipt,
+        HouseholdDividendReceipt.receive,
+        HouseholdDividendReceipt.cancel,
     )
     can_delegate_to = ("ExchangeCounterpartyProtocol", "ClearingHouseProtocol", "PublicFiscalProtocol")
 
@@ -400,7 +470,7 @@ household_economy.flow(
     "household_flow",
     title="居民劳动供给与最终消费主流程",
     description="劳动交付确认、工资与民生补贴入账、采购消费品及最终消费效用核销闭环",
-    entities=(HouseholdLaborDelivery, HouseholdTransferReceipt, HouseholdPurchaseOrder, HouseholdWellbeingLedger),
+    entities=(HouseholdLaborDelivery, HouseholdDividendReceipt, HouseholdTransferReceipt, HouseholdPurchaseOrder, HouseholdWellbeingLedger),
     roles=(HouseholdMember,),
 )
 
@@ -410,6 +480,7 @@ __all__ = [
     "HouseholdLaborDelivery",
     "HouseholdPurchaseOrder",
     "HouseholdTransferReceipt",
+    "HouseholdDividendReceipt",
     "HouseholdEconomyService",
     "StdLaborSupplyService",
     "HouseholdMember",

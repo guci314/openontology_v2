@@ -591,3 +591,150 @@ def test_differential_falsifier_zero_unauthorized_escapes() -> None:
             flag = "⚠️ 突破（已触发回炉加固）" if rf.exploited else "✅ 拦截"
             red_summary_md.append(f"- **{rf.attack_id} {rf.title}** [{flag} / {rf.severity}]：{rf.evidence}")
         (out_root / "docs" / "red_team_log.md").write_text("\n".join(red_summary_md) + "\n", encoding="utf-8")
+
+
+def certify_existing_ontology(
+    domain_file: str | Path,
+    spec: IndustrySpec,
+    *,
+    output_certificate_path: str | Path | None = None,
+    router: DistillLLMRouter | None = None,
+    exam_profile: Literal["release", "quick"] = "quick",
+    red_team_attacks: int = 3,
+    on_progress: Callable[[str], None] | None = None,
+    prober: FourChannelProber | None = None,
+    holdout_runner: HoldoutScenarioRunner | None = None,
+    red_team_runner: RedTeamAttackerRunner | None = None,
+    blind_judge: BlindDomainJudge | None = None,
+    ext_tester: ExtensibilityStressTester | None = None,
+) -> DistillationCertificate:
+    """Certify a hand-authored pure-PIM ontology (e.g., ``openontology_stdlib`` Civil-Code pack)
+    through all 5 ``oo-distill`` Stage-4 quality gates WITHOUT mutating a single byte of source.
+
+    Runs:
+    * Gate 1: Static PIM purity, zero warnings, Anti-EAV & DifferentialFalsifier
+    * Gate 2: One-shot SHA-256-locked Sealed Final Exam inside ``BrainSimulator`` (>=90% pass)
+    * Gate 3: One-shot Sealed OSDK Commercial Red-Team (0 P0/P1 exploits)
+    * Gate 4: Cognitive load / Anti-EAV ceiling (<=20 entities, 0 EAV violations)
+    * Gate 5: 3-Style Enterprise ``extends`` Stress Test with live OSDK seed/acceptance steps
+    """
+    log = on_progress or (lambda msg: print(f"[certify] {msg}", flush=True))
+    src_path = Path(domain_file).resolve()
+    if not src_path.is_file():
+        raise FileNotFoundError(f"Domain file not found: {src_path}")
+    before_sha = _sha256_file(src_path)
+
+    eff_router = router or DistillLLMRouter.from_env()
+    eff_prober = prober or FourChannelProber(eff_router)
+    eff_holdout = holdout_runner or HoldoutScenarioRunner(eff_router)
+    eff_red = red_team_runner or RedTeamAttackerRunner(eff_router)
+    eff_judge = blind_judge or BlindDomainJudge(eff_router)
+    eff_ext = ext_tester or ExtensibilityStressTester(eff_router)
+
+    log(f"Gate 1: 静态纯 PIM 门禁 + 差分证伪检查 -> {src_path.name}")
+    final_gate = evaluate_pim_gates(src_path, strict_warnings=True, run_falsifier=True)
+    mod = load_fresh_runtime_module(str(src_path))
+    onto = find_ontology_in_module(mod)
+    desc = onto.describe()
+
+    plan = StratificationPlan(
+        slug=spec.slug,
+        collapsed_context=spec.description or desc.get("description", spec.industry_name),
+        jurisdiction=spec.jurisdiction,
+        operating_model=spec.transaction_mode,
+        primary_domain_focus=spec.industry_name,
+        external_service_contracts=sorted((desc.get("service_interfaces") or {}).keys()),
+        external_agent_contracts=sorted((desc.get("agent_interfaces") or {}).keys()),
+        internal_roles=sorted((desc.get("roles") or {}).keys()),
+    )
+
+    log(f"Gate 2: 生成并执行一次性封存考卷 (profile={exam_profile})...")
+    sealed_exam = eff_prober.generate_sealed_exam(spec, plan, exam_profile=exam_profile, exam_id=f"STDLIB-{spec.slug.upper()}")
+    sealed_exam_results = eff_holdout.run(onto, sealed_exam.scenarios, max_scenarios=len(sealed_exam.scenarios))
+
+    log(f"Gate 3: 执行一次性封存 OSDK 红队攻防 ({red_team_attacks} 轮)...")
+    sealed_red_results = eff_red.run_attacks(onto, plan, count=red_team_attacks)
+
+    log("Gate 4/盲审: 执行零源码独立盲区裁判复核...")
+    blind_verdict = eff_judge.review(
+        domain_file=src_path,
+        plan=plan,
+        holdout_results=sealed_exam_results,
+        red_team_findings=sealed_red_results,
+    )
+
+    log("Gate 5: 执行三风格企业 extends 继承扩展与实盘种子压测...")
+    _, ext_results = eff_ext.run(base_domain_file=src_path, spec=spec, plan=plan)
+
+    after_sha = _sha256_file(src_path)
+    if after_sha != before_sha:
+        raise RuntimeError(f"Certification mutated source file {src_path}: {before_sha} != {after_sha}")
+
+    gate1_ok = final_gate.passed
+    sealed_exam_passed = sum(1 for h in sealed_exam_results if h.completed_cleanly)
+    sealed_exam_total = len(sealed_exam_results)
+    exam_rate = sealed_exam_passed / sealed_exam_total if sealed_exam_total else 0.0
+    gate2_ok = sealed_exam_total > 0 and exam_rate >= 0.90
+
+    red_defended = sum(1 for r in sealed_red_results if not (r.exploited and r.severity in ("P0", "P1")))
+    red_rate = red_defended / len(sealed_red_results) if sealed_red_results else 0.0
+    gate3_ok = bool(sealed_red_results) and red_rate >= 1.0
+
+    gate4_ok = len(final_gate.eav_violations) == 0 and final_gate.entity_count <= 20
+    gate5_ok = bool(ext_results) and all(r.passed and r.scenario_verified for r in ext_results)
+    overall_ok = gate1_ok and gate2_ok and gate3_ok and gate4_ok and gate5_ok
+
+    release_tier: Literal["RELEASE", "BETA_UNCONVERGED", "QUICK_EXPERIMENT"]
+    if overall_ok and exam_profile == "release":
+        release_tier = "RELEASE"
+    elif overall_ok:
+        release_tier = "QUICK_EXPERIMENT"
+    else:
+        release_tier = "BETA_UNCONVERGED"
+
+    red_model_name = (
+        eff_router.endpoints["red_team"].model
+        if hasattr(eff_router, "endpoints") and "red_team" in eff_router.endpoints
+        else "unknown"
+    )
+    cert = DistillationCertificate(
+        archetype_slug=spec.slug,
+        industry_name=spec.industry_name,
+        exam_profile=exam_profile,
+        release_tier=release_tier,
+        generated_at_utc=datetime.now(timezone.utc).isoformat(),
+        source_sha256=before_sha,
+        models_used=eff_router.model_summary() if hasattr(eff_router, "model_summary") else {},
+        sealed_exam_sha256=sealed_exam.exam_sha256,
+        sealed_exam_author_model=sealed_exam.author_model,
+        sealed_red_team_author_model=red_model_name,
+        sealed_exam_total=sealed_exam_total,
+        sealed_exam_passed=sealed_exam_passed,
+        rounds_executed=1,
+        converged=overall_ok and blind_verdict.verdict == "SIGN_OFF",
+        overall_passed=overall_ok,
+        gate1_math_purity_passed=gate1_ok,
+        dev_tuning_pass_rate=round(exam_rate, 4),
+        gate2_holdout_pass_rate=round(exam_rate, 4),
+        gate2_passed=gate2_ok,
+        gate3_red_team_defense_rate=round(red_rate, 4),
+        gate3_passed=gate3_ok,
+        gate4_cognitive_load_passed=gate4_ok,
+        gate5_extensibility_passed=gate5_ok,
+        extensibility_results=ext_results,
+        final_blind_verdict=blind_verdict,
+        token_usage=dict(getattr(eff_router, "usage_totals", {})),
+        notes=[f"Civil-Law Route-B certification executed directly on {src_path.name} without code regeneration."],
+    )
+
+    if output_certificate_path is not None:
+        out_p = Path(output_certificate_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(cert.model_dump_json(indent=2), encoding="utf-8")
+
+    log(
+        f"认证完成！overall_passed={cert.overall_passed} tier={cert.release_tier} | "
+        f"G1={gate1_ok} G2={exam_rate:.0%} ({sealed_exam_passed}/{sealed_exam_total}) "
+        f"G3={red_rate:.0%} G4={gate4_ok} G5={gate5_ok} Blind={blind_verdict.verdict}"
+    )
+    return cert

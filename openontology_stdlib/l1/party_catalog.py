@@ -132,7 +132,7 @@ class StorageSite(Entity):
 
     site_id: str = field(primary_key=True, description="仓库编号")
     name: str = field(description="仓库名称")
-    org: str = field(default="HQ", index=True, rls_tag=True, description="所属组织")
+    org: str = field(default="HQ", index=True, description="所属组织")
     status: str = field(default="active", index=True, description="仓库状态")
 
     @action(roles=("CatalogSteward", "admin"), description="停用仓库")

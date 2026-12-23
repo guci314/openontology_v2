@@ -215,7 +215,11 @@ class DistillLLMRouter:
         cfg = self.endpoints[slot]
         client = self._client(slot)
         eff_temp = cfg.temperature if temperature is None else temperature
-        is_reasoner = "reasoner" in cfg.model.lower() or cfg.model.lower().startswith(("o1", "o3"))
+        ml = cfg.model.lower()
+        is_reasoner = any(tok in ml for tok in ("reasoner", "deepseek-flash", "deepseek-v4-pro")) or ml.startswith(("o1", "o3"))
+        eff_max_tokens = max_tokens or cfg.max_tokens
+        if is_reasoner:
+            eff_max_tokens = max(eff_max_tokens, 16384)
 
         req: dict[str, Any] = {
             "model": cfg.model,
@@ -223,7 +227,7 @@ class DistillLLMRouter:
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
-            "max_tokens": max_tokens or cfg.max_tokens,
+            "max_tokens": eff_max_tokens,
         }
         if not is_reasoner and eff_temp is not None:
             req["temperature"] = eff_temp
