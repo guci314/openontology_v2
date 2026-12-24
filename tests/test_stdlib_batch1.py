@@ -113,18 +113,22 @@ def test_stdlib_pure_pim_isolation_gates_and_mermaid_dual_views() -> None:
 
     reg = default_stdlib_registry()
     entries = reg.list_packs()
-    assert len(entries) == 18
+    assert len(entries) == 22
     assert {e.pack_id for e in entries} == {
         "party_catalog",
         "inventory_ledger",
         "order_to_cash",
         "procure_to_pay",
         "clearing_bank",
+        "credit_banking",
+        "equity_exchange",
+        "capital_formation",
         "production_bom",
         "workforce_payroll",
         "household_economy",
         "natural_person",
         "public_treasury",
+        "public_goods_fiscal",
         "capital_equity",
         "regulatory_audit",
         "service_dispatch",
@@ -551,7 +555,7 @@ def test_stdlib_registry_promotion_gate_and_prompt_catalog(tmp_path: Path) -> No
     assert cat["root_pack"] == "party_catalog"
     assert "openontology_stdlib.l1.party_catalog" in cat["root_import"]
     assert "openontology.protocols" in cat["protocol_import"]
-    assert len(cat["packs"]) == 18
+    assert len(cat["packs"]) == 22
 
 
 def test_service_dispatch_and_inventory_partial_receipt_and_red_reversal_audit() -> None:

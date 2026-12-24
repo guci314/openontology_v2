@@ -22,8 +22,11 @@ from typing import Any, Literal, Sequence
 from openontology import Ontology
 from .l1 import (
     capital_equity,
+    capital_formation,
     clearing_bank,
+    credit_banking,
     crm_pipeline,
+    equity_exchange,
     general_ledger,
     household_economy,
     inventory_ledger,
@@ -33,6 +36,7 @@ from .l1 import (
     party_catalog,
     procure_to_pay,
     production_bom,
+    public_goods_fiscal,
     public_treasury,
     regulatory_audit,
     service_dispatch,
@@ -423,6 +427,58 @@ def default_stdlib_registry() -> StdlibRegistry:
             description="标准自然人世界模型（RFC-0008）：个人复式资产负债表、存款持股借贷、跨世界企业上岗绑定与有限理性效用台账",
             depends_on=("party_catalog",),
             tags=("person", "household", "macro", "balance_sheet", "labor"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="credit_banking",
+            layer="L1",
+            version="1.0.0",
+            ontology=credit_banking,
+            module_path=str(base_dir / "l1" / "credit_banking.py"),
+            description="标准双层银行与内生货币创造（RFC-0008）：央行基础货币/利率/QE 与商行放贷创造 M2、CAR 约束及坏账核销",
+            depends_on=("party_catalog",),
+            tags=("banking", "monetary", "credit", "m2", "macro"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="equity_exchange",
+            layer="L1",
+            version="1.0.0",
+            ontology=equity_exchange,
+            module_path=str(base_dir / "l1" / "equity_exchange.py"),
+            description="标准股票发行与集合竞价交易所（RFC-0008）：10000 bps 股权守恒、集合竞价撮合与破产退市清零",
+            depends_on=("party_catalog",),
+            tags=("equity", "stock", "exchange", "capital_market", "macro"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="capital_formation",
+            layer="L1",
+            version="1.0.0",
+            ontology=capital_formation,
+            module_path=str(base_dir / "l1" / "capital_formation.py"),
+            description="标准跨期产能投资与折旧（RFC-0008）：固定产能资产、跨期折旧、沉没成本与组织治理效率系数",
+            depends_on=("party_catalog",),
+            tags=("capital", "capex", "capacity", "macro", "enterprise"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="public_goods_fiscal",
+            layer="L1",
+            version="1.0.0",
+            ontology=public_goods_fiscal,
+            module_path=str(base_dir / "l1" / "public_goods_fiscal.py"),
+            description="标准公共品 TFP 外部性、主权国债与四套可插拔福利财政包（RFC-0008）",
+            depends_on=("party_catalog",),
+            tags=("fiscal", "bonds", "public_goods", "welfare", "macro"),
             stability="draft",
         )
     )

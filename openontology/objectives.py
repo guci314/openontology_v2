@@ -129,21 +129,22 @@ class PersonObjectiveSpec(BaseModel):
         else:
             u_cons = (math.pow(1.0 + surplus_c, 1.0 - gamma) - 1.0) / (1.0 - gamma)
         # Scale consumption utility in the exact same real-goods units as real_net_worth
-        u_cons *= 2.0
+        u_cons *= 3.2
 
-        u_leis = float(self.leisure_weight) * math.log1p(leisure / 16.0)
+        u_leis = float(self.leisure_weight) * 1.10 * math.log1p(leisure / 12.0)
 
-        # Deflation expectation (pi_e < 0) or higher unemployment raises precautionary saving desire
-        # real_net_worth is already denominated in real goods baskets (W / P)
-        stress = max(0.0, -pi_e) * 4.0 + unemp
+        # Deflation expectation (pi_e < 0) or higher unemployment raises precautionary saving desire.
+        # Real net worth is scaled relative to a 6-period consumption buffer so normal households
+        # spend ~75-85% of income while rich households exhibit lower MPC and panic surges saving.
+        stress = max(0.0, -pi_e) * 5.0 + unemp * 1.8
         eff_beta = float(self.wealth_weight) * (1.0 + float(self.precautionary_sensitivity) * stress)
-        u_wealth = eff_beta * math.log1p(w_real)
+        u_wealth = eff_beta * math.log1p(w_real / 6.0)
 
         # Layer 3: Prospect-theory asymmetric loss aversion on negative real-wealth shocks
         loss_pen = 0.0
         if dw_real < 0.0:
             lam = float(self.loss_aversion_lambda)
-            loss_pen = (lam - 1.0) * math.log1p(abs(dw_real))
+            loss_pen = (lam - 1.0) * math.log1p(abs(dw_real) / 6.0)
 
         total = u_cons + u_leis + u_wealth - loss_pen - surv_pen
         return UtilityEvaluation(
