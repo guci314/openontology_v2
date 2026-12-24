@@ -128,7 +128,14 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
 
   // 1-line compact trigger bar
   const bar = el("div", "oo-session-bar oo-switcher-bar");
-  const curIcon = active && active.surface === "mailbox" ? "📬" : "👤";
+  const curIcon =
+    active && active.surface === "mailbox"
+      ? "📬"
+      : active && active.surface === "public"
+        ? "🌐"
+        : active && active.actor_type === "agent"
+          ? "🤖"
+          : "👤";
   const curRoleDisp = active ? active.role_label || formatActorRole(active.role) : "未选择岗位";
   const curWho = active && active.display_name && active.display_name !== curRoleDisp
     ? `${active.display_name} · ${curRoleDisp}`
@@ -257,13 +264,23 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
       btn.type = "button";
       btn.setAttribute("data-oo-switcher-item", entry.actor_id || entry.role || "");
       const left = el("span", "oo-switcher-row-main", "");
-      const pfx = entry.surface === "mailbox" ? "📬 " : "• ";
+      const pfx =
+        entry.surface === "mailbox"
+          ? "📬 "
+          : entry.surface === "public"
+            ? "🌐 "
+            : entry.actor_type === "agent"
+              ? "🤖 "
+              : "• ";
       const nameText = entry.display_name || entry.role_label || formatActorRole(entry.role);
       const roleSub = showRoleSubtitle && entry.role_label && entry.role_label !== nameText ? ` · ${entry.role_label}` : "";
       left.textContent = `${pfx}${nameText}${roleSub}`;
       btn.appendChild(left);
 
       const right = el("span", "oo-switcher-row-meta", "");
+      if (entry.actor_type === "agent") {
+        right.appendChild(el("span", "oo-pill", "数字员工"));
+      }
       if (Number(entry.personal_pending || 0) > 0) {
         right.appendChild(el("span", "oo-pill oo-pill-warn", `${entry.personal_pending} 待办`));
       }
@@ -376,12 +393,25 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
 
     let internalGroups = [];
     let externalGroups = [];
+    let publicGroups = [];
     if (useRoster) {
       internalGroups = roster.internal_roles || [];
       externalGroups = roster.external_organs || [];
+      publicGroups = Array.isArray(roster.public_portals) ? roster.public_portals : [];
     } else {
       const byRole = new Map();
       for (const s of worldSessions) {
+        if (s.surface === "public") {
+          publicGroups.push({
+            role: s.role || "__public__",
+            role_label: s.role_label || "公开服务台",
+            surface: "public",
+            pool_pending: 0,
+            total_pending: 0,
+            actors: [{ ...s, role_label: s.role_label || "公开服务台", personal_pending: 0 }],
+          });
+          continue;
+        }
         if (isSyntheticDefaultActor(s)) {
           defaultEntries.push({ ...s, role_label: s.role_label || formatActorRole(s.role), is_default: true });
           continue;
@@ -440,6 +470,7 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
     }
 
     renderGroupSection("内部岗位", internalGroups);
+    renderGroupSection("对外公开窗口", publicGroups);
     renderGroupSection("外部终端", externalGroups);
 
     const otherDefaults = defaultEntries.filter((d) => matchesQuery(d, q));

@@ -132,6 +132,7 @@ def build_identity_roster(
                 {
                     "actor_id": aid,
                     "display_name": str(rec.display_name or aid),
+                    "actor_type": str(getattr(rec, "actor_type", "human") or "human"),
                     "role": target_name,
                     "role_label": target_label,
                     "surface": surface,
@@ -198,6 +199,53 @@ def build_identity_roster(
             }
         )
 
+    public_portals: list[dict[str, Any]] = []
+    for rname, rspec in sorted(onto.public_roles.items()):
+        rlbl = _short_doc_label(rspec.description, rname)
+        public_portals.append(
+            {
+                "role": rname,
+                "role_label": rlbl,
+                "surface": "public",
+                "pool_pending": 0,
+                "total_pending": 0,
+                "actors": [],
+                "default_actor": {
+                    "actor_id": f"guest:{rname}",
+                    "display_name": f"{rlbl}（对外公开窗口）",
+                    "actor_type": "human",
+                    "role": rname,
+                    "role_label": rlbl,
+                    "surface": "public",
+                    "rls_tags": dict(viewer_rls),
+                    "personal_pending": 0,
+                    "is_default": True,
+                },
+            }
+        )
+    if onto.public_services and not public_portals:
+        public_portals.append(
+            {
+                "role": "__public__",
+                "role_label": "公开服务台",
+                "surface": "public",
+                "pool_pending": 0,
+                "total_pending": 0,
+                "actors": [],
+                "default_actor": {
+                    "actor_id": "ext:guest",
+                    "display_name": "公开服务台（对外访客入口）",
+                    "actor_type": "human",
+                    "role": "__public__",
+                    "role_label": "公开服务台",
+                    "surface": "public",
+                    "rls_tags": dict(viewer_rls),
+                    "personal_pending": 0,
+                    "is_default": True,
+                },
+            }
+        )
+
     return {
         "ontology": onto.name,
         "ontology_label": ontology_label or _short_doc_label(onto.description, onto.name),
@@ -205,6 +253,7 @@ def build_identity_roster(
         "world_id": world_id or ("live" if mode == "live" else "sandbox"),
         "internal_roles": internal_roles,
         "external_organs": external_organs,
+        "public_portals": public_portals,
         "has_public_portal": bool(onto.public_services or onto.public_roles),
     }
 

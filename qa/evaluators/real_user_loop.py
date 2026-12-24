@@ -30,6 +30,17 @@ from typing import Any
 USER_MANUAL_PATH = Path("/Users/guci/work/openontology_v2/docs/user_manual.md")
 CONSTITUTION_PATH = Path("/Users/guci/work/openontology_v2/qa/evaluators/constitution.md")
 
+# Authoritative 7-Tutorial capability coverage matrix anchored directly to docs/user_manual.md
+TUTORIAL_COVERAGE_MATRIX: tuple[dict[str, str], ...] = (
+    {"id": "T1", "name": "从零搭起业务系统（主数据、单据、红线与岗位）", "focus": "domain_bootstrap_and_mermaid"},
+    {"id": "T2", "name": "主数据维护、日常流转与实名员工上岗", "focus": "master_crud_and_actor_directory"},
+    {"id": "T3", "name": "开放外部接待岗与公开只读查询窗口", "focus": "public_role_and_public_surface"},
+    {"id": "T4", "name": "接入外部系统 Service、Webhook 与老系统透明同步", "focus": "external_service_sync_and_reconciliation"},
+    {"id": "T5", "name": "接入外部人工终端（外勤/审批收件箱）", "focus": "organ_mailbox_and_structured_receipt"},
+    {"id": "T6", "name": "上岗 AI 数字员工与人机协同接管", "focus": "digital_employee_role_and_audit"},
+    {"id": "T7", "name": "上线后增量演进、隔离沙盘推演与热重载", "focus": "incremental_evolution_sandbox_and_reload"},
+)
+
 
 @dataclass
 class InteractionMessage:
@@ -222,6 +233,7 @@ if __name__ == "__main__":
                 "manual_exists": USER_MANUAL_PATH.exists(),
                 "constitution": str(CONSTITUTION_PATH),
                 "constitution_exists": CONSTITUTION_PATH.exists(),
+                "tutorial_coverage_matrix": list(TUTORIAL_COVERAGE_MATRIX),
             },
             ensure_ascii=False,
             indent=2,

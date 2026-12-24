@@ -947,30 +947,41 @@ def _build_business_process_swimlane_with_meta(
 
     action_lane: dict[str, str] = {}
     action_nid: dict[str, str] = {}
+    action_roles_map: dict[str, list[str]] = {}
+    pub_role_assigned_counts: dict[str, int] = {r: 0 for r in pub_roles}
     for aname, aspec in active_actions.items():
+        sem = semantics[aname]
         ext_actor = next((r for r in aspec.roles if r in onto.agent_interfaces), None)
+        matching_roles = [
+            rname
+            for rname, rspec in onto.roles.items()
+            if rname in aspec.roles or aname in rspec.allowed_actions
+        ]
+        action_roles_map[aname] = matching_roles
         if ext_actor:
             lane = ext_actor
-        else:
-            role_match = next(
-                (
-                    rname
-                    for rname, rspec in onto.roles.items()
-                    if rname in aspec.roles or aname in rspec.allowed_actions
-                ),
-                None,
-            )
-            if role_match:
-                lane = role_match
-            elif aspec.service_cls is not None and aspec.service_cls.__name__ in pub_services:
-                lane = "PUB_SVC"
+        elif matching_roles:
+            matching_pub = [r for r in matching_roles if r in pub_roles]
+            is_entry_create = bool(sem["creates"]) and not bool(sem["transitions"])
+            if matching_pub and (
+                is_entry_create
+                or any(pub_role_assigned_counts.get(r, 0) == 0 for r in matching_pub)
+            ):
+                lane = next(
+                    (r for r in matching_pub if pub_role_assigned_counts.get(r, 0) == 0),
+                    matching_pub[0],
+                )
+                pub_role_assigned_counts[lane] = pub_role_assigned_counts.get(lane, 0) + 1
             else:
-                lane = "CORE_FLOW"
+                lane = matching_roles[0]
+        elif aspec.service_cls is not None and aspec.service_cls.__name__ in pub_services:
+            lane = "PUB_SVC"
+        else:
+            lane = "CORE_FLOW"
 
         action_lane[aname] = lane
         nid = onto._mm_id("BP_OP", aname)
         action_nid[aname] = nid
-        sem = semantics[aname]
 
         action_title = wrap_cjk(_short_title_cjk(onto, aspec.description, fallback=aname, max_cols=34), max_cols=30, max_lines=2)
         sub_parts: list[str] = []
@@ -1189,8 +1200,27 @@ def _build_business_process_swimlane_with_meta(
             for aname, lname in action_lane.items()
             if lname == rname and in_degree.get(action_nid[aname], 0) == 0
         ]
-        if rname in role_sop_nid and lane_root_ops:
-            _add_bp_edge(role_sop_nid[rname], "-.->", lane_root_ops[0], count_in_degree=False)
+        if rname in role_sop_nid:
+            if lane_root_ops:
+                _add_bp_edge(role_sop_nid[rname], "-.->", lane_root_ops[0], count_in_degree=False)
+            else:
+                own_lane_ops = [
+                    action_nid[aname]
+                    for aname, lname in action_lane.items()
+                    if lname == rname
+                ]
+                if own_lane_ops:
+                    _add_bp_edge(role_sop_nid[rname], "-.->", own_lane_ops[0], count_in_degree=False)
+                else:
+                    # Shared-action fallback: connect Role SOP to its authorized active actions in other lanes
+                    # so no Role with active allowed_actions ever becomes a dead-end island!
+                    shared_ops = [
+                        action_nid[aname]
+                        for aname, rlist in action_roles_map.items()
+                        if rname in rlist and aname in action_nid
+                    ]
+                    for snid in shared_ops[:3]:
+                        _add_bp_edge(role_sop_nid[rname], "-.->|可执行|", snid, count_in_degree=False)
 
         r_anchor = _lane_anchor(rname)
         hard_tgts = role_hard_targets.get(rname, set())

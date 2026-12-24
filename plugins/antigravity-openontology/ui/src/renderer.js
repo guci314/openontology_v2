@@ -2802,7 +2802,9 @@ export function createM0CardController({ root, doc, bridge }) {
     const isPublicActive = Boolean(
       state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__"
     );
-    if (state.sessions.length > 0 && !isPublicActive && !state.hideSessionBar) {
+    const hasInternalDemoSession = state.sessions.some((s) => s && s.surface !== "public");
+    const allowPublicSwitcher = state.switcherMode !== "production" && hasInternalDemoSession;
+    if (state.sessions.length > 0 && (!isPublicActive || allowPublicSwitcher) && !state.hideSessionBar) {
       const swCbs = createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render });
       shell.appendChild(renderIdentitySwitcher(el, clearNode, state, { formatActorRole, ...swCbs }));
     }
@@ -2876,7 +2878,10 @@ export function createM0CardController({ root, doc, bridge }) {
           if (matchedS) recordRecentIdentity(state, matchedS);
         }
         const applied = focusSync.handleRemoteCard(parsed.card, parsed.data && parsed.data.focus_seq, { fromAgent: true });
-        if (!applied) refreshBannerBar();
+        if (!applied) {
+          if (parsed.sessions && !state.isFormDirty) render();
+          else refreshBannerBar();
+        }
         return;
       }
       if (parsed.error) {

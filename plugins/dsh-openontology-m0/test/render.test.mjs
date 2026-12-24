@@ -513,3 +513,155 @@ test("normalizeToolExecutionResult and resolveM0ToolName enforce strict prefix w
   assert.equal(wrapped.structuredContent.ok, true);
   assert.equal(wrapped.structuredContent.data.card.card_id, "c_unwrap");
 });
+
+test("DSH UI parity: Public Reception Portal (surface='public') & AI Digital Employee (🤖 数字员工) work via direct MCP bridge", async () => {
+  const fetchCalls = [];
+  const fakeFetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    fetchCalls.push({ url, method: init.method || "GET", body });
+    if (url === "/api/oo-m0/health") {
+      return { ok: true, status: 200, json: async () => ({ ok: true, bridgeToken: "tok_dsh_pub" }) };
+    }
+    if (url === "/api/oo-m0/call-tool" && body.name === "world_ops" && body.arguments.op === "identity_directory") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          result: {
+            structuredContent: {
+              ok: true,
+              data: {
+                switcher_mode: "directory",
+                roster: {
+                  ontology: "park_repair",
+                  ontology_label: "星光园区设施报修",
+                  mode: "live",
+                  world_id: "live",
+                  internal_roles: [
+                    {
+                      role: "DispatcherRole",
+                      role_label: "物业调度员",
+                      surface: "role",
+                      pool_pending: 0,
+                      total_pending: 0,
+                      actors: [
+                        { actor_id: "agent:xing", display_name: "小星·AI调度员", actor_type: "agent", role: "DispatcherRole", role_label: "物业调度员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: false },
+                      ],
+                      default_actor: { actor_id: "m0:DispatcherRole", display_name: "物业调度员（通用视角）", actor_type: "human", role: "DispatcherRole", role_label: "物业调度员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: true },
+                    },
+                  ],
+                  public_portals: [
+                    {
+                      role: "ReceptionDeskRole",
+                      role_label: "外部接待岗",
+                      surface: "public",
+                      pool_pending: 0,
+                      total_pending: 0,
+                      actors: [],
+                      default_actor: { actor_id: "guest:ReceptionDeskRole", display_name: "外部接待岗（对外公开窗口）", actor_type: "human", role: "ReceptionDeskRole", role_label: "外部接待岗", surface: "public", rls_tags: {}, personal_pending: 0, is_default: true },
+                    },
+                  ],
+                  external_organs: [],
+                  has_public_portal: true,
+                },
+              },
+            },
+          },
+        }),
+      };
+    }
+    if (url === "/api/oo-m0/call-tool" && body.name === "open_session" && body.arguments.surface === "public") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          result: {
+            structuredContent: {
+              ok: true,
+              data: {
+                card: {
+                  schema: "oo.card/v1",
+                  card_type: "role",
+                  card_id: "card_dsh_pub_1",
+                  ontology: "park_repair",
+                  session_id: "s_dsh_pub",
+                  mode: "live",
+                  clock_now: "2026-12-24T06:00:00Z",
+                  actor: { actor_id: "guest:ReceptionDeskRole", display_name: "外部接待岗", role: "__public__", rls_tags: {} },
+                  title: "星光园区设施报修 · 外部接待岗",
+                  payload: {
+                    role: { name: "外部接待岗", public: true, sops: [] },
+                    inbox: { open_count: 0, items: [] },
+                    shortcuts: {
+                      write_ops: [{ name: "RepairService.create_ticket", description: "受理新报修并创建待处理工单" }],
+                      readonly_ops: [{ service: "PublicParkPortalService", operation: "list_active_shops", description: "查询当前可报修的在册商铺列表" }],
+                      entities: [],
+                    },
+                  },
+                  interactions: [],
+                },
+              },
+            },
+          },
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, result: { structuredContent: { ok: true, data: {} } } }) };
+  };
+
+  const { mod, doc } = createFakeDom({ fetchImpl: fakeFetch });
+  const bridge = mod.createDshBridge({ fetchImpl: fakeFetch, allowFocusSync: false });
+  const initCard = {
+    schema: "oo.card/v1",
+    card_type: "role",
+    card_id: "card_dsh_init",
+    ontology: "park_repair",
+    session_id: "s_dsh_disp",
+    mode: "live",
+    clock_now: "2026-12-24T06:00:00Z",
+    actor: { actor_id: "human:ldh", display_name: "刘德华", role: "DispatcherRole", rls_tags: {} },
+    title: "物业调度员 · 上岗工作台",
+    payload: {
+      role: { name: "DispatcherRole", sops: [] },
+      inbox: { open_count: 0, items: [] },
+      shortcuts: { write_ops: [], readonly_ops: [], entities: [] },
+    },
+    interactions: [],
+  };
+  const cardEl = mod.renderCardElement(initCard, { doc, bridge });
+  cardEl._ooController.applyToolResult({
+    structuredContent: {
+      ok: true,
+      data: {
+        switcher_mode: "directory",
+        sessions: [
+          { session_id: "s_dsh_disp", ontology: "park_repair", ontology_label: "星光园区设施报修", role: "DispatcherRole", role_label: "物业调度员", surface: "role", actor_id: "human:ldh", display_name: "刘德华", mode: "live", world_id: "live" },
+        ],
+        card: initCard,
+      },
+    },
+  });
+
+  // Open DSH switcher -> verifies 🤖 AI Digital Employee & 对外公开窗口
+  const toggleBtn = cardEl.findAll((n) => n.attributes["data-oo-switcher-toggle"] === "1")[0];
+  assert.ok(toggleBtn);
+  await toggleBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  const txt = cardEl.allText();
+  assert.match(txt, /🤖 小星·AI调度员/);
+  assert.match(txt, /数字员工/);
+  assert.match(txt, /对外公开窗口/);
+  assert.match(txt, /🌐 外部接待岗（对外公开窗口）/);
+
+  // Click Public Reception Portal in DSH -> calls /api/oo-m0/call-tool open_session(surface='public')
+  const pubRow = cardEl.findAll((n) => n.attributes["data-oo-switcher-item"] === "guest:ReceptionDeskRole")[0];
+  assert.ok(pubRow);
+  await pubRow.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(fetchCalls.some((c) => c.url === "/api/oo-m0/call-tool" && c.body.name === "open_session" && c.body.arguments.surface === "public"));
+  const afterTxt = cardEl.allText();
+  assert.match(afterTxt, /受理新报修并创建待处理工单/);
+  assert.match(afterTxt, /查询当前可报修的在册商铺列表/);
+});

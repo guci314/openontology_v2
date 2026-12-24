@@ -877,6 +877,80 @@ def check_pim_gates(
                     }
                 )
 
+        # Projection Fidelity Oracle A: no declared Role with active allowed_actions may become a dead-end island in Mermaid business_process
+        try:
+            mm_bp = str((onto.to_mermaid() or {}).get("business_process") or "")
+            if mm_bp:
+                edge_srcs: set[str] = set()
+                for line in mm_bp.splitlines():
+                    m_edge = re.match(r"^\s*([A-Za-z0-9_]+)\s+(?:-->|-\.->|==>)", line)
+                    if m_edge:
+                        edge_srcs.add(m_edge.group(1))
+                wi_ent_names = {
+                    en for en, ec in onto.entities.items() if en == "WorkItem" or issubclass(ec, WorkItem)
+                }
+                for rname, rspec in onto.roles.items():
+                    if not rspec.sops:
+                        continue
+                    has_non_wi_act = any(
+                        (
+                            an in onto.actions
+                            and (
+                                onto.actions[an].entity_cls is None
+                                or onto.actions[an].entity_cls.__name__ not in wi_ent_names
+                            )
+                        )
+                        for an in rspec.allowed_actions
+                    )
+                    sop_nid = onto._mm_id("BP_SOP", rname)
+                    if has_non_wi_act and f"{sop_nid}[" in mm_bp and sop_nid not in edge_srcs:
+                        violations.append(
+                            {
+                                "gate": "Gate_Mermaid_Topology",
+                                "detail": (
+                                    f"岗位 {rname!r} 在业务流程图（business_process）中为断头孤岛（指引节点 {sop_nid} 出度为 0）。"
+                                    "请检查该岗位的 allowed_actions 是否与领域动作正确关联。"
+                                ),
+                            }
+                        )
+        except Exception:
+            pass
+
+        # Projection Fidelity Oracle B: Public Roles / Public Services with required Ref[T] should have a public readonly lookup path
+        if onto.public_roles:
+            has_public_ro_service = any(
+                ospec.public and ospec.readonly
+                for sspec in onto.public_services.values()
+                for ospec in sspec.operations.values()
+            )
+            if not has_public_ro_service:
+                for rname, rspec in sorted(onto.public_roles.items()):
+                    for aname in rspec.allowed_actions:
+                        aspec = onto.actions.get(aname)
+                        if aspec is None or aspec.params_model is None:
+                            continue
+                        missing_refs: list[str] = []
+                        for pname, finfo in aspec.params_model.model_fields.items():
+                            if not finfo.is_required():
+                                continue
+                            for meta in getattr(finfo, "metadata", ()) or ():
+                                tgt = getattr(meta, "target", None)
+                                if tgt is not None:
+                                    tn = tgt.__name__ if isinstance(tgt, type) else str(tgt)
+                                    if tn in onto.entities and tn != "WorkItem":
+                                        missing_refs.append(f"{pname} (Ref[{tn}])")
+                        if missing_refs:
+                            warnings.append(
+                                {
+                                    "gate": "Gate_Public_Ref_Reachability_Advisory",
+                                    "detail": (
+                                        f"公开岗位 {rname!r} 的动作 {aname!r} 依赖必填外键 {', '.join(missing_refs)}，"
+                                        "但当前本体未声明任何对外公开的只读查询服务（ServiceInterface @op(readonly=True)），"
+                                        "外部访客在公开服务台将无法查询合法编号。建议补充公开只读目录查询服务。"
+                                    ),
+                                }
+                            )
+
     else:
         warnings = []
 

@@ -3387,3 +3387,113 @@ test("Identity Switcher browseability: shows zero-actor roles directly, loads ta
   assert.ok(errEl, "expected visible warning when identity_directory fails");
   assert.match(errEl.textContent, /未能拉取完整岗位与人员名录/);
 });
+
+test("Tutorial 3 & 6 UI parity: Public Reception Portal (surface='public') & AI Digital Employee (🤖 数字员工) in Switcher", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "world_ops" && req.arguments.op === "identity_directory") {
+        return wrapToolResult({
+          switcher_mode: "directory",
+          roster: {
+            ontology: "park_repair",
+            ontology_label: "星光园区设施报修",
+            mode: "live",
+            world_id: "live",
+            internal_roles: [
+              {
+                role: "DispatcherRole",
+                role_label: "物业调度员",
+                surface: "role",
+                pool_pending: 1,
+                total_pending: 1,
+                actors: [
+                  { actor_id: "human:ldh", display_name: "刘德华", actor_type: "human", role: "DispatcherRole", role_label: "物业调度员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: false },
+                  { actor_id: "agent:xing", display_name: "小星·AI调度员", actor_type: "agent", role: "DispatcherRole", role_label: "物业调度员", surface: "role", rls_tags: {}, personal_pending: 1, is_default: false },
+                ],
+                default_actor: { actor_id: "m0:DispatcherRole", display_name: "物业调度员（通用视角）", actor_type: "human", role: "DispatcherRole", role_label: "物业调度员", surface: "role", rls_tags: {}, personal_pending: 0, is_default: true },
+              },
+            ],
+            public_portals: [
+              {
+                role: "ReceptionDeskRole",
+                role_label: "外部接待岗",
+                surface: "public",
+                pool_pending: 0,
+                total_pending: 0,
+                actors: [],
+                default_actor: { actor_id: "guest:ReceptionDeskRole", display_name: "外部接待岗（对外公开窗口）", actor_type: "human", role: "ReceptionDeskRole", role_label: "外部接待岗", surface: "public", rls_tags: {}, personal_pending: 0, is_default: true },
+              },
+            ],
+            external_organs: [],
+            has_public_portal: true,
+          },
+        });
+      }
+      if (req.name === "open_session" && req.arguments.surface === "public") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "role",
+            card_id: "card_pub_desk",
+            ontology: "park_repair",
+            session_id: "s_pub_1",
+            mode: "live",
+            clock_now: "2026-12-24T06:00:00Z",
+            actor: { actor_id: "guest:ReceptionDeskRole", display_name: "外部接待岗", role: "__public__", rls_tags: {} },
+            title: "星光园区设施报修 · 外部接待岗",
+            payload: {
+              role: { name: "外部接待岗", public: true, description: "对外接待窗口", sops: [{ name: "receive", trigger: "收到租户报修", instructions: "先查商铺再建单" }] },
+              inbox: { open_count: 0, items: [] },
+              shortcuts: {
+                write_ops: [{ name: "RepairService.create_ticket", description: "受理新报修并创建待处理工单" }],
+                readonly_ops: [{ service: "PublicParkPortalService", operation: "list_active_shops", description: "查询当前可报修的在册商铺列表" }],
+                entities: [],
+              },
+            },
+            interactions: [],
+          },
+        });
+      }
+      return wrapToolResult({ ok: true, data: {} });
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        { session_id: "s_disp", ontology: "park_repair", ontology_label: "星光园区设施报修", role: "DispatcherRole", role_label: "物业调度员", surface: "role", actor_id: "human:ldh", display_name: "刘德华", mode: "live", world_id: "live" },
+      ],
+      card: {
+        schema: "oo.card/v1", card_type: "role", card_id: "c_disp", ontology: "park_repair", session_id: "s_disp", mode: "live",
+        clock_now: "2026-12-24T06:00:00Z", actor: { actor_id: "human:ldh", display_name: "刘德华", role: "DispatcherRole", rls_tags: {} },
+        title: "物业调度员 · 上岗工作台", payload: { role: { name: "DispatcherRole", sops: [] }, inbox: { open_count: 0, items: [] }, shortcuts: { write_ops: [], readonly_ops: [], entities: [] } }, interactions: [],
+      },
+    })
+  );
+
+  // Open switcher popover -> verify 🤖 AI Digital Employee badge AND 对外公开窗口 section!
+  await root.querySelector('[data-oo-switcher-toggle="1"]').dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  const popText = root.querySelector('[data-oo-switcher-popover="1"]').textContent;
+  assert.match(popText, /🤖 小星·AI调度员/);
+  assert.match(popText, /数字员工/);
+  assert.match(popText, /对外公开窗口/);
+  assert.match(popText, /🌐 外部接待岗（对外公开窗口）/);
+
+  // Click Public Reception Desk -> activates open_session(surface='public', role='ReceptionDeskRole') and renders non-empty public card!
+  const pubRow = root.querySelector('[data-oo-switcher-item="guest:ReceptionDeskRole"]');
+  assert.ok(pubRow, "expected clickable public reception portal row in switcher");
+  await pubRow.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  const openPubCall = calls.find((c) => c.name === "open_session" && c.arguments.surface === "public");
+  assert.ok(openPubCall, "expected open_session call with surface='public'");
+  assert.equal(openPubCall.arguments.role, "ReceptionDeskRole");
+  assert.match(root.textContent, /受理新报修并创建待处理工单/);
+  assert.match(root.textContent, /查询当前可报修的在册商铺列表/);
+});

@@ -128,6 +128,8 @@ class M0SessionWorker:
 
         self.gateway: RuntimeGateway | None = None
         self.actor_display_name: str = ""
+        self._public_role_filter: str = ""
+        self._registered_actors_hint: list[dict[str, str]] = []
         self._preview_param_store: dict[str, dict[str, Any]] = {}
         if self.surface == "public":
             if not self.runtime.ontology.public_services and not self.runtime.ontology.public_roles:
@@ -136,10 +138,23 @@ class M0SessionWorker:
                     f"Ontology {self.runtime.ontology.name!r} exposes no public Service or public Role for surface='public'",
                     code="NO_PUBLIC_SURFACE",
                 )
+            if raw_role and raw_role != "__public__":
+                if raw_role not in self.runtime.ontology.public_roles:
+                    self.runtime.close()
+                    raise GovernanceViolationError(
+                        f"Role {raw_role!r} is not a declared public Role in ontology {self.runtime.ontology.name!r}. "
+                        f"Available public roles: {sorted(self.runtime.ontology.public_roles.keys())}.",
+                        code="PUBLIC_BOUNDARY_REQUIRED",
+                    )
+                self._public_role_filter = raw_role
             role = "__public__"
             actor_id = str(init_cfg.get("actor_id") or "ext:guest")
             rls_tags = {str(k): str(v) for k, v in dict(init_cfg.get("rls_tags") or {}).items()}
-            self.actor_display_name = "公众访客"
+            if self._public_role_filter:
+                pr_spec = self.runtime.ontology.public_roles[self._public_role_filter]
+                self.actor_display_name = self._display_label_from_doc(pr_spec.description, self._public_role_filter)
+            else:
+                self.actor_display_name = "公众访客"
             self.actor = Actor(actor_id=actor_id, role=role, rls_tags=rls_tags, unmasked=False)
             self.sdk = self.runtime.osdk(self.actor)
             self.gateway = RuntimeGateway(self.runtime, resolve_actor=lambda _ctx: self.actor)
@@ -226,6 +241,23 @@ class M0SessionWorker:
                 actor_id = raw_aid or f"m0:{role}"
                 if role != "admin" and role in self.runtime.ontology.roles:
                     self.actor_display_name = self._display_label_from_doc(self.runtime.ontology.roles[role].description, role)
+                if not raw_aid and role != "admin":
+                    try:
+                        existing = self.runtime.actors.list(
+                            target_name=role,
+                            target_kind="role",
+                            include_disabled=False,
+                        )
+                        self._registered_actors_hint = [
+                            {
+                                "actor_id": a.actor_id,
+                                "display_name": a.display_name,
+                                "actor_type": a.actor_type,
+                            }
+                            for a in existing
+                        ]
+                    except Exception:
+                        self._registered_actors_hint = []
             self.actor = Actor(actor_id=actor_id, role=role, rls_tags=rls_tags, unmasked=unmasked)
             self.sdk = self.runtime.osdk(self.actor)
 
@@ -488,6 +520,7 @@ class M0SessionWorker:
     def _public_surface_ops(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         write_ops: list[dict[str, Any]] = []
         readonly_ops: list[dict[str, Any]] = []
+        seen_write: set[str] = set()
         for sname, sspec in sorted(self.runtime.ontology.public_services.items()):
             for oname, ospec in sorted(sspec.operations.items()):
                 if not ospec.public:
@@ -505,6 +538,7 @@ class M0SessionWorker:
                 else:
                     aspec = self.runtime.ontology.actions.get(ospec.full_name)
                     if aspec is not None and self.runtime.ontology.is_role_allowed(self.actor.role, aspec):
+                        seen_write.add(ospec.full_name)
                         write_ops.append(
                             {
                                 "name": ospec.full_name,
@@ -513,6 +547,30 @@ class M0SessionWorker:
                                 "input_schema": ospec.input_schema(),
                             }
                         )
+        wi_types = self._work_item_types()
+        for rname, rspec in sorted(self.runtime.ontology.public_roles.items()):
+            if self._public_role_filter and rname != self._public_role_filter:
+                continue
+            for aname in rspec.allowed_actions:
+                if aname in seen_write:
+                    continue
+                aspec = self.runtime.ontology.actions.get(aname)
+                if aspec is None:
+                    continue
+                if aspec.entity_cls is not None and aspec.entity_cls.__name__ in wi_types:
+                    continue
+                if not self.runtime.ontology.is_role_allowed(rname, aspec, role_spec=rspec):
+                    continue
+                seen_write.add(aname)
+                write_ops.append(
+                    {
+                        "name": aname,
+                        "kind": "service_op" if aspec.service_cls is not None else "entity_action",
+                        "description": aspec.description or aname,
+                        "input_schema": self._enrich_action_schema(aspec.json_schema(), aspec),
+                        "public_role": rname,
+                    }
+                )
         return write_ops, readonly_ops
 
     def _display_label_from_doc(self, desc: str | None, fallback: str) -> str:
@@ -620,12 +678,34 @@ class M0SessionWorker:
             return self._build_mailbox_workbench_card()
         if self.surface == "public":
             write_ops, readonly_ops = self._public_surface_ops()
+            pub_sops: list[dict[str, str]] = []
+            pub_desc_parts: list[str] = []
+            for rname, rspec in sorted(self.runtime.ontology.public_roles.items()):
+                if self._public_role_filter and rname != self._public_role_filter:
+                    continue
+                if rspec.description:
+                    pub_desc_parts.append(rspec.description)
+                for s in rspec.sops:
+                    pub_sops.append(
+                        {
+                            "name": s.name,
+                            "trigger": s.trigger or "",
+                            "instructions": s.instructions or "",
+                        }
+                    )
+            portal_title = (
+                self.actor_display_name
+                if self._public_role_filter
+                else "公开服务台"
+            )
             role_info = {
-                "name": "公开服务台",
-                "description": "对外开放服务入口：可直接在下方填写参数发起查询或提交请求。",
+                "name": portal_title,
+                "description": "；".join(pub_desc_parts)
+                if pub_desc_parts
+                else "对外开放服务入口：可直接在下方填写参数发起查询或提交请求。",
                 "public": True,
                 "can_delegate_to": [],
-                "sops": [],
+                "sops": pub_sops,
             }
             card = build_role_card(
                 ontology=self.runtime.ontology.name,
@@ -641,7 +721,7 @@ class M0SessionWorker:
                 readonly_ops=readonly_ops,
                 entities=[],
             )
-            card["title"] = f"{self._ontology_display_label()} · 公开服务台"
+            card["title"] = f"{self._ontology_display_label()} · {portal_title}"
             return card
 
         role_spec = self.runtime.ontology.roles.get(self.actor.role)
@@ -1499,6 +1579,8 @@ class M0SessionWorker:
             "open_work_items_count": len(inbox),
             "clock_now": self.runtime.clock.now.isoformat(),
         }
+        if self._registered_actors_hint:
+            out["registered_actors_hint"] = list(self._registered_actors_hint)
         if self.emit_cards:
             out["card"] = self._build_role_workbench_card()
         return out
@@ -1632,6 +1714,8 @@ class M0SessionWorker:
             "readonly_services": readonly_services,
             "readonly_agents": readonly_agents,
         }
+        if self._registered_actors_hint:
+            out["registered_actors_hint"] = list(self._registered_actors_hint)
         if self.emit_cards:
             out["card"] = self._build_role_workbench_card()
         return out
@@ -1872,27 +1956,45 @@ class M0SessionWorker:
             requires_confirm=self._action_requires_confirm(aspec),
         )
 
-    def _assert_public_action_allowed(self, action_name: str) -> None:
+    def _assert_public_action_allowed(self, action_name: str) -> tuple[str, str, str]:
         if self.surface == "mailbox":
             raise PermissionDeniedError(
                 "Mailbox surface is ontology-unaware and cannot invoke domain @actions; use work_items only",
                 code="MAILBOX_SURFACE_ONTOLOGY_FORBIDDEN",
             )
         if self.surface != "public":
-            return
+            return ("internal", self.actor.role, action_name)
         aspec = self.runtime.ontology.actions.get(action_name)
-        if aspec is None or aspec.service_cls is None:
+        if aspec is None:
             raise GovernanceViolationError(
-                f"Action {action_name!r} is not a public Service @op and cannot be invoked on surface='public'",
+                f"Action {action_name!r} is not a public Service @op or public Role action and cannot be invoked on surface='public'",
                 code="PUBLIC_BOUNDARY_REQUIRED",
             )
-        svc_spec = self.runtime.ontology.services.get(aspec.service_cls.__name__)
-        op_spec = svc_spec.operations.get(aspec.method_name or "") if svc_spec else None
-        if svc_spec is None or not svc_spec.public or op_spec is None or not op_spec.public:
-            raise GovernanceViolationError(
-                f"Service operation {action_name!r} is private and cannot be invoked on surface='public'",
-                code="PUBLIC_BOUNDARY_REQUIRED",
-            )
+        if aspec.service_cls is not None:
+            svc_spec = self.runtime.ontology.services.get(aspec.service_cls.__name__)
+            op_spec = svc_spec.operations.get(aspec.method_name or "") if svc_spec else None
+            if svc_spec is not None and svc_spec.public and op_spec is not None and op_spec.public:
+                return ("service", aspec.service_cls.__name__, aspec.method_name or "")
+        wi_types = self._work_item_types()
+        if aspec.entity_cls is None or aspec.entity_cls.__name__ not in wi_types:
+            for rname, rspec in sorted(self.runtime.ontology.public_roles.items()):
+                if self._public_role_filter and rname != self._public_role_filter:
+                    continue
+                if action_name in rspec.allowed_actions and self.runtime.ontology.is_role_allowed(rname, aspec, role_spec=rspec):
+                    return ("public_role", rname, action_name)
+        raise GovernanceViolationError(
+            f"Action {action_name!r} is private and cannot be invoked on surface='public'",
+            code="PUBLIC_BOUNDARY_REQUIRED",
+        )
+
+    def _public_role_sdk(self, role_name: str) -> Any:
+        pub_actor = Actor(
+            actor_id=self.actor.actor_id,
+            role=role_name,
+            rls_tags=dict(self.actor.rls_tags),
+            unmasked=False,
+        )
+        return self.runtime.osdk(pub_actor)
 
     def invoke_action(self, params: Mapping[str, Any]) -> dict[str, Any]:
         action_name = str(params["action"])
@@ -1906,7 +2008,7 @@ class M0SessionWorker:
         if not expected_hash:
             action_params = self._fill_auto_id_params(action_name, action_params)
         try:
-            self._assert_public_action_allowed(action_name)
+            pub_kind, pub_target, pub_op = self._assert_public_action_allowed(action_name)
             if expected_hash:
                 actual_hash = compute_params_hash(action_name, action_params)
                 if str(expected_hash) != actual_hash:
@@ -1916,23 +2018,19 @@ class M0SessionWorker:
                     )
             before_n = len(self.runtime.dispatch_log)
             self._sync_live_clock(persist=True)
-            if self.surface == "public" and self.gateway is not None:
-                aspec_pub = self.runtime.ontology.actions.get(action_name)
-                assert aspec_pub is not None and aspec_pub.service_cls is not None
-                sname_pub = aspec_pub.service_cls.__name__
-                oname_pub = aspec_pub.method_name or ""
-                op_spec_pub = self.runtime.ontology.services[sname_pub].operations[oname_pub]
+            if self.surface == "public" and pub_kind == "service" and self.gateway is not None:
+                op_spec_pub = self.runtime.ontology.services[pub_target].operations[pub_op]
                 if op_spec_pub.is_webhook:
                     gw_res = self.gateway.deliver_webhook(
-                        sname_pub,
-                        oname_pub,
+                        pub_target,
+                        pub_op,
                         idempotency_key=params.get("idempotency_key"),
                         **action_params,
                     )
                 else:
                     gw_res = self.gateway.invoke_service(
-                        sname_pub,
-                        oname_pub,
+                        pub_target,
+                        pub_op,
                         expected_diff_hash=str(expected_diff_hash) if expected_diff_hash else None,
                         **action_params,
                     )
@@ -1945,6 +2043,25 @@ class M0SessionWorker:
                     "return_value": _json_safe(gw_res.result),
                     "diff": [],
                     "diff_hash": None,
+                    "staged_outbox": [],
+                }
+            elif self.surface == "public" and pub_kind == "public_role":
+                pub_sdk = self._public_role_sdk(pub_target)
+                res = pub_sdk.actions.invoke(
+                    action_name,
+                    expected_diff_hash=str(expected_diff_hash) if expected_diff_hash else None,
+                    **action_params,
+                )
+                res_run_id = res.run_id
+                res_diff_hash = res.diff_hash
+                res_staged_outbox = list(res.staged_outbox or ())
+                # Encapsulate internal entity raw diffs on surface='public'
+                result_dict = {
+                    "action": action_name,
+                    "run_id": res_run_id,
+                    "return_value": _json_safe(res.return_value),
+                    "diff": [],
+                    "diff_hash": res_diff_hash,
                     "staged_outbox": [],
                 }
             else:
@@ -2035,9 +2152,12 @@ class M0SessionWorker:
         raw_user_params = dict(action_params)
         action_params = self._fill_auto_id_params(action_name, action_params)
         try:
-            self._assert_public_action_allowed(action_name)
+            pub_kind, pub_target, _pub_op = self._assert_public_action_allowed(action_name)
             self._sync_live_clock(persist=False)
-            res = self.sdk.actions.dry_run(action_name, **action_params)
+            if self.surface == "public" and pub_kind == "public_role":
+                res = self._public_role_sdk(pub_target).actions.dry_run(action_name, **action_params)
+            else:
+                res = self.sdk.actions.dry_run(action_name, **action_params)
         except Exception as exc:
             if self.emit_cards:
                 setattr(exc, "_oo_card", self._build_rejected_service_card(action_name, raw_user_params, exc))

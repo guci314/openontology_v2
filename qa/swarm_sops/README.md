@@ -21,7 +21,7 @@
 | `planner` | 场景设计师 | 产品与业务压力剧本 | [planner.md](./planner.md) |
 | `eval-domain` | 领域建模客户裁判 | 严格黑盒（建模 + 真渲染 Mermaid + 脑内仿真） | [eval-domain.md](./eval-domain.md) |
 | `eval-fde` | 企业系统集成裁判 | 严格黑盒（接线 + 真 HTTP/同步/故障注入） | [eval-fde.md](./eval-fde.md) |
-| `eval-ops` | 一线操作员易用性裁判 | 严格黑盒（真浏览器四卡片 + 截图时间线） | [eval-ops.md](./eval-ops.md) |
+| `eval-ops` | 一线操作员易用性裁判（**双界面并发**：`eval-ops-agy` Antigravity MCP Apps × `eval-ops-dsh` DSH 右侧边栏并行验证） | 严格黑盒（真浏览器四卡片 + 截图时间线） | [eval-ops.md](./eval-ops.md) |
 | `eval-code` | 静态代码与架构审计裁判 | 白盒只读（安全 / 并发 / 红线 / 代码洁癖） | [eval-code.md](./eval-code.md) |
 | `meta-auditor` | 盲区质询官 | 独立元审计（审裁判漏测/感官/证据 + SOP 棘轮） | [meta-auditor.md](./meta-auditor.md) |
 | `generator` | M2 研发实现者 | 仅按拍板落地 M2 + TDD + 严守防泄题纪律 | [generator.md](./generator.md) |

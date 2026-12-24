@@ -2466,8 +2466,8 @@ class DomainModule:
     def service(self, cls: type[Service] | None = None) -> Any:
         return self._ontology.service(cls, module=self.name)
 
-    def role(self, cls: type[Role] | None = None) -> Any:
-        return self._ontology.role(cls, module=self.name)
+    def role(self, cls: type[Role] | None = None, *, public: bool | None = None) -> Any:
+        return self._ontology.role(cls, public=public, module=self.name)
 
     def action(
         self,
@@ -2810,10 +2810,18 @@ class Ontology:
 
         return _register(cls) if cls is not None else _register
 
-    def role(self, cls: type[Role] | None = None, *, module: str | None = None) -> Any:
+    def role(
+        self,
+        cls: type[Role] | None = None,
+        *,
+        public: bool | None = None,
+        module: str | None = None,
+    ) -> Any:
         def _register(role_cls: type[Role]) -> type[Role]:
             if not (isinstance(role_cls, type) and issubclass(role_cls, Role)):
                 raise TypeError(f"@ontology.role requires a Role subclass, got {role_cls!r}")
+            if public is not None:
+                role_cls.public = bool(public)
             spec = role_cls.compile_spec()
             self.roles[spec.name] = spec
             eff_mod = self._ensure_module(module)
