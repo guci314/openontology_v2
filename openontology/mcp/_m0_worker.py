@@ -323,6 +323,7 @@ class M0SessionWorker:
             lbl = self._display_label_from_doc(asp.description, an)
             out.setdefault(f"organ:{an.lower()}_01", lbl)
             out.setdefault(f"mailbox:{an}", lbl)
+            out.setdefault(f"agent_ext:{an}", lbl)
         if self.actor_display_name:
             out.setdefault(self.actor.actor_id, self.actor_display_name)
         return out
@@ -370,6 +371,15 @@ class M0SessionWorker:
                     merged = by_field.setdefault(fn, {})
                     for k, v in cl.items():
                         merged.setdefault(str(k), str(v))
+        # Standard horizontal protocol universal fallbacks (currency & attestation standing)
+        for k, v in (("CNY", "人民币"), ("USD", "美元"), ("EUR", "欧元"), ("HKD", "港币")):
+            by_field.setdefault("currency", {}).setdefault(k, v)
+        for k, v in (
+            ("good_standing", "正常存续"), ("under_audit", "稽查观察中"), ("abnormal", "经营异常"),
+            ("sanctioned", "失信惩戒中"), ("blacklisted", "严重违法失信"), ("revoked", "已吊销"),
+            ("deregistered", "已注销"), ("cancelled", "已注销"), ("unregistered", "未登记"),
+        ):
+            by_field.setdefault("standing", {}).setdefault(k, v)
         return by_field
 
     def _all_flat_field_labels(self) -> dict[str, str]:
@@ -481,17 +491,15 @@ class M0SessionWorker:
             return self._display_label_from_doc(desc, raw)
         return raw
 
-    _NON_PERSON_NAME_KEYS = frozenset({
-        "entity_name", "file_name", "doc_name", "item_name", "company_name", "org_name",
-        "account_name", "bank_name", "project_name", "department_name", "group_name",
-        "service_name", "role_name", "display_name", "full_name", "short_name",
-        "first_name", "last_name", "user_name",
+    _PERSON_ASSIGNEE_NAME_KEYS = frozenset({
+        "assignee_name", "handler_name", "operator_name", "technician_name", "worker_name",
+        "reviewer_name", "dispatcher_name", "inspector_name", "auditor_name",
+        "specialist_name", "doctor_name", "engineer_name", "officer_name", "executor_name",
     })
 
     @classmethod
     def _is_person_name_key(cls, key: str) -> bool:
-        low = str(key or "").strip().lower()
-        return low.endswith("_name") and low not in cls._NON_PERSON_NAME_KEYS
+        return str(key or "").strip().lower() in cls._PERSON_ASSIGNEE_NAME_KEYS
 
     def _actor_name_to_id_map(self) -> dict[str, str]:
         try:
@@ -609,16 +617,23 @@ class M0SessionWorker:
         write_ops: list[dict[str, Any]] = []
         readonly_ops: list[dict[str, Any]] = []
         seen_write: set[str] = set()
+        # When an ontology declares a dedicated human-facing public portal/role alongside B2B
+        # machine-to-machine federation protocol providers (sspec.implements), hide federation
+        # protocol ops from the anonymous human web portal (they remain 100% live on Gateway/Bus).
+        has_human_public_surface = bool(self.runtime.ontology.public_roles) or any(
+            (not sspec.implements)
+            and any(op.public and not op.is_webhook and not getattr(op, "ui_hidden", False) for op in sspec.operations.values())
+            for sspec in self.runtime.ontology.public_services.values()
+        )
         for sname, sspec in sorted(self.runtime.ontology.public_services.items()):
+            if has_human_public_surface and sspec.implements:
+                continue
             for oname, ospec in sorted(sspec.operations.items()):
-                if not ospec.public:
-                    continue
-                # SECURITY (P0): Machine-to-machine @webhook callbacks MUST NEVER be exposed as
-                # interactive buttons on the public self-service portal! They are strictly server-to-server
-                # signed HTTP callbacks via RuntimeGateway.deliver_webhook().
-                if ospec.is_webhook:
+                if not ospec.public or ospec.is_webhook or getattr(ospec, "ui_hidden", False):
                     continue
                 if ospec.readonly:
+                    if ospec.roles and not self.runtime.ontology.is_service_op_allowed(self.actor.role, sspec, ospec):
+                        continue
                     readonly_ops.append(
                         {
                             "service": sname,
@@ -918,7 +933,7 @@ class M0SessionWorker:
         for sname, sspec in sorted(self.runtime.ontology.services.items()):
             svc_lbl = self._display_label_from_doc(sspec.description, sname)
             for oname, ospec in sorted(sspec.operations.items()):
-                if not ospec.readonly:
+                if not ospec.readonly or getattr(ospec, "ui_hidden", False):
                     continue
                 if not self.runtime.ontology.is_service_op_allowed(self.actor.role, sspec, ospec, role_spec=role_spec):
                     continue
@@ -930,7 +945,7 @@ class M0SessionWorker:
                         "display_label": self._display_label_from_doc(ospec.description, f"{svc_lbl}·{oname}"),
                         "kind": "internal_service",
                         "description": ospec.description,
-                        "input_schema": ospec.input_schema(),
+                        "input_schema": self._enrich_readonly_schema(ospec.input_schema()),
                     }
                 )
         for sname, sspec in sorted(self.runtime.ontology.service_interfaces.items()):
@@ -951,7 +966,7 @@ class M0SessionWorker:
                             "display_label": self._display_label_from_doc(ospec.description, f"{svc_lbl}·{oname}"),
                             "kind": "external_service",
                             "description": ospec.description,
-                            "input_schema": ospec.input_schema(),
+                            "input_schema": self._enrich_readonly_schema(ospec.input_schema()),
                         }
                     )
 
@@ -993,7 +1008,12 @@ class M0SessionWorker:
                     init_states = [next(iter(transitions))]
                 st_field = ecls.__oo_status_field__
                 st_lbl_map = getattr(ecls, "__oo_state_labels__", {}) or {}
-                cand_states = [s for s in transitions if transitions.get(s) and s not in ("active", "normal", "enabled")]
+                cand_states = [
+                    s
+                    for s in transitions
+                    if transitions.get(s)
+                    and str(s).lower() not in ("active", "normal", "enabled", "effective", "approved", "published", "good_standing")
+                ]
                 picked = [s for s in init_states if s in cand_states] + [s for s in cand_states if s not in init_states]
                 for wf_st in picked:
                     try:
@@ -1302,11 +1322,21 @@ class M0SessionWorker:
                                 sr["_receipt_summary"] = ""
                 tables.append({
                     "entity_type": child_name, "label": self._entity_display_label(child_cls),
-                    "ref_field": fname, "primary_key_field": child_cls.primary_key_name(),
+                    "ref_field": fname, "ref_field_label": str(fmeta.description or "").strip() or fname,
+                    "primary_key_field": child_cls.primary_key_name(),
                     "columns": child_cols, "rows": safe_rows, "count": len(safe_rows),
                     "ref_labels": child_ref_labels, "state_labels": dict(getattr(child_cls, "__oo_state_labels__", {}) or {}),
                 })
-        tables.sort(key=lambda t: (0 if t["count"] > 0 else 1, t["entity_type"]))
+        # Disambiguate tab labels when the same child entity has multiple Ref fields pointing here
+        ent_tab_counts: dict[str, int] = {}
+        for t in tables:
+            ent_tab_counts[t["entity_type"]] = ent_tab_counts.get(t["entity_type"], 0) + 1
+        for t in tables:
+            if ent_tab_counts.get(t["entity_type"], 0) > 1:
+                flbl = str(t.get("ref_field_label") or t.get("ref_field") or "").strip()
+                if flbl:
+                    t["label"] = f"{t['label']}（{flbl}）"
+        tables.sort(key=lambda t: (0 if t["count"] > 0 else 1, t["entity_type"], t["ref_field"]))
         return tables
 
     def _collect_work_item_receipts(self, actual_cls: type[Any], pk_val: Any) -> list[dict[str, Any]]:
@@ -1552,8 +1582,9 @@ class M0SessionWorker:
         if status not in ("OPEN", "IN_PROGRESS"):
             return None, extras
 
+        to_target_disp = self._role_labels_map().get(to_target, to_target)
         notice = (
-            f"当前协作待办已指派给「{to_target}」处理，本岗位无权直接开工、完成或驳回；"
+            f"当前协作待办已指派给「{to_target_disp}」处理，本岗位无权直接开工、完成或驳回；"
             "请返回关联业务单据操作，或等待对方回传。"
         )
         if self.mode == "sandbox" and to_target in self.runtime.ontology.agent_interfaces and item_id:
@@ -1562,7 +1593,7 @@ class M0SessionWorker:
                 extras.append(
                     CardActionIntent(
                         id=f"sim_start_{item_id}",
-                        label=f"🧪 沙盘模拟「{to_target}」接单开工",
+                        label=f"🧪 沙盘模拟「{to_target_disp}」接单开工",
                         style="secondary",
                         execution=CardExecution(
                             tool="work_items",
@@ -1979,9 +2010,14 @@ class M0SessionWorker:
                     entity_labels=self._entity_labels_map(),
                     state_labels=getattr(actual_cls, "__oo_state_labels__", None),
                     role_labels=self._role_labels_map(),
+                    actor_labels=self._actor_labels_map(),
                     unmasked=self.actor.unmasked,
                 )
             else:
+                tbl_specs = self._entity_field_specs(target_cls)
+                if issubclass(target_cls, WorkItem):
+                    wi_hide = {"reply_role", "operation", "from_role", "to_target", "assignee_actor_id", "payload", "result_payload", "rls_scope"}
+                    tbl_specs = {k: v for k, v in tbl_specs.items() if k not in wi_hide}
                 out_q["card"] = build_entity_table_card(
                     ontology=self.runtime.ontology.name,
                     ontology_label=self._ontology_display_label(),
@@ -1991,7 +2027,7 @@ class M0SessionWorker:
                     actor=self._card_actor(),
                     entity_type=target_name,
                     primary_key_field=target_cls.primary_key_name(),
-                    field_specs=self._entity_field_specs(target_cls),
+                    field_specs=tbl_specs,
                     rows=items,
                     applied_filters=where,
                     limit=limit,
@@ -2005,6 +2041,7 @@ class M0SessionWorker:
                     entity_label=self._entity_display_label(target_cls),
                     state_labels=getattr(target_cls, "__oo_state_labels__", None),
                     role_labels=self._role_labels_map(),
+                    actor_labels=self._actor_labels_map(),
                     unmasked=self.actor.unmasked,
                 )
         return out_q
@@ -2020,7 +2057,9 @@ class M0SessionWorker:
             "masked_fields": self._all_masked,
             "unmasked": self.actor.unmasked if unmasked is None else unmasked,
             "role_labels": self._role_labels_map(),
+            "actor_labels": self._actor_labels_map(),
             "state_labels": self._all_state_labels_map(),
+            "return_choice_labels": self._all_flat_choice_labels(),
         }
 
     def _build_rejected_service_card(
@@ -2378,6 +2417,7 @@ class M0SessionWorker:
                     entity_labels=self._entity_labels_map(),
                     state_labels=getattr(actual_cls, "__oo_state_labels__", None),
                     role_labels=self._role_labels_map(),
+                    actor_labels=self._actor_labels_map(),
                     ontology_label=self._ontology_display_label(),
                     unmasked=self.actor.unmasked,
                 )
@@ -2560,7 +2600,7 @@ class M0SessionWorker:
         def _enrich_ro_schema(raw_s: Mapping[str, Any] | None) -> dict[str, Any] | None:
             if not isinstance(raw_s, Mapping):
                 return None
-            sc = json.loads(json.dumps(raw_s))
+            sc = self._enrich_readonly_schema(raw_s)
             props = sc.get("properties")
             if isinstance(props, dict):
                 flat_lbls = self._all_flat_field_labels()
@@ -2663,7 +2703,6 @@ class M0SessionWorker:
                 params=svc_params,
                 return_value=safe_out,
                 return_field_labels=ret_field_labels,
-                return_choice_labels=self._all_flat_choice_labels(),
                 input_schema=in_schema,
             )
         return resp

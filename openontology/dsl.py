@@ -43,6 +43,7 @@ from typing import (
 )
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model
+from .objectives import ObjectiveSpec, collect_role_objectives
 
 from .errors import GovernanceViolationError, InvariantError, PermissionDeniedError, SideChannelViolationError
 from .stereotypes import (
@@ -1412,6 +1413,13 @@ def _compile_params_model(
                         elif isinstance(meta_item, FieldSpec):
                             if meta_item.description:
                                 field_meta_kwargs.setdefault("description", meta_item.description)
+                            if meta_item.choices or meta_item.choice_labels:
+                                jse = dict(field_meta_kwargs.get("json_schema_extra") or {})
+                                if meta_item.choices:
+                                    jse["enum"] = list(meta_item.choices)
+                                if meta_item.choice_labels:
+                                    jse["x-oo-choice-labels"] = dict(meta_item.choice_labels)
+                                field_meta_kwargs["json_schema_extra"] = jse
                         else:
                             t_val = getattr(meta_item, "title", None)
                             d_val = getattr(meta_item, "description", None)
@@ -1796,6 +1804,7 @@ class RoleSpec:
     allowed_actions: tuple[str, ...]
     can_delegate_to: tuple[str, ...]
     sops: tuple[SopSpec, ...]
+    objectives: tuple[ObjectiveSpec, ...] = ()
     public: bool = False
     implements: tuple[str, ...] = ()
     protocol: str = "a2a/v1"
@@ -1983,6 +1992,7 @@ class Role:
             allowed_actions=tuple(dict.fromkeys(resolved_actions)),
             can_delegate_to=tuple(dict.fromkeys(delegates)),
             sops=tuple(sops),
+            objectives=collect_role_objectives(cls),
             public=is_public,
             implements=implements_names,
             protocol=protocol,
@@ -4129,6 +4139,10 @@ class Ontology:
                             "instructions": s.instructions,
                         }
                         for s in rspec.sops
+                    ],
+                    "objectives": [
+                        {"name": o.name, "goal": o.goal, "metric": o.metric, "mode": o.mode, "instructions": o.instructions}
+                        for o in rspec.objectives
                     ],
                 }
                 for rname, rspec in self.roles.items()

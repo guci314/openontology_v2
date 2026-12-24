@@ -190,7 +190,7 @@ def test_workitem_card_filters_non_target_actions_and_gates_sandbox_simulation(t
         assert "DispatchWorkOrder.start" not in avail_names
         assert "DispatchWorkOrder.complete" not in avail_names
         assert "DispatchWorkOrder.reject" not in avail_names
-        assert "FieldTechnicianOrgan" in wi_card["payload"]["notice"]
+        assert "外勤维修工终端" in wi_card["payload"]["notice"]
 
         # Sandbox mode offers sandbox simulation interactions and executes them cleanly
         sim_ops = {i["execution"]["params"].get("op") for i in wi_card["interactions"] if i.get("execution")}
@@ -773,3 +773,46 @@ def test_cross_worker_live_clock_monotonic_sync_and_generic_timestamp_diff_hash(
         )
     ]
     assert compute_diff_hash(d1) != compute_diff_hash(d3)
+
+
+def test_cn_authorities_m0_platform_ratchets(tmp_path: Path) -> None:
+    """Ratchet all shared M0 platform fixes surfaced by cn_aic_samr / cn_tax_authority / cn_clearing_settlement."""
+    from openontology.mcp._m0_worker import M0SessionWorker
+    from openontology.mcp.cards import _clean_actor_label
+
+    # 1. _clean_actor_label strips agent_ext: cleanly
+    assert _clean_actor_label("agent_ext:TaxpayerTerminal", "", {"TaxpayerTerminal": "纳税人终端"}) == "纳税人终端"
+
+    # 2. _is_person_name_key never hijacks business text fields like enterprise_name / legal_rep_name
+    assert M0SessionWorker._is_person_name_key("technician_name") is True
+    assert M0SessionWorker._is_person_name_key("assignee_name") is True
+    assert M0SessionWorker._is_person_name_key("enterprise_name") is False
+    assert M0SessionWorker._is_person_name_key("legal_rep_name") is False
+    assert M0SessionWorker._is_person_name_key("taxpayer_name") is False
+
+    # 3. Human public portal hides B2B federation protocol providers (sspec.implements) when dedicated PublicPortal exists
+    clearing_rt = str(REPO_ROOT / "examples" / "cn_clearing_settlement" / "runtime" / "cn_clearing_settlement_runtime.py")
+    srv = create_m0_mcp_server()
+    try:
+        pub = srv.call_tool(
+            "open_session",
+            {"runtime_module": clearing_rt, "surface": "public", "db_path": str(tmp_path / "clr.sqlite3")},
+        )
+        assert pub["ok"] is True
+        pub_card = pub["data"]["card"]["payload"]
+        ro_svcs = {op["service"] for op in pub_card["shortcuts"]["readonly_ops"]}
+        wr_names = {op["name"] for op in pub_card["shortcuts"]["write_ops"]}
+        assert "PublicClearingPortal" in ro_svcs
+        assert "StdClearingHouseService" not in ro_svcs
+        assert not any(n.startswith("StdClearingHouseService.") for n in wr_names)
+    finally:
+        srv.session_manager.close_all()  # type: ignore[attr-defined]
+
+    # 4. friendly_error never corrupts decimals/percents/single-letter grades when substituting state labels
+    from openontology.mcp._m0_worker_helpers import friendly_error
+
+    _, msg = friendly_error(
+        ValueError("已开红票 0.00 元，税率 0%，不合法税率 0.17，禁止恢复 A/B 级（当前状态 SUSPENDED）"),
+        state_labels={"0": "0%", "0.00": "0%", "A": "A级优秀", "B": "B级良好", "SUSPENDED": "已暂停"},
+    )
+    assert "0.00 元" in msg and "0%" in msg and "0%%" not in msg and "0.17" in msg and "A/B 级" in msg and "已暂停" in msg

@@ -173,7 +173,7 @@ html, body {
 
 .oo-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(155px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));
   gap: 8px;
   min-width: 0;
 }
@@ -183,6 +183,13 @@ html, body {
   border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));
   border-radius: 7px;
   background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));
+}
+
+.oo-kv-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
 }
 
 .oo-kv-k {
@@ -237,8 +244,18 @@ html, body {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   scrollbar-gutter: stable;
+  scrollbar-width: thin;
   border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));
   border-radius: 7px;
+}
+
+.oo-table-wrap::-webkit-scrollbar {
+  height: 7px;
+}
+
+.oo-table-wrap::-webkit-scrollbar-thumb {
+  background: var(--color-border-primary, rgba(128, 128, 128, 0.42));
+  border-radius: 4px;
 }
 
 .oo-table {

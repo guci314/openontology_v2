@@ -402,7 +402,14 @@ def friendly_error(
                 r_zh = r_zh.replace(en, zh)
             return raw_code, f"参数校验未通过：{row_pfx}「{flbl}」{r_zh}。"
     if any("\u4e00" <= ch <= "\u9fff" for ch in raw_msg):
-        st_map = {str(k): str(v) for k, v in (state_labels or {}).items() if v and str(k) != str(v)}
+        st_map = {
+            str(k): str(v)
+            for k, v in (state_labels or {}).items()
+            if v
+            and str(k) != str(v)
+            and len(str(k)) >= 3
+            and re.match(r"^[A-Za-z][A-Za-z0-9_]*$", str(k))
+        }
         if st_map:
             pat = "|".join(re.escape(k) for k in sorted(st_map, key=len, reverse=True))
             raw_msg = re.sub(rf"(?<![a-zA-Z0-9_])({pat})(?![a-zA-Z0-9_])", lambda m: st_map[m.group(1)], raw_msg)

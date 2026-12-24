@@ -948,7 +948,7 @@ class M0SessionManager:
                 ref_surface = str(ref_rec.init_cfg.get("surface") or "role")
                 if ref_surface == "public":
                     raise PermissionDeniedError(
-                        "Cannot inherit runtime configuration from a public session",
+                        "无法从对外公开服务台会话继承内部岗位运行态配置，请先在任意内部岗位或外部终端页签切换身份",
                         code="PEER_SESSION_FORBIDDEN",
                     )
                 params = params.model_copy(

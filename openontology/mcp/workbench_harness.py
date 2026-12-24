@@ -63,7 +63,7 @@ WORKBENCH_HOST_HTML = """<!doctype html>
   }
   .tab-btn.active { background: rgba(9,105,218,0.14); border-color: var(--accent); font-weight: 700; }
   .spacer { margin-left: auto; }
-  .layout { max-width: 1120px; margin: 14px auto; padding: 0 14px 40px; display: flex; flex-direction: column; gap: 12px; }
+  .layout { max-width: 1380px; margin: 14px auto; padding: 0 14px 40px; display: flex; flex-direction: column; gap: 12px; }
   .card-host { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px; }
   iframe { width: 100%; min-height: 540px; border: none; display: block; background: transparent; }
   .chat-log { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }

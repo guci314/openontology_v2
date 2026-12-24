@@ -1811,7 +1811,7 @@ export function createM0CardController({ root, doc, bridge }) {
         rHead.appendChild(el("span", "", rTitle));
         if (latest.item_id) rHead.appendChild(el("span", "oo-badge", latest.item_id));
         box.appendChild(rHead);
-        const rKv = el("div", "oo-kv");
+        const rKv = el("div", "oo-kv oo-kv-badges");
         if (Array.isArray(latest.fields) && latest.fields.length > 0) {
           for (const rf of latest.fields) {
             rKv.appendChild(el("span", "oo-badge", `${formatFieldLabel(rf.key, rf.label)}：${formatValue(rf.value, rf.key)}`));
@@ -1832,6 +1832,22 @@ export function createM0CardController({ root, doc, bridge }) {
       body.appendChild(el("div", "oo-sec-title", "详细信息"));
       const grid = el("div", "oo-grid");
       const entLabels = p.entity_labels && typeof p.entity_labels === "object" ? p.entity_labels : {};
+      const detailRoleLabels = p.role_labels && typeof p.role_labels === "object" ? p.role_labels : {};
+      const detailActorLabels = p.actor_labels && typeof p.actor_labels === "object" ? p.actor_labels : {};
+      const mapActorOrRole = (fname, rawV) => {
+        if (typeof rawV !== "string" || !rawV) return null;
+        if (fname === "from_role" || fname === "reply_role" || fname === "to_target") {
+          return formatRoleLabel(rawV, detailRoleLabels);
+        }
+        if (Object.prototype.hasOwnProperty.call(detailActorLabels, rawV)) {
+          return String(detailActorLabels[rawV]);
+        }
+        if (/^(?:human|organ|agent_ext|mailbox|m0):/.test(rawV)) {
+          const tail = rawV.split(":")[1] || rawV;
+          return formatRoleLabel(tail, detailRoleLabels);
+        }
+        return null;
+      };
       const detailFields = Array.isArray(p.fields) ? p.fields : [];
       const amtTotalField = detailFields.find((f) => f.name === "amount_total");
       const amtTotalNum = amtTotalField ? _extractNumericAmount(amtTotalField.value) : null;
@@ -1859,15 +1875,18 @@ export function createM0CardController({ root, doc, bridge }) {
           (p.fsm && p.fsm.current) ||
           ((Array.isArray(p.fields) && p.fields.find((x) => x && x.name === "status")?.value) || "");
         const sbSync = formatSandboxSyncDisplay(card.mode, f.name, f.value, entStatusVal);
+        const mappedAR = !f.masked ? mapActorOrRole(f.name, f.value) : null;
         const valDisplay = sbSync
           ? sbSync.text
           : f.display_value
             ? String(f.display_value)
-            : f.choice_labels && f.value !== null && f.value !== undefined && f.choice_labels[String(f.value)]
-              ? String(f.choice_labels[String(f.value)])
-              : ENUM_VALUE_FIELDS.has(f.name) && typeof f.value === "string"
-                ? formatStatus(f.value, p.state_labels)
-                : formatValue(f.value, f.name, fLabel);
+            : mappedAR
+              ? mappedAR
+              : f.choice_labels && f.value !== null && f.value !== undefined && f.choice_labels[String(f.value)]
+                ? String(f.choice_labels[String(f.value)])
+                : ENUM_VALUE_FIELDS.has(f.name) && typeof f.value === "string"
+                  ? formatStatus(f.value, p.state_labels)
+                  : formatValue(f.value, f.name, fLabel);
         const vDiv = el("div", "oo-kv-v");
         const pillCls = sbSync ? sbSync.pillCls : semanticPillClass(f.name, f.value);
         if (pillCls) vDiv.appendChild(el("span", pillCls, valDisplay));
@@ -1987,14 +2006,17 @@ export function createM0CardController({ root, doc, bridge }) {
                 !c.masked && tRefLabels[c.name] && rawV !== null && rawV !== undefined
                   ? tRefLabels[c.name][String(rawV)]
                   : null;
+              const mappedChildAR = !c.masked ? mapActorOrRole(c.name, rawV) : null;
               const tStateLabels = t.state_labels && typeof t.state_labels === "object" ? t.state_labels : p.state_labels;
               const txt = mappedRef
                 ? mappedRef
-                : c.choice_labels && rawV !== null && rawV !== undefined && c.choice_labels[String(rawV)]
-                  ? String(c.choice_labels[String(rawV)])
-                  : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string"
-                    ? formatStatus(rawV, tStateLabels)
-                    : formatValue(rawV, c.name, c.label || "");
+                : mappedChildAR
+                  ? mappedChildAR
+                  : c.choice_labels && rawV !== null && rawV !== undefined && c.choice_labels[String(rawV)]
+                    ? String(c.choice_labels[String(rawV)])
+                    : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string"
+                      ? formatStatus(rawV, tStateLabels)
+                      : formatValue(rawV, c.name, c.label || "");
               const td = el("td", txt.length > 28 ? "oo-cell-wrap" : "");
               const pillCls = !mappedRef ? semanticPillClass(c.name, rawV) : "";
               if (pillCls) td.appendChild(el("span", pillCls, txt));
@@ -2185,19 +2207,33 @@ export function createM0CardController({ root, doc, bridge }) {
           );
         });
       }
+      const tblRoleLabels = p.role_labels && typeof p.role_labels === "object" ? p.role_labels : {};
+      const tblActorLabels = p.actor_labels && typeof p.actor_labels === "object" ? p.actor_labels : {};
       for (const c of cols) {
         const rawV = r[c.name];
         const mappedRef =
           !c.masked && refLabels[c.name] && rawV !== null && rawV !== undefined
             ? refLabels[c.name][String(rawV)]
             : null;
+        const mappedTblAR =
+          !c.masked && typeof rawV === "string" && rawV
+            ? (c.name === "from_role" || c.name === "reply_role" || c.name === "to_target"
+                ? formatRoleLabel(rawV, tblRoleLabels)
+                : Object.prototype.hasOwnProperty.call(tblActorLabels, rawV)
+                  ? String(tblActorLabels[rawV])
+                  : /^(?:human|organ|agent_ext|mailbox|m0):/.test(rawV)
+                    ? formatRoleLabel(rawV.split(":")[1] || rawV, tblRoleLabels)
+                    : null)
+            : null;
         const txt = mappedRef
           ? mappedRef
-          : c.choice_labels && rawV !== null && rawV !== undefined && c.choice_labels[String(rawV)]
-            ? String(c.choice_labels[String(rawV)])
-            : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string"
-              ? formatStatus(rawV, p.state_labels)
-              : formatValue(rawV, c.name, c.label || "");
+          : mappedTblAR
+            ? mappedTblAR
+            : c.choice_labels && rawV !== null && rawV !== undefined && c.choice_labels[String(rawV)]
+              ? String(c.choice_labels[String(rawV)])
+              : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string"
+                ? formatStatus(rawV, p.state_labels)
+                : formatValue(rawV, c.name, c.label || "");
         const td = el("td", txt.length > 28 ? "oo-cell-wrap" : "");
         const pillCls = !mappedRef ? semanticPillClass(c.name, rawV) : "";
         if (pillCls) td.appendChild(el("span", pillCls, txt));
@@ -2399,6 +2435,7 @@ export function createM0CardController({ root, doc, bridge }) {
         body.appendChild(wrapTbl);
       } else if (typeof p.return_value === "object" && !Array.isArray(p.return_value)) {
         const scalarEntries = [];
+        const nestedObjEntries = [];
         const tableEntries = [];
         for (const [k, v] of Object.entries(p.return_value)) {
           if (
@@ -2407,6 +2444,8 @@ export function createM0CardController({ root, doc, bridge }) {
             v.every((it) => it && typeof it === "object" && !Array.isArray(it))
           ) {
             tableEntries.push([k, v]);
+          } else if (v && typeof v === "object" && !Array.isArray(v)) {
+            nestedObjEntries.push([k, v]);
           } else {
             scalarEntries.push([k, v]);
           }
@@ -2424,6 +2463,21 @@ export function createM0CardController({ root, doc, bridge }) {
             grid.appendChild(kv);
           }
           body.appendChild(grid);
+        }
+        for (const [ok, objVal] of nestedObjEntries) {
+          const entries = Object.entries(objVal).filter(([, ov]) => ov !== null && ov !== undefined && ov !== "");
+          if (entries.length === 0) continue;
+          const secLbl = retFieldLabels[ok] || formatFieldLabel(ok);
+          body.appendChild(el("div", "oo-sec-title", secLbl));
+          const subGrid = el("div", "oo-grid");
+          for (const [sk, sv] of entries) {
+            const kv = el("div", "oo-kv");
+            const sLbl = retFieldLabels[sk] || formatFieldLabel(sk);
+            kv.appendChild(el("div", "oo-kv-k", sLbl));
+            kv.appendChild(el("div", "oo-kv-v", formatReturnCell(sk, sv, sLbl)));
+            subGrid.appendChild(kv);
+          }
+          body.appendChild(subGrid);
         }
         for (const [tk, rows] of tableEntries) {
           const secLbl = retFieldLabels[tk] || formatFieldLabel(tk);
@@ -2492,7 +2546,7 @@ export function createM0CardController({ root, doc, bridge }) {
         obBox.appendChild(obHead);
         if (ob.params && typeof ob.params === "object" && Object.keys(ob.params).length > 0) {
           const obParamLabels = ob.param_labels && typeof ob.param_labels === "object" ? ob.param_labels : {};
-          const kv = el("div", "oo-kv");
+          const kv = el("div", "oo-kv oo-kv-badges");
           for (const [pk, pv] of Object.entries(ob.params)) {
             if (pv === null || pv === undefined || pv === "") continue;
             if (hasIdemHead && pk === "idempotency_key") continue;
@@ -2513,7 +2567,7 @@ export function createM0CardController({ root, doc, bridge }) {
               const more = pv.length > 5 ? ` 等共 ${pv.length} 行` : "";
               kv.appendChild(el("span", "oo-badge", `${pLbl}：${lineStrs.join("；")}${more}`));
             } else {
-              kv.appendChild(el("span", "oo-badge", `${pLbl}：${formatValue(pv, pk, pLbl)}`));
+              kv.appendChild(el("span", "oo-badge", `${pLbl}：${formatReturnCell(pk, pv, pLbl)}`));
             }
           }
           if (kv.children.length > 0) obBox.appendChild(kv);
@@ -2567,11 +2621,23 @@ export function createM0CardController({ root, doc, bridge }) {
               ? d.state_labels
               : svcStateLabels;
           const dFieldChoices = d.choice_labels && d.choice_labels[ch.field] ? d.choice_labels[ch.field] : null;
+          const svcActorLabels = p.actor_labels && typeof p.actor_labels === "object" ? p.actor_labels : {};
           const fmtDiffVal = (raw) => {
             if (dFieldChoices && raw !== null && raw !== undefined && dFieldChoices[String(raw)]) {
               return String(dFieldChoices[String(raw)]);
             }
             if (ch.field === "status") return formatStatus(raw, dStateLabels);
+            if (typeof raw === "string" && raw) {
+              if (ch.field === "from_role" || ch.field === "reply_role" || ch.field === "to_target") {
+                return formatRoleLabel(raw, roleLabels);
+              }
+              if (Object.prototype.hasOwnProperty.call(svcActorLabels, raw)) {
+                return String(svcActorLabels[raw]);
+              }
+              if (/^(?:human|organ|agent_ext|mailbox|m0):/.test(raw)) {
+                return formatRoleLabel(raw.split(":")[1] || raw, roleLabels);
+              }
+            }
             return formatValue(raw, ch.field, dispField);
           };
           const beforeStr = fmtDiffVal(ch.before);

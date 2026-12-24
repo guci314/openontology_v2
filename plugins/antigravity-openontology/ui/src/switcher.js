@@ -535,21 +535,31 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
     }
 
     const worldEntries = [];
-    const seenWorlds = new Set();
+    const worldEntryMap = new Map();
     for (const s of ontoSessions) {
       const wid = s.world_id || (s.mode === "sandbox" ? `sb_${String(s.session_id || "").slice(-6)}` : "live");
-      if (!seenWorlds.has(wid)) {
-        seenWorlds.add(wid);
-        worldEntries.push({
+      const isPub = String(s.surface || "") === "public";
+      if (!worldEntryMap.has(wid)) {
+        const entry = {
           world_id: wid,
           mode: s.mode === "sandbox" ? "sandbox" : "live",
           label: worldDisplayLabel(wid, s.mode, sbMap),
-          peerSessionId: s.session_id,
+          peerSessionId: isPub ? "" : s.session_id,
           runtimeModule: s.runtime_module || "",
           dbPath: s.db_path || "",
-        });
+        };
+        worldEntryMap.set(wid, entry);
+        worldEntries.push(entry);
+      } else {
+        const entry = worldEntryMap.get(wid);
+        if (!entry.peerSessionId && !isPub) {
+          entry.peerSessionId = s.session_id;
+          if (!entry.runtimeModule && s.runtime_module) entry.runtimeModule = s.runtime_module;
+          if (!entry.dbPath && s.db_path) entry.dbPath = s.db_path;
+        }
       }
     }
+    const seenWorlds = new Set(worldEntryMap.keys());
     if (worldEntries.length > 0 && !seenWorlds.has(ui.selectedWorldId)) {
       ui.selectedWorldId = seenWorlds.has(activeWorldId) ? activeWorldId : worldEntries[0].world_id;
     }

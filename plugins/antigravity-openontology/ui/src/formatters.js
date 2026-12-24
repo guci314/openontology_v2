@@ -552,7 +552,10 @@ export function buildSyncMessage(card) {
   const ontoDisplay = card.ontology_label || p.ontology_label || card.ontology || "当前业务";
   const scope = `${ontoDisplay} · ${roleDisplay}`;
   const phase = p.phase || "";
-  const targetName = (p.target && p.target.name) || card.title || "当前操作";
+  const targetName =
+    p.target && p.target.name
+      ? formatActionLabel(p.target.name, p.target.description || "")
+      : card.title || "当前操作";
 
   if (p.error || phase === "rejected") {
     const code = (p.error && p.error.code) || "RULE_REJECTED";

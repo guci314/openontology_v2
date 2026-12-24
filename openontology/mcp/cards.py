@@ -129,7 +129,7 @@ def _clean_actor_label(actor_id: str, display_name: str = "", role_labels: Mappi
     if raw.startswith("agent:"):
         tail = raw.split(":", 1)[1]
         return f"{r_lbls.get(tail, tail)}（智能助手）"
-    for pfx in ("m0:", "human:", "organ:", "mailbox:"):
+    for pfx in ("m0:", "human:", "organ:", "mailbox:", "agent_ext:"):
         if raw.startswith(pfx):
             tail = raw.split(":", 1)[1]
             return str(r_lbls.get(tail, tail))
@@ -575,6 +575,7 @@ def build_entity_detail_card(
     state_labels: Mapping[str, str] | None = None,
     work_item_receipts: Sequence[Mapping[str, Any]] = (),
     role_labels: Mapping[str, str] | None = None,
+    actor_labels: Mapping[str, str] | None = None,
     ontology_label: str = "",
     unmasked: bool = False,
 ) -> dict[str, Any]:
@@ -655,6 +656,7 @@ def build_entity_detail_card(
         "view": "detail",
         "ontology_label": ontology_label,
         "role_labels": dict(role_labels or {}),
+        "actor_labels": dict(actor_labels or {}),
         "entity_labels": dict(entity_labels or {}),
         "entity_type": actual_type,
         "entity_label": disp_entity,
@@ -712,6 +714,7 @@ def build_entity_table_card(
     entity_label: str = "",
     state_labels: Mapping[str, str] | None = None,
     role_labels: Mapping[str, str] | None = None,
+    actor_labels: Mapping[str, str] | None = None,
     ontology_label: str = "",
     unmasked: bool = False,
 ) -> dict[str, Any]:
@@ -761,6 +764,7 @@ def build_entity_table_card(
         "view": "table",
         "ontology_label": ontology_label,
         "role_labels": dict(role_labels or {}),
+        "actor_labels": dict(actor_labels or {}),
         "entity_type": entity_type,
         "entity_label": disp_entity,
         "primary_key_field": primary_key_field,
@@ -948,6 +952,7 @@ def build_service_card(
     return_field_labels: Mapping[str, str] | None = None,
     return_choice_labels: Mapping[str, Mapping[str, str]] | None = None,
     role_labels: Mapping[str, str] | None = None,
+    actor_labels: Mapping[str, str] | None = None,
     ontology_label: str = "",
     diff_hash: str | None = None,
     staged_outbox: Sequence[Mapping[str, Any]] = (),
@@ -1132,6 +1137,7 @@ def build_service_card(
             "phase": phase,
             "ontology_label": ontology_label,
             "role_labels": dict(role_labels or {}),
+            "actor_labels": dict(actor_labels or {}),
             "state_labels": dict(state_labels or {}),
             "requires_confirm": bool(requires_confirm),
             "target": {
