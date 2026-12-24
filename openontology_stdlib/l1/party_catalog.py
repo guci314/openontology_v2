@@ -38,7 +38,7 @@ mod_catalog = party_catalog.module(
 _PARTY_ROLES = ("customer", "supplier", "carrier", "both")
 
 
-@mod_catalog.entity(kind="master")
+@mod_catalog.entity(kind="master", archetype="party")
 class AccountingEntity(Entity):
     """法人核算主体档案：界定集团多法人财务核算边界与本位币。"""
 
@@ -59,7 +59,7 @@ class AccountingEntity(Entity):
         self.status = "archived"
 
 
-@mod_catalog.entity(kind="master")
+@mod_catalog.entity(kind="master", archetype="party")
 class BusinessParty(Entity):
     """往来主体档案：统一管理客户、供应商与第三方承运方基础资料。"""
 
@@ -95,7 +95,7 @@ class BusinessParty(Entity):
         self.status = "archived"
 
 
-@mod_catalog.entity(kind="master")
+@mod_catalog.entity(kind="master", archetype="spec")
 class CatalogItem(Entity):
     """标准商品与服务目录：统一维护计量单位、成本价、指导售价与最低控价红线。"""
 
@@ -141,7 +141,7 @@ class CatalogItem(Entity):
         self.status = "archived"
 
 
-@mod_catalog.entity(kind="master")
+@mod_catalog.entity(kind="master", archetype="asset")
 class StorageSite(Entity):
     """作业仓库与库位档案：支持按组织分域隔离。"""
 

@@ -104,7 +104,7 @@ class GlManualApprovalWorkItem(WorkItem):
     entry_id: str = field(index=True, description="记账凭证号")
 
 
-@mod_r2r.entity(kind="master")
+@mod_r2r.entity(kind="master", archetype="policy")
 class FiscalPeriod(Entity):
     """标准会计期间：单向不可逆关账状态机（open -> closing -> closed），关账后严禁过账与红冲。"""
 

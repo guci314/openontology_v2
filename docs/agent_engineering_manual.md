@@ -269,7 +269,7 @@ base = compose_ontology(
 # 3. 继承标准底座，仅声明本企业专属的扩展实体、字段或特批红线
 onto = Ontology("acme_coldchain_erp", description="星光冷链企业级进销存", extends=(base,))
 
-@onto.entity(kind="master")
+@onto.entity(kind="master", archetype="spec")
 class ColdChainSkuProfile(Entity):
     """企业专属冷链属性伴生档案（1:1 挂载于标准商品主数据）。"""
     sku_code: str = field(primary_key=True, description="商品编码")
@@ -282,6 +282,8 @@ def check_vp_threshold(tx: ReadContext) -> None:
         if po.status == "approved" and po.total_amount > Decimal("50000") and "副总特批" not in po.remark:
             raise InvariantError(f"采购单 {po.po_id} 超过 5 万元须附副总特批号", code="VP_APPROVAL_OVER_50K")
 ```
+
+> **两层正交构造型提示（RFC-0004 §5.1.1）**：`kind` 保持极简三类（`master` / `document` / `ledger`）驱动工作台与 Mermaid；主数据实体可按需追加 `archetype="party" | "spec" | "asset" | "policy"`（区分制度主体、抽象理念/品目 `ResourceType`、具体物理实体与规则标准），具体实体或库存批次台账可通过 `satisfies=CatalogItem` 显式声明对抽象理念的满足关系，并经 `check_pim_gates` 的 `Gate_Stereotype_Satisfies_Target` 自动验真。
 
 #### 1.4 Builder 验真工具链（`openontology_builder` MCP，一律传绝对路径）
 1. `check_pim_gates(module_path)`：覆盖 Gate 1–7、FSM 活性与边可达性、`Gate3_PIM_Sync_Pollution_Advisory`、`Gate_Ledger_Invariant_Advisory`、**`Gate_Mermaid_Topology`（禁止任何活跃岗位在业务图中出度为 0）**、**`Gate_Public_Ref_Reachability_Advisory`（公开岗必填 `Ref[T]` 须配公开只读目录查询）**。

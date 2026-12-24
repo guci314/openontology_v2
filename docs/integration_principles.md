@@ -135,6 +135,19 @@ flowchart LR
 
 跨世界模型协作的核心前提是**各自保持数据主权独立**——任何组织不得直接读写对端底层数据库，也不得将内部自增 ID 或数据库 UUID 当作跨组织通用主键。
 
+### 4.0 理论前提：个体同一性（`party` / `asset`）vs 理念家族相似（`spec`）与满足关系
+
+在设计主数据对齐算法前，必须先区分主数据的两类本质对象（对应 [RFC-0004 §5.1.1](rfc_m2_pim_purity_and_scale.md) 的主数据语义子类 `archetype`）：
+
+1. **具体个体（`party` 制度主体 / `asset` 物理实体）——解决「同一性（$a = b$）」**：
+   - 法人公司、自然人、银行账户、特定车架号车辆、特定序列号仪器具有**绝对的时空或法律唯一性**。跨企业对齐要回答的是“我账本里的 A 和你账本里的 B 是不是现实中的**同一个体**”，必须锚定权威公共标识（USCC、身份证/证件号、VIN、IMEI）或物理轨迹，严禁靠语义相近模糊合并。
+2. **抽象理念与规格（`spec`，对应 REA `ResourceType`）——解决「家族相似 + 规格满足（Similarity & Satisfiability）」**：
+   - 销售订单、采购合同与生产 BOM 指向的往往不是某件具体物理实物，而是抽象的商品/物料/服务理念（如“耐高温防静电工业手套”“304 不锈钢六角螺栓 M8×20”）。两家自治企业的理念目录之间通常不存在严格集合相等，而只存在维特根斯坦意义上的**家族相似**与参数蕴含——由语义向量召回候选，再经硬排异规格约束（型号/尺寸/剂量/单位）与交互澄清完成商业口径对齐。
+3. **实体 → 理念的满足关系（`satisfies` / 履约坍塌）**：
+   - 物理个体（`asset`）与同质批次存货（`ledger`）通过显式 `satisfies` 关系满足一个或多个 `spec` 理念。商业承诺层面向 `spec` 达成契约，物流发运与制造领料在履约节点将 `spec` 坍塌到具体 `asset` 或批次 `ledger` 完成交付。
+
+> **架构推论**：同一套两级坍塌机制贯穿了整个开放社会——上游由**边界接待员**把外部模糊自然语言坍塌为本端确定的 `spec` / `party` 主数据；下游由**物流与制造履约动作**把商业合同里的 `spec` 坍塌为实际交割的物理 `asset` 或批次库存。
+
 ### 4.1 为什么严禁单独使用语义向量距离自动合并主数据
 
 嵌入向量距离（归一化后的 L2 欧氏距离与余弦距离单调等价：$\|u - v\|_2^2 = 2(1 - \cos(u, v))$）适合表达“语义相似”，但**语义高度相近绝不等价于物理世界中的同一个实体**：
@@ -267,5 +280,5 @@ sequenceDiagram
 | **6 套标准水平协议包 + 协议族收编 + 第 7 套对齐子协议 + 进程内/HTTP 零信任联邦 + SemVer 门禁** | **已完整落地** | [protocols.py](../openontology/protocols.py)、[contracts.py](../openontology/federation/contracts.py)、[standard_packs.py](../openontology/federation/standard_packs.py)、[bus.py](../openontology/federation/bus.py)、[http_transport.py](../openontology/federation/http_transport.py)、[registry.py](../openontology/federation/registry.py) | 5 套交易/交割/清算/劳务/财税包已标注 `family="rea_exchange"`，`proto-attestation` 与 `proto-entity-alignment` 标注 `family="general"` |
 | **L0 三条物理守恒律 + ADICO 制度宪章 + 虚拟社会引擎 + L2 中国最小社会默认包 `cn_minimal_society`** | **已完整落地** | [physics.py](../openontology/federation/physics.py)、[charter.py](../openontology/federation/charter.py)、[society.py](../openontology/federation/society.py)、[society_v2.py](../openontology_stdlib/society_v2.py)、[cn_minimal_society.py](../openontology_stdlib/cn_minimal_society.py) | 已含 GB 32100 18 位 USCC 核验、CNY 担保清算与越权扣划拦截、中国增值税与 10 年电子归档规则及只读国标码表，支持零 PIM 改动生产切真 |
 | **强类型 REA/A2A 零信任协商与语义坍缩闸门（`collapse_rea_proposal` + `CounterpartyAdapter`）** | **已完整落地** | [protocols.py](../openontology/protocols.py)、[adapters.py](../openontology/runtime/adapters.py#L1161-L1350) | 强制校验双边对偶数量、阻断内部主键/私密字段泄露与中英文提示词注入，并向下兼容旧版字典调用 |
-| **边界交互式实体接地与 4 原语双边主数据对齐子协议（向量召回 + 硬排异护栏 + 双向 Echo-Check 写 `Crosswalk`）** | **已完整落地** | [entity_alignment.py](../openontology/federation/entity_alignment.py)、[test_integration_principles_impl.py](../tests/test_integration_principles_impl.py) | 默认内置零依赖 L2 归一化字符 n-gram 嵌入器并支持热插拔外部向量模型；严禁跨法人/规格/剂量误并，确认后按对端隔离写入本地 SQLite `Crosswalk` |
+| **边界交互式实体接地与 4 原语双边主数据对齐子协议（向量召回 + 硬排异护栏 + 双向 Echo-Check 写 `Crosswalk`）** | **已完整落地** | [entity_alignment.py](../openontology/federation/entity_alignment.py)、[stereotypes.py](../openontology/stereotypes.py)、[test_integration_principles_impl.py](../tests/test_integration_principles_impl.py) | 已挂接 `party`/`spec`/`asset`/`policy` 主数据语义子类与 `satisfies` 满足关系元数据；默认内置零依赖 L2 归一化字符 n-gram 嵌入器并支持热插拔外部向量模型；严禁跨法人/规格/剂量误并，确认后按对端隔离写入本地 SQLite `Crosswalk` |
 | **千万级规模化拼图（分层发现目录、可验证信誉、托管仲裁协议、PKI/VC 离线验真）** | **架构预留（Roadmap）** | 尚无生产级实现 | 随多节点真实生产联邦推进按阶段演进，暂不阻塞单企业与小规模多企业落地 |

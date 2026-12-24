@@ -58,7 +58,7 @@ def _get_or_init_stock(tx: TxContext, site_id: str, sku_code: str) -> "SiteStock
     return bal
 
 
-@mod_inv.entity(kind="ledger")
+@mod_inv.entity(kind="ledger", satisfies=CatalogItem)
 class SiteStockBalance(Entity):
     """分仓库存守恒台账：按仓库与商品维度维护现存量与预占量。"""
 

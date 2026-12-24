@@ -45,38 +45,21 @@ from typing import (
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model
 
 from .errors import GovernanceViolationError, InvariantError, PermissionDeniedError, SideChannelViolationError
+from .stereotypes import (
+    AlignmentStrategy,
+    EntityKind,
+    LEDGER_NUMERIC_FIELD_TOKENS as _LEDGER_NUMERIC_FIELD_TOKENS,
+    MASTER_LIFECYCLE_STATES as _MASTER_LIFECYCLE_STATES,
+    MasterArchetype,
+    VALID_ENTITY_KINDS as _VALID_ENTITY_KINDS,
+    VALID_MASTER_ARCHETYPES as _VALID_MASTER_ARCHETYPES,
+    infer_entity_kind,
+    master_alignment_strategy,
+    normalize_entity_stereotype,
+)
 
 _UNSET = object()
 TEntity = TypeVar("TEntity", bound="Entity")
-EntityKind = Literal["master", "document", "ledger"]
-_VALID_ENTITY_KINDS: frozenset[str] = frozenset({"master", "document", "ledger"})
-_MASTER_LIFECYCLE_STATES: frozenset[str] = frozenset(
-    {
-        "active",
-        "enabled",
-        "inactive",
-        "disabled",
-        "suspended",
-        "blacklisted",
-        "archived",
-        "discontinued",
-        "retired",
-        "obsolete",
-        "frozen",
-        "maintenance",
-    }
-)
-_LEDGER_NUMERIC_FIELD_TOKENS: tuple[str, ...] = (
-    "balance",
-    "available",
-    "used_",
-    "limit",
-    "stock",
-    "inventory",
-    "quota",
-    "credit",
-    "reserve",
-)
 
 
 def _to_snake_case(name: str) -> str:
@@ -2460,8 +2443,10 @@ class DomainModule:
         cls: type[Entity] | None = None,
         *,
         kind: EntityKind | None = None,
+        archetype: MasterArchetype | None = None,
+        satisfies: type[Entity] | str | Sequence[type[Entity] | str] | None = None,
     ) -> Any:
-        return self._ontology.entity(cls, kind=kind, module=self.name)
+        return self._ontology.entity(cls, kind=kind, archetype=archetype, satisfies=satisfies, module=self.name)
 
     def service(self, cls: type[Service] | None = None) -> Any:
         return self._ontology.service(cls, module=self.name)
@@ -2525,60 +2510,6 @@ class DomainModule:
         return self._ontology.use(contract_cls, trust=trust, alias=alias)
 
 
-def infer_entity_kind(onto: "Ontology", entity_name: str) -> EntityKind | None:
-    """Resolve explicit ``EntityKind`` or infer a zero-breaking fallback archetype (RFC-0004).
-
-    * ``WorkItem`` subclasses return ``None`` (first-class async collaboration envelopes).
-    * Explicit ``@onto.entity(kind=...)`` declarations ALWAYS take precedence.
-    """
-    ecls = onto.entities.get(entity_name)
-    if ecls is None or issubclass(ecls, WorkItem):
-        return None
-    explicit = onto.entity_kinds.get(entity_name)
-    if explicit is not None:
-        return explicit
-
-    non_wi = {k: v for k, v in onto.entities.items() if not issubclass(v, WorkItem)}
-    trans = ecls.__oo_transitions__ or {}
-    if trans:
-        states = set(trans.keys()) | {d for dsts in trans.values() for d in dsts}
-        if states and states <= _MASTER_LIFECYCLE_STATES:
-            return "master"
-        return "document"
-
-    # Count distinct non-WorkItem entities pointing to this entity via Ref[T]
-    incoming_refs = sum(
-        1
-        for other_name, other_cls in non_wi.items()
-        if other_name != entity_name and entity_name in other_cls.__oo_refs__.values()
-    )
-    own_fields = ecls.__oo_fields__
-    has_ledger_numeric = any(
-        fm.base_type in (Decimal, float, int)
-        and any(tok in fname.lower() for tok in _LEDGER_NUMERIC_FIELD_TOKENS)
-        for fname, fm in own_fields.items()
-    )
-    # Subordinate line-item entities point to a parent stateful document and have 0 incoming refs
-    points_to_stateful_doc = any(
-        tgt in non_wi
-        and bool(non_wi[tgt].__oo_transitions__)
-        and not (
-            (set(non_wi[tgt].__oo_transitions__.keys()) | {d for ds in non_wi[tgt].__oo_transitions__.values() for d in ds})
-            <= _MASTER_LIFECYCLE_STATES
-        )
-        for tgt in ecls.__oo_refs__.values()
-    )
-    if points_to_stateful_doc and incoming_refs == 0:
-        return "document"
-    if has_ledger_numeric and incoming_refs == 0:
-        return "ledger"
-    if incoming_refs >= 2:
-        return "master"
-    if incoming_refs >= 1 and not has_ledger_numeric:
-        return "master"
-    return "document"
-
-
 class Ontology:
     """Pure PIM domain ontology container (RFC-0002 clean metamodel + RFC-0004 archetypes/modules/flows)."""
 
@@ -2598,6 +2529,8 @@ class Ontology:
         self._module_handles: dict[str, DomainModule] = {}
         self.flows: dict[str, FlowSpec] = {}
         self.entity_kinds: dict[str, EntityKind] = {}
+        self.entity_archetypes: dict[str, MasterArchetype] = {}
+        self.entity_satisfies: dict[str, tuple[str, ...]] = {}
         self.entity_modules: dict[str, str] = {}
         self.service_modules: dict[str, str] = {}
         self.role_modules: dict[str, str] = {}
@@ -2651,6 +2584,10 @@ class Ontology:
             self.flows.setdefault(k, v)
         for k, v in parent.entity_kinds.items():
             self.entity_kinds.setdefault(k, v)
+        for k, v in parent.entity_archetypes.items():
+            self.entity_archetypes.setdefault(k, v)
+        for k, v in parent.entity_satisfies.items():
+            self.entity_satisfies.setdefault(k, v)
         for k, v in parent.entity_modules.items():
             self.entity_modules.setdefault(k, v)
         for k, v in parent.service_modules.items():
@@ -2721,6 +2658,14 @@ class Ontology:
         """Return explicit or deterministically inferred ``EntityKind`` for an entity."""
         return infer_entity_kind(self, entity_name)
 
+    def resolve_entity_archetype(self, entity_name: str) -> MasterArchetype | None:
+        """Return declared master-data ontological archetype (``party``/``spec``/``asset``/``policy``)."""
+        return self.entity_archetypes.get(entity_name)
+
+    def resolve_entity_satisfies(self, entity_name: str) -> tuple[str, ...]:
+        """Return target ``spec`` entity names declared via ``satisfies=...``."""
+        return self.entity_satisfies.get(entity_name, ())
+
     def _ensure_module(self, module: str | None) -> str | None:
         if module is None:
             return None
@@ -2744,11 +2689,17 @@ class Ontology:
         cls: type[Entity] | None = None,
         *,
         kind: EntityKind | None = None,
+        archetype: MasterArchetype | None = None,
+        satisfies: type[Entity] | str | Sequence[type[Entity] | str] | None = None,
         module: str | None = None,
     ) -> Any:
         if kind is not None and kind not in _VALID_ENTITY_KINDS:
             raise ValueError(
                 f"@ontology.entity(kind=...) must be one of {sorted(_VALID_ENTITY_KINDS)}, got {kind!r}"
+            )
+        if archetype is not None and archetype not in _VALID_MASTER_ARCHETYPES:
+            raise ValueError(
+                f"@ontology.entity(archetype=...) must be one of {sorted(_VALID_MASTER_ARCHETYPES)}, got {archetype!r}"
             )
 
         def _register(entity_cls: type[Entity]) -> type[Entity]:
@@ -2758,13 +2709,20 @@ class Ontology:
                 and getattr(entity_cls, "__oo_concrete__", False)
             ):
                 raise TypeError(f"@ontology.entity requires a concrete Entity subclass, got {entity_cls!r}")
-            if kind is not None and issubclass(entity_cls, WorkItem):
-                raise ValueError(
-                    f"WorkItem subclass {entity_cls.__name__!r} is already an async collaboration envelope and cannot declare kind={kind!r}"
-                )
+            eff_kind, eff_arch, sat_targets = normalize_entity_stereotype(
+                kind=kind,
+                archetype=archetype,
+                satisfies=satisfies,
+                entity_name=entity_cls.__name__,
+                is_work_item=issubclass(entity_cls, WorkItem),
+            )
             self.entities[entity_cls.__name__] = entity_cls
-            if kind is not None:
-                self.entity_kinds[entity_cls.__name__] = kind
+            if eff_kind is not None:
+                self.entity_kinds[entity_cls.__name__] = eff_kind
+            if eff_arch is not None:
+                self.entity_archetypes[entity_cls.__name__] = eff_arch
+            if sat_targets:
+                self.entity_satisfies[entity_cls.__name__] = sat_targets
             eff_mod = self._ensure_module(module)
             if eff_mod is not None:
                 self.entity_modules[entity_cls.__name__] = eff_mod
@@ -4093,6 +4051,9 @@ class Ontology:
                     "parent": ecls.__oo_parent_entity__.__name__ if ecls.__oo_parent_entity__ else None,
                     "kind": self.resolve_entity_kind(ename),
                     "kind_explicit": ename in self.entity_kinds,
+                    "archetype": self.entity_archetypes.get(ename),
+                    "alignment_strategy": master_alignment_strategy(self.entity_archetypes.get(ename)),
+                    "satisfies": list(self.entity_satisfies.get(ename, ())),
                     "module": self.entity_modules.get(ename),
                     "refs": dict(ecls.__oo_refs__),
                     "ref_where": {

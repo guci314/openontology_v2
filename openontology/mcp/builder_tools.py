@@ -847,6 +847,13 @@ def check_pim_gates(
                             ),
                         }
                     )
+        # RFC-0004 §5.1.1 Two-layer stereotype satisfies validation
+        from ..stereotypes import validate_satisfies_relations
+
+        sat_viols, sat_warns = validate_satisfies_relations(onto)
+        violations.extend(sat_viols)
+        warnings.extend(sat_warns)
+
         # RFC-0004 FlowSpec Reference Advisory: catch typos in onto.flow(entities=..., work_items=..., roles=...)
         for fname, fspec in onto.flows.items():
             bad_ents = [e for e in fspec.entities if e not in onto.entities]

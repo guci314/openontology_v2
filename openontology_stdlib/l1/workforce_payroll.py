@@ -49,7 +49,7 @@ mod_payroll = workforce_payroll.module(
 )
 
 
-@mod_payroll.entity(kind="master")
+@mod_payroll.entity(kind="master", archetype="policy")
 class EmploymentContract(Entity):
     """标准用工合同：约定劳动者主体、工种技能与法定小时工资率。"""
 

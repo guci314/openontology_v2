@@ -49,7 +49,7 @@ mod_crm = crm_pipeline.module(
 )
 
 
-@mod_crm.entity(kind="master")
+@mod_crm.entity(kind="master", archetype="party")
 class CrmAccount(Entity):
     """标准 CRM 客户账户档案：连接往来主体与法人核算边界。"""
 

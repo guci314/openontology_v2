@@ -50,7 +50,7 @@ mod_h2r = org_authority.module(
 )
 
 
-@mod_h2r.entity(kind="master")
+@mod_h2r.entity(kind="master", archetype="party")
 class OrgDepartment(Entity):
     """标准企业部门组织节点：支持多级上下级归属并受 DAG 无环与同法人硬红线保护。"""
 
@@ -107,7 +107,7 @@ class OrgDepartment(Entity):
         self.status = "archived"
 
 
-@mod_h2r.entity(kind="master")
+@mod_h2r.entity(kind="master", archetype="spec")
 class JobPosition(Entity):
     """标准岗位定编档案：绑定归属部门、系统业务角色与审批金额上限。"""
 
@@ -138,7 +138,7 @@ class JobPosition(Entity):
         self.status = "archived"
 
 
-@mod_h2r.entity(kind="master")
+@mod_h2r.entity(kind="master", archetype="party")
 class EmployeeRecord(Entity):
     """标准员工主数据档案：覆盖入职、转正调岗、停职与离职同事务自动收权闭环。"""
 

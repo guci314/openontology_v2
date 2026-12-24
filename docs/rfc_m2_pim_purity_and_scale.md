@@ -266,6 +266,40 @@ class WarehouseStock(Entity):
 3. 无自身 FSM 且被多个交易动作修改数值字段（或被 `@invariant` 校验非负/上限）→ 推断为 `ledger`；
 4. 其余含多态生命周期的业务对象 → 推断为 `document`。
 
+#### 5.1.1 两层正交构造型：主数据语义子类（`archetype`）与满足关系（`satisfies`）
+
+顶层 `kind`（`master` / `document` / `ledger`）面向前端工作台折叠、蓝图分层与状态机门禁，**永久保持极简 3 类**，避免给一线业务用户与领域建模师增加认知负担。
+
+但在跨企业集成、主数据同一性算法与 REA 价值交换中，主数据（`kind="master"`）内部存在本质的本体论分界——**具体个体（有严格时空/法律同一性）** 与 **抽象理念/规格（无物理个体同一性，跨企业仅存在家族相似与规格蕴含）** 绝不可混为一谈。因此，M2 在 `master` 之下引入第二层完全可选、向后兼容的正交构造型 **`archetype`** 与显式满足关系 **`satisfies`**：
+
+```python
+MasterArchetype = Literal["party", "spec", "asset", "policy"]
+
+@mod_catalog.entity(kind="master", archetype="party")
+class BusinessParty(Entity): ...          # 制度主体：权威同一性（信用代码/证件号）
+
+@mod_catalog.entity(kind="master", archetype="spec")
+class CatalogItem(Entity): ...            # 理念/品目（REA ResourceType）：家族相似 + 规格谓词
+
+@mod_catalog.entity(kind="master", archetype="asset", satisfies=CatalogItem)
+class SerializedDevice(Entity): ...       # 单件物理实体（REA EconomicResource）：物理同一性，满足 spec
+
+@mod_inv.entity(kind="ledger", satisfies=CatalogItem)
+class SiteStockBalance(Entity): ...       # 同质批次/分仓库存物理载体：按库位+数量满足 spec
+```
+
+| 主数据语义子类（`archetype`） | 本体论本质与 REA 对应 | 跨世界对齐策略（`alignment_strategy`） | 典型企业对象 |
+| :--- | :--- | :--- | :--- |
+| **`party`**（制度主体） | 社会/法律建构的自治个体（REA `Agent`） | **`authoritative_identity`**（权威公共编码精确同一） | 法人主体、往来公司、自然人员工、部门、银行/监管机构 |
+| **`spec`**（理念 / 品目） | 抽象类型/规格条件（REA `ResourceType`） | **`family_resemblance`**（语义向量家族相似 + 属性谓词排异） | 商品 SKU、物料规格、服务品目、工艺配方 BOM、岗位定编 |
+| **`asset`**（物理实体 / 载体） | 具时空唯一性的物理个体（REA `EconomicResource`） | **`physical_identity`**（序列号/车架号/物理坐标准确同一） | 序列化仪器设备、车辆、房产、仓库场地、特定机台 |
+| **`policy`**（规则与标准） | 制度条款、费率与版本化约束 | **`versioned_rule`**（生效区间与版本口径对齐） | 会计期间、用工合同标准、价目表、质检国标、股权名册 |
+
+**三条核心设计边界（防止过度哲学化踩坑）**：
+1. **承诺/计划层 vs 履约/事件层（而非按部门一刀切）**：销售/采购/BOM **大多**指向 `spec`（买 100 台某型号手机、按配方计划领料），但在二手房/唯一设备/特定机台预约场景下也可直接指向唯一 `asset`；真正从 `spec` 向 `asset`（或同质批次 `ledger`）坍塌的时刻发生在**拣货分配、序列号绑定、发运交割与完工入库**等物理履约节点。
+2. **单件实体与同质批次双轨覆盖**：`satisfies` 既可声明在单件物理实体（`kind="master", archetype="asset"`）上，也可声明在同质批次/库存台账载体（`kind="ledger"`）上，且支持一对多（同一物理个体可同时满足多个规格理念，或随质检降级切换所满足的理念）。
+3. **编译期护栏**：仅 `kind="master"` 可声明 `archetype`（传 `archetype` 且省略 `kind` 时自动归入 `kind="master"`）；`satisfies` 目标必须在本体中存在且不得自指，若目标显式声明了 `archetype` 则应为 `spec`（由 `check_pim_gates` 的 `Gate_Stereotype_Satisfies_Target` 静默护航）。
+
 ### 5.2 静态分治与多文件挂载：`onto.module(...)`
 
 为解决 200 KB 单文件臃肿与 17 实体巨型类图，在 [dsl.py](file:///Users/guci/work/openontology_v2/openontology/dsl.py) 引入极轻量逻辑命名空间 `DomainModule`（对应 UML `Package`，**零运行时数据库拆分、零分布式事务代价**）：

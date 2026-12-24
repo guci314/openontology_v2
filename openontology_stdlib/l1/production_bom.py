@@ -74,7 +74,7 @@ class ProductionScrapWorkItem(WorkItem):
     output_id: str = field(index=True, description="产出报工单号")
 
 
-@mod_prod.entity(kind="master")
+@mod_prod.entity(kind="master", archetype="spec")
 class ProductionRecipe(Entity):
     """标准生产配方（BOM）：定义初级资源采集或制造加工的投入产出比例、报废上限与法定工时消耗。"""
 

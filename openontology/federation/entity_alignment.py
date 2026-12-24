@@ -29,6 +29,7 @@ from ..protocols import (
     AlignmentMessage,
 )
 from ..runtime.adapters import AdapterStateStore, CrosswalkTable
+from ..stereotypes import AlignmentStrategy, MasterArchetype, master_alignment_strategy
 
 
 EmbedderFn = Callable[[str], Sequence[float]]
@@ -134,6 +135,11 @@ class LocalMasterRecord:
     discriminating_keys: tuple[str, ...] = ()
     unit: str = ""
     masked_keys: tuple[str, ...] = ()
+    archetype: MasterArchetype | None = None
+
+    @property
+    def alignment_strategy(self) -> AlignmentStrategy | None:
+        return master_alignment_strategy(self.archetype)
 
     def safe_public_attributes(self) -> dict[str, str]:
         masked_set = {k.lower() for k in self.masked_keys} | set(_FORBIDDEN_ATTR_KEYS)
@@ -153,6 +159,8 @@ class LocalMasterRecord:
 
     def public_summary(self) -> dict[str, str]:
         summary = {"display_name": self.display_name, "entity_kind": self.entity_kind}
+        if self.archetype:
+            summary["archetype"] = self.archetype
         if self.unit:
             summary["unit"] = self.unit
         summary.update(self.safe_public_attributes())

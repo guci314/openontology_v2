@@ -64,7 +64,7 @@ class ServiceDispatchWorkItem(WorkItem):
     work_order_id: str = field(index=True, description="关联派工单号")
 
 
-@mod_disp.entity(kind="master")
+@mod_disp.entity(kind="master", archetype="asset")
 class ServiceAssetUnit(Entity):
     """运维服务设备档案：挂接所属场站/仓库，追踪正常运行、检修中与报废状态。"""
 

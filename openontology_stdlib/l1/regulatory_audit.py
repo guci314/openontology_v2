@@ -57,7 +57,7 @@ mod_audit = regulatory_audit.module(
 )
 
 
-@mod_audit.entity(kind="master")
+@mod_audit.entity(kind="master", archetype="party")
 class EntityStandingRecord(Entity):
     """市场主体执业信用档案：支撑跨组织交易前的标准信用状态核验（proto-attestation）。"""
 

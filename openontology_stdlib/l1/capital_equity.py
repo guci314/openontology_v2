@@ -55,7 +55,7 @@ mod_cap = capital_equity.module(
 )
 
 
-@mod_cap.entity(kind="master")
+@mod_cap.entity(kind="master", archetype="policy")
 class EquityShareRegister(Entity):
     """企业股权名册：以万分比（bps，合计不超过 10000）登记居民、国资或法人股东持股结构。"""
 
