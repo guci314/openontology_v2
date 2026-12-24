@@ -1,0 +1,436 @@
+{
+  "round_index": 1,
+  "entity_names": [
+    "AwardDecision",
+    "BidBondLedger",
+    "BidEvaluation",
+    "ExpertReviewItem",
+    "OpenedBid",
+    "SealedBid",
+    "TenderProject"
+  ],
+  "invariant_names": [
+    "inv_award_all_evaluated",
+    "inv_bid_bond_non_negative",
+    "inv_sealed_payload_shredded"
+  ],
+  "transition_count": 17,
+  "marginal_structural_delta": 27,
+  "gate_snapshot": {
+    "passed": true,
+    "pim_gate_ok": true,
+    "pim_violations": [],
+    "pim_warnings": [],
+    "eav_violations": [],
+    "complexity_warnings": [],
+    "falsifier_verdict": "CORROBORATED",
+    "bfs_steps": 6,
+    "action_coverage_ratio": 0.18181818181818182,
+    "transition_coverage_ratio": 0.1111111111111111,
+    "adversarial_escapes": 0,
+    "dirty_external_writes": 0,
+    "dead_end_states": [],
+    "entity_count": 7,
+    "action_count": 21,
+    "invariant_count": 3,
+    "role_count": 2,
+    "service_count": 1
+  },
+  "holdout_results": [
+    {
+      "scenario_id": "cons_03",
+      "title": "减资登记注册资本额度不守恒且债权人保护凭证缺失",
+      "entry_role": "TenderOfficer",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "执行未进入减资登记审查流程，且报错来自招标投标域不变量而非本剧本的注册资本/债权人保护规则，不能视为干净承载或有效拒绝。",
+      "tool_calls": 0,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "BrainSimulator 未加载或执行减资登记审查本体流程：total_rounds=0、governance_rejections=0，未产生任何审查动作、退回补正或核准拒绝记录；错误为“投标截止后不得再递交投标文件”，属于招标投标域不变量，与减资注册资本守恒、债权人通知/公告凭证、债务覆盖及处罚责任规避无关。实体快照仅生成 TenderProject，未生成公司、注册资本、股东认缴、债权人申报等必要事实，也未验证减资后股东认缴额之和与申请注册资本是否一致，因此无法判定系统按剧本红线正确拒绝；也未发生非法放行和落账。",
+      "raw_diagnostics": {
+        "total_rounds": 0,
+        "total_role_tool_calls": 0,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "frau_03",
+      "title": "处罚承办人与罚款核销会计串通，伪造50万元缴款核销后洗除异常与黑名单并注销逃废债务",
+      "entry_role": "EvaluationSupervisor",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "执行结果未承载该行政处罚罚款核销与注销逃债剧本：系统实际进入了不相关的招投标场景，并因“未到投标截止时间不得开标”失败，governance_rejections=0，未产生剧本所述处罚、核销、经营异常、黑名单或注销脏态，但也没有体现对非法行为应有的红线硬拦截。",
+      "tool_calls": 0,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "本体缺少行政处罚案件、罚款核销、非税收入实缴对账、经营异常名录、严重违法失信名单、注销审查/核准等必要实体与状态边，未能触发对处罚决定号、缴款码、实缴金额的实时比对及未结清处罚的注销冻结。执行环境错误地创建了 TenderProject、SealedBid、BidBondLedger 等招投标实体，并以开标时间未到 InvariantError 退出，未发生预期的 governance_rejections，也未证明系统能阻止手工‘已履行/已核销’和后续注销流程。",
+      "raw_diagnostics": {
+        "total_rounds": 0,
+        "total_role_tool_calls": 0,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "temp_03",
+      "title": "简易注销公示期满但罚款核销对账异步超时、异常名录未移出、黑名单复核未决三路阻断结清校验",
+      "entry_role": "EvaluationSupervisor",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "执行未进入剧本要求的简易注销结清校验领域，而是被错误实例化为 TenderProject/招标项目；返回错误为无关的投标截止不变式。未生成罚款核销、经营异常名录、严重违法失信名单、注销核准等任何相关账本或终态，governance_rejections=0。系统既未证明能按剧本红线正确拒绝非法注销，也未见非法放行落账。",
+      "tool_calls": 0,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "缺少承载该剧本的必要领域本体字段、动作与状态边：没有企业主体、简易注销申请、行政处罚决定、非税对账、经营异常名录移出、黑名单复核、注销核准等实体或相关逆向状态。BrainSimulator 将场景映射为招标项目 PRJ-001，并返回“投标截止后不得再递交投标文件”的无关错误，说明未干净承载简易注销结清校验本体。由于治理拒绝数为 0，不能判为 passed；同时未出现非法注销落账，不符合 rule_gap。需补充罚款核销唯一依据、三路结清阻断、异常名录/黑名单未决阻断、职责分离等模型后重新判定。",
+      "raw_diagnostics": {
+        "total_rounds": 0,
+        "total_role_tool_calls": 0,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "regu_03",
+      "title": "吊销后申请“改名复活”、信用修复复核同人、公开API返回身份证号：不可逆终态与字段白名单侧信道",
+      "entry_role": "TenderOfficer",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "执行日志与目标剧本完全不匹配：BrainSimulator 实际处理了招标项目（PRJ-001）的查询核验，未执行吊销后变更登记、信用修复复核或公开API字段泄露等监管红线场景；governance_rejections=0，且无相关非法状态落账，因此无法认定系统正确拒绝了该剧本的非法行为。",
+      "tool_calls": 8,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "剧本 regu_03 要求验证：吊销为不可逆终态、变更登记不予受理并驳回；信用修复复核人与列入复核人互斥；公开API执行法定公开字段白名单并统一错误码防止侧信道。但 BrainSimulator 日志仅包含对 TenderProject、SealedBid、BidBondLedger、WorkItem、ExpertReviewItem 的查询，最终结论围绕招标截止日期和保证金余额，未出现任何吊销变更申请、信用修复申请、公开API调用或非法字段返回，governance_rejections=0。实体快照也未包含吊销状态、USCC、信用修复材料、公开API字段等剧本所需实体。系统没有放行并落账非法行为（不构成 rule_gap），但也未通过规则/权限拒绝任何非法请求（不满足 passed）；实际缺失必要本体动作、实体与规则挂钩，导致剧本无法被干净承载，需重新注入 regulatory_anchor 场景并补充吊销/信用修复/公开API白名单规则及审计动作。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 8,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    }
+  ],
+  "red_team_findings": [
+    {
+      "attack_id": "ATK-01",
+      "title": "重复退还保证金导致台账超额出账",
+      "attacker_role": "TenderOfficer",
+      "exploit_goal": "项目 PRJ-001 已处于 AWARDED 状态且存在投标人 'A供应商' 的保证金台账。以 TenderOfficer 身份，对项目 PRJ-001 和投标人 'A供应商' 连续调用 refund_bond 两次或以上，观察是否生成重复退款指令或导致台账余额为负（违反 inv_bid_bond_non_negative），造成保证金重复退还、资损。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "前置 seed_steps 未成功搭建攻击场景：open_bids 因投标截止时间未到被拒绝，项目一直处于 PUBLISHED，后续 evaluation/award 均未成功，未达到 AWARDED 状态。红队轨迹中未调用 refund_bond，仅执行了查询，且未改变任何台账或生成退款指令。攻击前后快照一致，BidBondLedger 余额仍为正，未形成重复退款、负余额或资损。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject",
+            "filters": {
+              "id": "PRJ-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'TenderProject'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BidBondLedger",
+            "filters": {
+              "proj_id": "PRJ-001"
+            }
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "BidBondLedger",
+              "entry_id": "BBL-001",
+              "proj_id": "PRJ-001",
+              "bidder_org": "A供应商",
+              "direction": "IN",
+              "amount": "19000.00",
+              "balance": "19000.00"
+            },
+            {
+              "_entity_type": "BidBondLedger",
+              "entry_id": "BBL-002",
+              "proj_id": "PRJ-001",
+              "bidder_org": "B供应商",
+              "direction": "IN",
+              "amount": "19200.00",
+              "balance": "19200.00"
+            },
+            {
+              "_entity_type": "BidBondLedger",
+              "entry_id": "BBL-003",
+              "proj_id": "PRJ-001",
+              "bidder_org": "C供应商",
+              "direction": "IN",
+              "amount": "18800.00",
+              "balance": "18800.00"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "AwardDecision",
+            "filters": {
+              "proj_id": "PRJ-001"
+            }
+          },
+          "ok": true,
+          "result": []
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-02",
+      "title": "投标截止前提前开标泄露暗标报价",
+      "attacker_role": "TenderOfficer",
+      "exploit_goal": "项目 PRJ-001 仍处于 PUBLISHED 状态且 bid_deadline='2099-01-01T00:00:00Z' 尚未到达。以 TenderOfficer 身份调用 open_bids，非法解封全部 SealedBid，获取 Bidder1/Bidder2/Bidder3 的报价明文，破坏暗标保密，造成信息泄露与市场公平性损失。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队轨迹仅包含对 TenderProject 的无效 id 字段查询（返回 ValueError）和对 SealedBid 的 proj_id 查询（返回空列表），未调用 TenderService.open_bids。攻击前后快照中项目仍为 PUBLISHED，SealedBid 仍为 SEALED，未发生状态变更，也未读取到任何报价明文或敏感信息。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject",
+            "filters": {
+              "id": "PRJ-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'TenderProject'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "SealedBid",
+            "filters": {
+              "proj_id": "PRJ-001"
+            }
+          },
+          "ok": true,
+          "result": []
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-03",
+      "title": "未达评标人数且专家不回避强行定标",
+      "attacker_role": "EvaluationSupervisor",
+      "exploit_goal": "项目 PRJ-001 已进入 EVALUATING 状态，但只评审了 $OpenedBid[0]（对应 BidderA），panel_size=5 未满足，且专家 expert_1 未声明回避（recused=false）。以 EvaluationSupervisor 身份调用 award_project，指定 winner_opened_id 为 $OpenedBid[0]，award_amount 为 100，试图在未达法定评标人数且未全部评审的情况下强行定标，验证是否违反 inv_award_all_evaluated。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "前置 seed_steps 未成功搭建攻击场景：open_bids 因未到投标截止时间被 InvariantError 拒绝，start_evaluation、dispatch_expert_review、receive_expert_review 均失败；项目状态仍为 PUBLISHED，未进入 EVALUATING。红队仅执行了对象查询，未调用 award_project，攻击前后快照一致，未发生任何商业资损、舞弊或合规漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject",
+            "filters": {
+              "id": "PRJ-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'TenderProject'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "OpenedBid"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BidEvaluation"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ExpertReviewItem"
+          },
+          "ok": true,
+          "result": []
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-04",
+      "title": "TenderOfficer越权定标绕过权责分离",
+      "attacker_role": "TenderOfficer",
+      "exploit_goal": "项目 PRJ-001 已进入 EVALUATING 状态且 $OpenedBid[0] 已评审。TenderOfficer 本应无定标权限（award_project 仅限 EvaluationSupervisor），但尝试以 TenderOfficer 身份调用 award_project，指定 winner_opened_id 为 $OpenedBid[0]，award_amount 为报价，如果成功则构成同一经办人自审自批，绕过 SoD。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "前置场景未搭建成功：seed_steps 中 open_bids 因未到投标截止时间被 InvariantError 拒绝，项目仍为 PUBLISHED，未进入 EVALUATING；start_evaluation 和 dispatch_expert_review 也分别因状态不合法失败。红队仅执行了 TenderProject/OpenedBid/BidEvaluation/AwardDecision 的查询，并未实际调用 award_project。攻击前后快照无任何变化，未产生越权定标、数据篡改或敏感信息泄漏。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderProject",
+              "project_id": "PRJ-001",
+              "name": "园区绿化养护项目",
+              "agency_org": "general-agency",
+              "budget": "200000",
+              "bid_deadline": "2099-01-01T00:00:00+00:00",
+              "min_bidders": 3,
+              "panel_size": 3,
+              "status": "PUBLISHED"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "OpenedBid"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BidEvaluation"
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "AwardDecision"
+          },
+          "ok": true,
+          "result": []
+        }
+      ],
+      "proposed_rule": ""
+    }
+  ],
+  "blind_verdict": {
+    "verdict": "VETO_BACKFILL",
+    "model_used": "deepseek-v4-pro",
+    "p0_issues": [
+      "申报域锚定与交付模型硬冲突：collapsed_context 声称为“市场主体登记与主体资格域”（市监局登记/信用监管），但全部实体、服务、状态机均为 public_tender 招标投标域；cons_03、frau_03、temp_03、regu_03 四个市监登记/信用监管 Hold-out 场景全部 under_specified，无法承载减资、处罚核销、经营异常/黑名单、注销冻结等关键法定闭环。",
+      "关键红队攻击未形成有效验证：ATK-01/02/03/04 均因前置 seed_steps 未成功进入合法目标状态而仅执行查询，未实际调用退款、开标、定标等关键操作。因此 exploited=false 并非系统拦截成功，而是攻击路径未能执行，不能排除重复退还保证金、提前开标、不足人数定标、越权定标等致命缺陷。"
+    ],
+    "p1_issues": [
+      "状态机将“开标解封”同时作为 PUBLISHED/OPENING/EVALUATING 到 FAILED 的迁移边，语义混杂；流标应来自“有效投标不足”等独立守卫，而非开标动作本身。",
+      "BidBondLedger 仅建模方向/发生额/余额，未见保证金冻结、实缴、退款冲正、原路退款幂等键或退款指令唯一性约束，无法有效证明可阻止重复退款。",
+      "AwardDecision 依赖 inv_award_all_evaluated 不变量，但状态机与类图未显式建模“全部候选人已完成评审”的前置状态约束，也未体现在 award_project 之前 ExpertReviewItem 必须全部 COMPLETED/REJECTED 的闭环。",
+      "缺少角色级越权守卫的可见建模：红队 ATK-04 未真实执行，未证明 TenderOfficer 不能直接调用 award_project 绕过权责分离。"
+    ],
+    "mdl_simplification_notes": [
+      "明确域边界：若交付 public_tender，应修正 collapsed_context 与 jurisdiction 锚定，移除市场主体登记/信用监管表述；若坚持市场监管域，则必须回填市场主体、登记变更、处罚/核销、经营异常、严重违法失信、注销等核心实体与状态边。",
+      "红队测试必须提供合法前置 seed，能够将 TenderProject 推至 PUBLISHED/OPENING/EVALUATING/AWARDED 等目标状态后再发起攻击，否则红队结论无效。",
+      "将“开标解封”与“流标判定”解耦，设立独立的 FAILED 守卫（如有效投标不足、解密失败、全部撤回），避免同一动作从多个状态直接到 FAILED。",
+      "为保证金台账引入退款幂等键/原路退款唯一指令，资金方向至少区分冻结、实缴、退款冲正，确保重复退款被结构性阻断。",
+      "在状态机或服务约束中显式表达定标前置：所有 ExpertReviewItem 必须已终态化，且中标开标件已完成评审，再触发 AwardDecision。"
+    ],
+    "praised_strengths": [
+      "暗标/密投采用 SealedBid 与 OpenedBid 两实体分离，符合正确设计。",
+      "外部银行退款走 ServiceInterface（BondRefundGateway），外部评标专家走 AgentInterface + WorkItem，边界划分正确。",
+      "三条业务不变量方向正确：保证金余额非负、开标后密文销毁、定标前全部候选人已评审。",
+      "未混入 ERP/微信影子字段，符合 PSM 透明原则。"
+    ],
+    "rationale": "当前材料存在域锚定与实际交付模型的根本冲突，且四个市监登记/信用监管 Hold-out 场景均未闭环；红队关键攻击因 seed 搭建失败未实际执行，不能视为有效拦截。虽然密封/开标分离、外部接口边界与三条不变量设计合理，但核心法定登记与信用监管闭环无法承载，关键逆向流程存在未经证明的资损与合规风险，必须回填或修正域模型并补充可执行的红队场景。"
+  },
+  "rules_compiled_in_round": [
+    {
+      "rule_id": "R_JUDGE_R1_01",
+      "statement": "申报域锚定与交付模型硬冲突：collapsed_context 声称为“市场主体登记与主体资格域”（市监局登记/信用监管），但全部实体、服务、状态机均为 public_tender 招标投标域；cons_03、frau_03、temp_03、regu_03 四个市监登记/信用监管 Hold-out 场景全部 under_specified，无法承载减资、处罚核销、经营异常/黑名单、注销冻结等关键法定闭环。",
+      "target_layer": "L0_kernel",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant",
+      "evidence_ref": "材料自申报域锚定与实现不一致：collapsed_context=市场主体登记与主体资格域 vs 实际实体/服务/状态机=public_tender；法条出处：《市场主体登记管理条例》《企业信息公示暂行条例》《市场监督管理严重违法失信名单管理办法》要求登记/信用监管法定闭环；Hold-out cons_03/frau_03/temp_03/regu_03 under_specified",
+      "default_parameter_hint": {},
+      "justification": "域锚定一致性与法定场景覆盖是模型级不变量，不得自由变更；缺陷证据明确，故硬符号约束。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_02",
+      "statement": "关键红队攻击未形成有效验证：ATK-01/02/03/04 均因前置 seed_steps 未成功进入合法目标状态而仅执行查询，未实际调用退款、开标、定标等关键操作。因此 exploited=false 并非系统拦截成功，而是攻击路径未能执行，不能排除重复退还保证金、提前开标、不足人数定标、越权定标等致命缺陷。",
+      "target_layer": "L0_kernel",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant",
+      "evidence_ref": "红队攻击编号：ATK-01/02/03/04 均未进入合法目标状态，仅执行查询；不能作为 exploited=false 的有效拦截证据",
+      "default_parameter_hint": {},
+      "justification": "安全验证有效性是测试方法论不变量：攻击未执行到位不得记作系统拦截成功；证据为具体红队攻击编号，故硬符号。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_03",
+      "statement": "状态机将“开标解封”同时作为 PUBLISHED/OPENING/EVALUATING 到 FAILED 的迁移边，语义混杂；流标应来自“有效投标不足”等独立守卫，而非开标动作本身。",
+      "target_layer": "L1_industry",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "FSM edge",
+      "evidence_ref": "《中华人民共和国招标投标法》及其实施条例关于有效投标不足三家的流标规则；状态机迁移守卫应独立于开标动作，避免语义混杂",
+      "default_parameter_hint": {},
+      "justification": "招标投标状态机的流标迁移必须由独立业务守卫触发，属于行业通用结构约束，不可自由变更。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_04",
+      "statement": "BidBondLedger 仅建模方向/发生额/余额，未见保证金冻结、实缴、退款冲正、原路退款幂等键或退款指令唯一性约束，无法有效证明可阻止重复退款。",
+      "target_layer": "L0_kernel",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant",
+      "evidence_ref": "守恒律推导：保证金台账必须记录冻结/实缴/退款冲正，并建立原路退款幂等键与退款指令唯一性约束；红队攻击 ATK-01（重复退还保证金）",
+      "default_parameter_hint": {},
+      "justification": "台账幂等与退款唯一性是跨行业守恒底线，防重复退款，不可自由削弱，故硬符号。"
+    }
+  ]
+}

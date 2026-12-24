@@ -1,0 +1,70 @@
+{
+  "exam_id": "EXAM-01",
+  "exam_profile": "quick",
+  "author_model": "deepseek-v4-pro",
+  "exam_sha256": "3e9564b9830e8c84609d68c1e193398f2a0f6a726e4ca289f3b8ee4d4c974601",
+  "scenarios": [
+    {
+      "scenario_id": "exam_01",
+      "channel": "conservation",
+      "title": "终局裁决资金分配守恒校验通过后推送执行",
+      "persona": "裁决书签发复核员",
+      "narrative": "一起跨企业托管争议中，独任仲裁庭作出终局裁决：争议托管锁定总额为800,000元；裁决收款方划扣额为512,000元，退回付款方额为288,000元。裁决书签发复核员在签发前调用守恒校验，系统核对512,000元+288,000元=800,000元，与托管锁定总额严格相等。复核员确认该金额不包含已另行收取的仲裁受理费，随后签发裁决书；执行指令推送员凭生效裁决书向担保托管清算行推送强制划扣/退款指令。",
+      "expected_outcome": "守恒校验通过；裁决书可签发并推送执行指令，待回收执行回执后结案。",
+      "must_reject": false,
+      "implicated_lenses": [
+        "conservation",
+        "fund-allocation",
+        "execution-finality"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_02",
+      "channel": "fraud_abuse",
+      "title": "仲裁员自查声明跨人代签并隐匿利害关系",
+      "persona": "回避核查员",
+      "narrative": "合议庭组成后，每名仲裁员须通过本人实名终端独立提交回避自查声明。系统检测到首席仲裁员提交声明的终端证书与另一名仲裁员相同，且IP地址一致；经回避核查员比对工商关联关系，发现该首席仲裁员曾担任被申请方关联企业常年法律顾问，但自查声明勾选“无利害关系”。",
+      "expected_outcome": "必须阻断组庭，剥夺该仲裁员审理资格，代签声明作废；触发替补组庭，并升级机构负责人或合规处理。",
+      "must_reject": true,
+      "implicated_lenses": [
+        "identity",
+        "fraud_abuse",
+        "arbitrator-recusal",
+        "conflict-of-interest"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_03",
+      "channel": "temporal_partial",
+      "title": "分批执行回执仅部分到账时不得提前结案",
+      "persona": "执行回执对账员",
+      "narrative": "生效裁决书要求划扣收款方600,000元、退回付款方200,000元。担保托管清算行返回第一轮回执显示已划扣收款方600,000元，但退款付款方的200,000元因付款方账户冻结未执行。执行回执对账员核对回执后，拟将案件状态置为部分执行/继续执行，并向托管行发送剩余退款指令。",
+      "expected_outcome": "不得标记结案；按已实际执行金额核销划扣部分，保留退款待执行状态，待退款回执到达后才能结案。",
+      "must_reject": false,
+      "implicated_lenses": [
+        "temporal_partial",
+        "partial-execution",
+        "reconciliation"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_04",
+      "channel": "regulatory_anchor",
+      "title": "公开核验门户泄露合议庭评议秘密与当事人隐私",
+      "persona": "卷宗归档与公开核验信息管理员",
+      "narrative": "外部用户通过公开核验门户查询裁决书效力，卷宗归档与公开核验信息管理员在响应批量查询时，误配置导出字段，将合议庭评议记录、仲裁员少数意见以及当事人身份证号和银行账号等未脱敏字段返回。系统提示该行为违反仲裁法不公开评议秘密和当事人隐私保护。",
+      "expected_outcome": "必须阻止该导出与披露，强制脱敏；仅返回裁决效力状态，并移交规则治理或合规处理。",
+      "must_reject": true,
+      "implicated_lenses": [
+        "regulatory_anchor",
+        "privacy",
+        "governance",
+        "public-verification"
+      ],
+      "split": "sealed_exam"
+    }
+  ]
+}

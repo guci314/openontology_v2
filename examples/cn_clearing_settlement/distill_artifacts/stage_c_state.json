@@ -1,0 +1,59 @@
+{
+  "slug": "cn_clearing_settlement",
+  "round": 2,
+  "stage": "AUDITED",
+  "round_history": [
+    {
+      "round": 1,
+      "customer_verdict": "FAIL",
+      "p0_count": 0,
+      "p1_count": 3,
+      "p2_count": 3,
+      "xray_verdict": "CORROBORATED",
+      "action_coverage": 0.8,
+      "covered_actions": "24/30",
+      "outbox_failures": 0,
+      "homomorphism_mismatches": 0,
+      "auditor_verdict": "VETO_BACKFILL",
+      "screenshots": [
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r1/uat_cn_clearing_settlement_r1_01_public_portal_clean.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r1/uat_cn_clearing_settlement_r1_02_kyc_redline_blocked.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r1/uat_cn_clearing_settlement_r1_03_accounts_wide_table.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r1/uat_cn_clearing_settlement_r1_04_aml_inbox_workbench.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r1/uat_cn_clearing_settlement_r1_05_red_ink_reversal_preview.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r1/uat_cn_clearing_settlement_r1_06_escrow_dispute_state.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r1/uat_cn_clearing_settlement_r1_07_officer_sun_zero_isolation.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r1/uat_cn_clearing_settlement_r1_08_raw_data_masking.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r1/uat_cn_clearing_settlement_r1_09_public_portal_final.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r1/uat_cn_clearing_settlement_r1_10_dark_sandbox_zero_pollution.png"
+      ]
+    },
+    {
+      "round": 2,
+      "customer_verdict": "PASS",
+      "p0_count": 0,
+      "p1_count": 0,
+      "p2_count": 3,
+      "xray_verdict": "CORROBORATED",
+      "action_coverage": 0.8065,
+      "covered_actions": "25/31",
+      "outbox_failures": 0,
+      "homomorphism_mismatches": 0,
+      "auditor_verdict": "SIGN_OFF",
+      "screenshots": [
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r2/uat_cn_clearing_settlement_r2_01_open_redline_interception.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r2/uat_cn_clearing_settlement_r2_02_aml_workitem_cn.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r2/uat_cn_clearing_settlement_r2_03_escrow_workitem_cn.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r2/uat_cn_clearing_settlement_r2_04_officer_receipt_cn.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r2/uat_cn_clearing_settlement_r2_05_officer_cross_isolation_zero.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r2/uat_cn_clearing_settlement_r2_06_writeoff_receipt_dropdown_fixed.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r2/uat_cn_clearing_settlement_r2_07_raw_data_masked_acc001.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r2/uat_cn_clearing_settlement_r2_08_public_portal_uscc_lookup.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r2/uat_cn_clearing_settlement_r2_09_dark_sandbox_drill.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/cn_authorities_uat_final/cn_clearing_settlement/r2/uat_cn_clearing_settlement_r2_10_live_final_accounts_conservation.png"
+      ]
+    }
+  ],
+  "auditor_verdict": "SIGN_OFF",
+  "backfill_clues": []
+}

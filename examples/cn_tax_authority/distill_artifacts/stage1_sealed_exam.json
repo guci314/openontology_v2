@@ -1,0 +1,71 @@
+{
+  "exam_id": "EXAM-01",
+  "exam_profile": "quick",
+  "author_model": "deepseek-v4-pro",
+  "exam_sha256": "a2f9441dc999f9b1b03eac3826a0a33dad93b392d9fec1610e64334de1f8f23a",
+  "scenarios": [
+    {
+      "scenario_id": "exam_01",
+      "channel": "conservation",
+      "title": "蓝字数电票价税分离并占用授信额度的守恒记账",
+      "persona": "一般纳税人企业办税员",
+      "narrative": "一般纳税人办税员在电子税务局提交蓝字数电票开具申请，税收分类编码对应销售货物，适用法定增值税率13%。发票行项目不含税金额100,000元，税额13,000元，价税合计113,000元。该户当前可用授信额度为500,000元。系统自动校验工商存续状态、税率枚举、价税分离关系以及113,000元≤500,000元。开具成功后，授信额度账户余额扣减至387,000元，生成蓝字数电票号码，发票行项目与授信占用台账形成不可变凭证。",
+      "expected_outcome": "系统通过自动校验，生成蓝字数电票；价税分离正确，授信余额从500,000元扣减至387,000元，授信占用台账记录不可变凭证。",
+      "must_reject": false,
+      "implicated_lenses": [
+        "REA conservation",
+        "tax rate validation",
+        "credit limit occupancy"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_02",
+      "channel": "fraud_abuse",
+      "title": "对已部分冲红蓝字发票重复提交超原蓝字冲红被拦截",
+      "persona": "企业办税员（恶意）",
+      "narrative": "某蓝字数电票原始价税合计113,000元，已有一份红字信息确认单确认并完成红字发票冲红金额56,500元。办税员再次提交第二份红字信息确认单，申请冲红金额113,000元。系统自动校验累计冲红金额为56,500+113,000=169,500元，超过原蓝字价税合计113,000元，并识别出与第一份冲红存在重复冲红嫌疑。系统自动引擎立即阻断，不生成红字发票号码，不还原授信额度，并将该纳税人推送至稽查选案岗与审理合议岗。",
+      "expected_outcome": "系统以累计冲红不得超过原蓝字金额为硬校验，阻断第二份红字信息确认单，不生成红字发票，不还原授信额度，并将该纳税人列入稽查线索。",
+      "must_reject": true,
+      "implicated_lenses": [
+        "red-letter cumulative conservation",
+        "fraud detection",
+        "segregation of duties",
+        "four-eye escalation"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_03",
+      "channel": "temporal_partial",
+      "title": "跨月部分冲红蓝字数电票并保留剩余可冲余额",
+      "persona": "企业办税员",
+      "narrative": "一般纳税人于2025年3月开具蓝字数电票，价税合计226,000元，其中不含税金额200,000元、税额26,000元，税率13%，占用授信额度226,000元。2025年4月因部分销售折让，办税员提交红字信息确认单申请部分冲红，冲红不含税金额50,000元、税额6,500元、价税合计56,500元。系统校验跨月冲红但原蓝字可冲余额充足，且累计冲红未超原蓝字金额。红字发票生成后，该蓝字数电票标记为部分冲红，剩余可冲价税合计169,500元，授信额度同步还原56,500元。",
+      "expected_outcome": "系统允许跨月部分红冲，红字发票价税分离正确，蓝字发票状态为部分冲红，剩余可冲金额169,500元，授信额度还原56,500元，所有凭证按原蓝字发票号码关联。",
+      "must_reject": false,
+      "implicated_lenses": [
+        "temporal cross-period validation",
+        "partial fulfillment",
+        "REA conservation",
+        "red-letter traceability"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_04",
+      "channel": "regulatory_anchor",
+      "title": "办税员选择非法定增值税率5%开具数电票被政策参数拦截",
+      "persona": "小规模纳税人办税员",
+      "narrative": "小规模纳税人办税员在数电票开具申请中，为降低税负，手工选择税收分类编码并填报增值税率5%，拟开具价税合计105,000元，其中不含税金额100,000元、税额5,000元。系统根据已生效的法定增值税率参数版本（13%/9%/6%/3%/1%/0%）进行要素硬校验，发现5%不在枚举集合内。当前政策参数版本为EFFECTIVE，不允许个案绕过。系统阻断申请，并提示仅可使用法定税率，相关请求进入异常操作日志。",
+      "expected_outcome": "系统按EFFECTIVE税率参数版本硬校验，阻断5%非法定税率申请，不生成蓝字数电票，不占用授信额度，并记录异常操作；政策参数管理员不得参与个案审批。",
+      "must_reject": true,
+      "implicated_lenses": [
+        "policy versioning",
+        "statutory tax rate enumeration",
+        "regulatory hard boundary",
+        "duty separation"
+      ],
+      "split": "sealed_exam"
+    }
+  ]
+}

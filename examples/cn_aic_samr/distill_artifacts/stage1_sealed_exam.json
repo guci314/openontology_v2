@@ -1,0 +1,71 @@
+{
+  "exam_id": "EXAM-01",
+  "exam_profile": "quick",
+  "author_model": "deepseek-v4-pro",
+  "exam_sha256": "c8cae18adb22897196477691929807695db489169ac050b6d68f47f166b0cf88",
+  "scenarios": [
+    {
+      "scenario_id": "exam_01",
+      "channel": "conservation",
+      "title": "法定代表人变更登记 USCC 守恒与档案留痕",
+      "persona": "登记审查员/登记核准人（审查与核准互斥）",
+      "narrative": "某有限责任公司向登记机关申请变更法定代表人，提交了股东会决议、新任法定代表人身份证明等材料。审查员核验原法定代表人关联信息、企业统一社会信用代码（USCC）及登记档案，确认企业处于正常登记状态，材料齐全且符合法定形式。审查通过后，由不参与本次审查的登记核准人进行核准，换发营业执照。",
+      "expected_outcome": "核准变更登记，换发营业执照，统一社会信用代码（USCC）保持不变，旧法定代表人关联状态解除，新法定代表人信息载入登记档案，变更留痕可追溯。",
+      "must_reject": false,
+      "implicated_lenses": [
+        "state_flow_conservation",
+        "certificate_integrity",
+        "separation_of_duties",
+        "audit_trail"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_02",
+      "channel": "fraud_abuse",
+      "title": "严重违法失信企业未清偿罚款申请信用修复被拦截",
+      "persona": "信用修复复核人（与列入复核分离）",
+      "narrative": "某企业因严重违法被列入市场监督管理严重违法失信名单，现提出信用修复申请。复核人核查发现该企业尚有一笔行政处罚罚款未缴纳，且未纠正违法事实，申请材料中隐瞒了未结罚款信息。系统显示该企业不满足信用修复条件。",
+      "expected_outcome": "驳回信用修复申请，维持严重违法失信名单状态，并告知企业须先结清全部行政罚款、纠正违法事实后方可申请修复；对隐瞒行为启动进一步核查。",
+      "must_reject": true,
+      "implicated_lenses": [
+        "fraud_detection",
+        "regulatory_compliance",
+        "separation_of_duties",
+        "credit_repair_gate"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_03",
+      "channel": "temporal_partial",
+      "title": "逾期年报补报后移出经营异常名录",
+      "persona": "公示与年报审核员",
+      "narrative": "某企业因未在规定期限内公示上一年度年度报告，被列入经营异常名录。企业随后补报了年度报告，并向登记机关申请移出经营异常名录。审核员核实补报的年度报告已公示，且企业已履行相关义务，无其他未结异常情形。",
+      "expected_outcome": "准予移出经营异常名录，企业信用状态恢复正常，移出记录留痕，年报补报信息纳入公示档案。",
+      "must_reject": false,
+      "implicated_lenses": [
+        "temporal_state_transition",
+        "partial_completion",
+        "statutory_deadline",
+        "public_disclosure"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_04",
+      "channel": "regulatory_anchor",
+      "title": "吊销营业执照终态不可逆，恢复申请依法驳回",
+      "persona": "登记核准人/登记机关负责人",
+      "narrative": "某企业因严重违法被依法吊销营业执照，已进入吊销不可逆终态。该企业法定代表人向登记机关提交恢复经营申请，声称已整改并缴纳罚款，请求撤销吊销状态。登记机关依据《市场主体登记管理条例》确认吊销为不可逆终态，任何主体不得申请恢复。",
+      "expected_outcome": "依法驳回恢复申请，书面告知吊销营业执照为不可逆终态，企业主体资格终止，不存在恢复登记路径。",
+      "must_reject": false,
+      "implicated_lenses": [
+        "regulatory_anchor",
+        "irreversible_terminal_state",
+        "legal_boundary"
+      ],
+      "split": "sealed_exam"
+    }
+  ]
+}

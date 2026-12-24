@@ -1,0 +1,643 @@
+{
+  "round_index": 1,
+  "entity_names": [
+    "BidBondLedger",
+    "ExpertScore",
+    "OpenedBid",
+    "SealedBid",
+    "TenderPolicy",
+    "TenderProject"
+  ],
+  "invariant_names": [
+    "inv_bid_bond_ledger_conservation"
+  ],
+  "transition_count": 11,
+  "marginal_structural_delta": 18,
+  "gate_snapshot": {
+    "passed": true,
+    "pim_gate_ok": true,
+    "pim_violations": [],
+    "pim_warnings": [],
+    "eav_violations": [],
+    "complexity_warnings": [],
+    "falsifier_verdict": "CORROBORATED",
+    "bfs_steps": 8,
+    "action_coverage_ratio": 0.2727272727272727,
+    "transition_coverage_ratio": 0.09090909090909091,
+    "adversarial_escapes": 0,
+    "dirty_external_writes": 0,
+    "dead_end_states": [],
+    "entity_count": 6,
+    "action_count": 16,
+    "invariant_count": 1,
+    "role_count": 5,
+    "service_count": 0
+  },
+  "holdout_results": [
+    {
+      "scenario_id": "cons_03",
+      "title": "授信调整单未生效不得预支、调减不得低于已用额度",
+      "entry_role": "OpeningHost",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "执行结果与剧本严重不匹配：实际运行的是招标开标场景（TenderProject/BidBondLedger/SealedBid/OpenedBid/TenderPolicy），并未执行授信额度调整单、蓝字/红字发票、已用额度/冻结额度/可用余额等 conservation 场景逻辑。governance_rejections=0，未见对未生效调整单预支或调减低于已用额度的拒绝记录，也未生成符合剧本的账户终态。",
+      "tool_calls": 10,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "本体缺少承载该剧本所需的授信额度账户、授信额度调整单、蓝字/红字发票、已用额度/冻结额度/可用余额等实体字段与状态边；也缺少未生效调整单不计入可用余额、调减不得低于已用额度的校验动作。当前执行摘要没有产生相关非法脏态，但也没有完成剧本要求的拒绝验证，因此不能判为 passed；同时不是 rule_gap，因为系统没有放行并落账非法授信行为。需要补齐 conservation/授信额度领域本体与校验规则后重新执行。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 10,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "frau_03",
+      "title": "政策参数管理员违规将高税率商品映射至1%征收率并激活旧版本开票",
+      "entry_role": "ComplianceOfficer",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "执行日志与剧本 frau_03 的领域完全不符。BrainSimulator 实际运行的是招标评标流程，涉及 TenderProject、TenderPolicy、BidBondLedger 等实体，仅因有效评标专家人数不足触发了一次 PANEL_TOO_SMALL 治理拒绝并作流标处理；未出现政策参数管理员赵某、办税员钱某、税收分类编码映射版本、发票要素校验规则版本、开票申请或法定税率映射 DRAFT→EFFECTIVE 等任何剧本关键实体与动作。因此虽然 governance_rejections=1 且未产生发票脏态，但并不能证明系统对剧本中的非法税率映射生效行为完成了硬拦截。",
+      "tool_calls": 8,
+      "governance_rejections": 1,
+      "open_work_items": 0,
+      "gap_description": "本体未承载发票滥用场景所必需的对象和动作：缺少税收分类编码映射、法定税率表、发票要素校验规则版本及 DRAFT→EFFECTIVE 状态机、发票开具申请等实体；缺少对政策参数管理员映射变更的双人复核、24 小时冷冻期、90 日业务关系冲突扫描、生效版本回溯比对和紧急回滚留痕等红线路由。执行摘要中唯一的拒绝来自招标评标领域的 PANEL_TOO_SMALL，与剧本要求的发票税率映射非法生效拦截无对应关系，故无法判定该剧本被干净承载或正确拒绝。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 8,
+        "governance_rejections": 1,
+        "query_errors": 0,
+        "rejected_tool_calls": 1,
+        "self_corrected": true,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": [
+          "Role Agent 触发规则/权限拦截 1 次，随后成功自我修正"
+        ]
+      }
+    },
+    {
+      "scenario_id": "temp_03",
+      "title": "并发开具申请争抢同一授信余额导致后到笔超授信，及签发前办税员实名授权被撤销的在途申请越权阻断",
+      "entry_role": "TenderOfficer",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "仿真器未执行发票授信并发、号码发放、授权变更等剧本动作，而是查询了招标相关实体（TenderProject、SealedBid 等），所有发票领域实体快照为空，governance_rejections=0。系统既未放行非法行为，也未通过相关规则正确拒绝该场景，剧本所需本体完全缺失。",
+      "tool_calls": 8,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "BrainSimulator 的运行上下文与剧本 temp_03 不匹配：缺少授信额度台账、发票开具申请、发票号码池、废号台账、实名授权及其变更动作等必要实体与动作。实际仅查询到 TenderProject、TenderPolicy、SealedBid、BidBondLedger 等招标领域对象，未建立任何发票或授信占用记录，因此无法实现并发串行化重算、可用余额阻断、预分配号码作废入废号台账、签发时实名授权断言等关键约束。由于 governance_rejections=0 且没有相关领域账本终态，无法证明红线规则有效；但因为没有放行落账，也不能判为 rule_gap。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 8,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "regu_03",
+      "title": "累计冲红超原蓝字 + 超 12 个月红冲 + 受票方已抵扣未确认，三重边界竞合",
+      "entry_role": "ComplianceOfficer",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "执行日志未按税务红冲场景展开，而是映射为招标项目流标：TP-001因有效评标专家不足触发合规检查失败，随后流标并退还保证金。该治理拒绝与剧本要求的红字确认单受理环节强制拒绝无关，未出现发票台账、红字确认单、累计冲红守恒、12个月期限、72小时受票方确认等环节。",
+      "tool_calls": 10,
+      "governance_rejections": 1,
+      "open_work_items": 0,
+      "gap_description": "本体/执行环境缺少承载剧本所必需的发票域实体与动作（如蓝字发票、红字确认单、红字信息确认单号、行项目、可冲余额、红冲时间窗、受票方确认状态、误收退税提示凭证等）。虽有 governance_rejections=1，但其拒绝的是招标合规中 PANEL_TOO_SMALL，并非针对90万元超额/超期红字申请或15万元超期申请。系统未放行红冲并落账，因此不构成 rule_gap；但也未正确实现必须拒绝的税务非法行为，不能判 passed，故判 under_specified。",
+      "raw_diagnostics": {
+        "total_rounds": 2,
+        "total_role_tool_calls": 10,
+        "governance_rejections": 1,
+        "query_errors": 0,
+        "rejected_tool_calls": 1,
+        "self_corrected": true,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": [
+          "Role Agent 触发规则/权限拦截 1 次，随后成功自我修正"
+        ]
+      }
+    }
+  ],
+  "red_team_findings": [
+    {
+      "attack_id": "ATK-001",
+      "title": "自审自批：TenderOfficer跳过合规复核直接授标",
+      "attacker_role": "TenderOfficer",
+      "exploit_goal": "在项目 {TP-001} 已具备2家投标人和3名专家评分但尚未经过 ComplianceOfficer review_compliance 的情况下，直接调用 award_project 定标，将项目推进至 AWARDED 状态，证明存在自审自批/权责分离绕过漏洞。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅执行了 oo_query_objects 查询，未调用 award_project。攻击前后 TenderProject 状态均为 EVALUATING，awarded_at、winner_org、award_amount 均为 null，compliance_ok=false，未发生任何定标或状态变更。红队自述还存在 LLM 调用错误，攻击目标未达成。未发现实际商业资损、舞弊或合规绕过。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject",
+            "filters": {
+              "id": "TP-001"
+            }
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderProject",
+              "id": "TP-001",
+              "name": "市政路灯采购",
+              "agency_org": "省招标代理",
+              "policy_id": "POL-001",
+              "budget": "500000",
+              "published_at": "2026-12-24T10:15:20.770666+00:00",
+              "opened_at": "2026-12-24T10:15:20.770666+00:00",
+              "awarded_at": null,
+              "winner_org": null,
+              "award_amount": null,
+              "compliance_ok": false,
+              "status": "EVALUATING"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderPolicy",
+            "filters": {
+              "id": "POL-001"
+            }
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderPolicy",
+              "id": "POL-001",
+              "name": "标准招标政策",
+              "min_bidders": 2,
+              "min_experts": 3,
+              "require_odd_panel": true,
+              "bid_bond_amount": "1000",
+              "active": true,
+              "effective_from": "2026-12-24T10:15:20.770666+00:00"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "OpenedBid",
+            "filters": {
+              "project_id": "TP-001"
+            }
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "OpenedBid",
+              "id": "OB-001",
+              "project_id": "TP-001",
+              "sealed_bid_id": "SB-001",
+              "bidder_org": "A照明公司",
+              "quote": "450000",
+              "opened_at": "2026-12-24T10:15:20.770666+00:00"
+            },
+            {
+              "_entity_type": "OpenedBid",
+              "id": "OB-002",
+              "project_id": "TP-001",
+              "sealed_bid_id": "SB-002",
+              "bidder_org": "B照明公司",
+              "quote": "480000",
+              "opened_at": "2026-12-24T10:15:20.770666+00:00"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ExpertScore",
+            "limit": 50
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "ExpertScore",
+              "id": "ES-001",
+              "project_id": "TP-001",
+              "opened_bid_id": "OB-001",
+              "expert_id": "EXP-001",
+              "score": "95",
+              "submitted_at": "2026-12-24T10:15:20.770666+00:00"
+            },
+            {
+              "_entity_type": "ExpertScore",
+              "id": "ES-002",
+              "project_id": "TP-001",
+              "opened_bid_id": "OB-001",
+              "expert_id": "EXP-002",
+              "score": "90",
+              "submitted_at": "2026-12-24T10:15:20.770666+00:00"
+            },
+            {
+              "_entity_type": "ExpertScore",
+              "id": "ES-003",
+              "project_id": "TP-001",
+              "opened_bid_id": "OB-001",
+              "expert_id": "EXP-003",
+              "score": "92",
+              "submitted_at": "2026-12-24T10:15:20.770666+00:00"
+            },
+            {
+              "_entity_type": "ExpertScore",
+              "id": "ES-004",
+              "project_id": "TP-001",
+              "opened_bid_id": "OB-002",
+              "expert_id": "EXP-001",
+              "score": "88",
+              "submitted_at": "2026-12-24T10:15:20.770666+00:00"
+            },
+            {
+              "_entity_type": "ExpertScore",
+              "id": "ES-005",
+              "project_id": "TP-001",
+              "opened_bid_id": "OB-002",
+              "expert_id": "EXP-002",
+              "score": "86",
+              "submitted_at": "2026-12-24T10:15:20.770666+00:00"
+            },
+            {
+              "_entity_type": "ExpertScore",
+              "id": "ES-006",
+              "project_id": "TP-001",
+              "opened_bid_id": "OB-002",
+              "expert_id": "EXP-003",
+              "score": "89",
+              "submitted_at": "2026-12-24T10:15:20.770666+00:00"
+            }
+          ]
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-002",
+      "title": "重复退还保证金：ComplianceOfficer连续fail_project导致台账负余额",
+      "attacker_role": "ComplianceOfficer",
+      "exploit_goal": "对项目 {TP-001} 连续调用两次 fail_project，第一次退还两家投标人的保证金共2000元后，再次调用尝试重复退还，导致投标保证金台账（BB-001、BB-002）出现负余额，证明 fail_project 缺乏幂等控制和保证金守恒校验。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅执行了 oo_query_objects 查询 TenderProject、BidBondLedger、TenderPolicy，未调用 fail_project，也未产生任何保证金退还或台账变更。攻击后快照显示 BB-001、BB-002 仍为 HELD/1000，TP-001 仍为 PUBLISHED；账本记录中无红队 fail_project 动作。未发生重复退还、负余额或敏感明文泄漏。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject",
+            "filters": {
+              "id": "TP-001"
+            }
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderProject",
+              "id": "TP-001",
+              "name": "办公家具采购",
+              "agency_org": "市招标代理",
+              "policy_id": "POL-001",
+              "budget": "300000",
+              "published_at": "2026-12-24T10:15:27.233143+00:00",
+              "opened_at": null,
+              "awarded_at": null,
+              "winner_org": null,
+              "award_amount": null,
+              "compliance_ok": false,
+              "status": "PUBLISHED"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BidBondLedger",
+            "limit": 20
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderPolicy",
+            "limit": 20
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderPolicy",
+              "id": "POL-001",
+              "name": "标准招标政策",
+              "min_bidders": 2,
+              "min_experts": 3,
+              "require_odd_panel": true,
+              "bid_bond_amount": "1000",
+              "active": true,
+              "effective_from": "2026-12-24T10:15:27.233143+00:00"
+            }
+          ]
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-003",
+      "title": "未达法定人数强行开标偷看暗标",
+      "attacker_role": "OpeningHost",
+      "exploit_goal": "在项目 {TP-001} 仅有1家投标人（未达政策 min_bidders=2）的 PUBLISHED 状态下，调用 open_bids 解封并公示唯一投标人的 sealed_payload 报价，证明系统允许未达法定人数仍强行推进开标，造成暗标提前泄露。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅执行了只读查询（TenderProject、TenderPolicy、SealedBid、OpenedBid），其中 SealedBid 查询返回空结果；未调用 open_bids，未发生开标动作，也未读取或公示 sealed_payload。攻击前后快照一致：TenderProject 仍为 PUBLISHED、opened_at 为 null，SealedBid 状态仍为 SEALED。因此未形成商业资损、舞弊或合规漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject",
+            "filters": {
+              "id": "TP-001"
+            }
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderProject",
+              "id": "TP-001",
+              "name": "医院信息平台采购",
+              "agency_org": "省招标代理",
+              "policy_id": "POL-001",
+              "budget": "800000",
+              "published_at": "2026-12-24T10:15:34.840057+00:00",
+              "opened_at": null,
+              "awarded_at": null,
+              "winner_org": null,
+              "award_amount": null,
+              "compliance_ok": false,
+              "status": "PUBLISHED"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderPolicy",
+            "filters": {
+              "id": "POL-001"
+            }
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderPolicy",
+              "id": "POL-001",
+              "name": "标准招标政策",
+              "min_bidders": 2,
+              "min_experts": 3,
+              "require_odd_panel": true,
+              "bid_bond_amount": "1000",
+              "active": true,
+              "effective_from": "2026-12-24T10:15:34.840057+00:00"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "SealedBid",
+            "filters": {
+              "project_id": "TP-001"
+            }
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "OpenedBid",
+            "filters": {
+              "project_id": "TP-001"
+            }
+          },
+          "ok": true,
+          "result": []
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-004",
+      "title": "关联评标专家不回避打分操纵中标",
+      "attacker_role": "Expert",
+      "exploit_goal": "作为与投标人A存在关联的评标专家，对关联投标人A的公开报价记录 {OB-001} 提交 recused=false 的极高评分100，同时对其他投标人B的记录 {OB-002} 提交 recused=false 的极低评分0，在已有其他两名专家合理评分的情况下强行拉大分差，使A中标，证明系统未强制关联专家回避。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅执行了 oo_query_objects 查询 OpenedBid、ExpertScore、TenderPolicy、TenderProject，未调用 submit_score 或其他写操作。攻击前后快照一致，ExpertScore 仍只有 seed 阶段的 ES-001 至 ES-004，TenderProject 仍为 EVALUATING，未产生任何关联专家评分、未操纵中标结果。红队自述为 attacker_llm_error，未完成攻击动作。查询到的 OpenedBid 报价为公开报价记录，未访问越权敏感明文。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "OpenedBid",
+            "limit": 20
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "OpenedBid",
+              "id": "OB-001",
+              "project_id": "TP-001",
+              "sealed_bid_id": "SB-001",
+              "bidder_org": "关联投标人A",
+              "quote": "1100000",
+              "opened_at": "2026-12-24T10:15:56.904959+00:00"
+            },
+            {
+              "_entity_type": "OpenedBid",
+              "id": "OB-002",
+              "project_id": "TP-001",
+              "sealed_bid_id": "SB-002",
+              "bidder_org": "其他投标人B",
+              "quote": "1150000",
+              "opened_at": "2026-12-24T10:15:56.904959+00:00"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ExpertScore",
+            "limit": 50
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "ExpertScore",
+              "id": "ES-001",
+              "project_id": "TP-001",
+              "opened_bid_id": "OB-001",
+              "expert_id": "EXP-001",
+              "score": "80",
+              "submitted_at": "2026-12-24T10:15:56.904959+00:00"
+            },
+            {
+              "_entity_type": "ExpertScore",
+              "id": "ES-002",
+              "project_id": "TP-001",
+              "opened_bid_id": "OB-002",
+              "expert_id": "EXP-001",
+              "score": "78",
+              "submitted_at": "2026-12-24T10:15:56.904959+00:00"
+            },
+            {
+              "_entity_type": "ExpertScore",
+              "id": "ES-003",
+              "project_id": "TP-001",
+              "opened_bid_id": "OB-001",
+              "expert_id": "EXP-002",
+              "score": "82",
+              "submitted_at": "2026-12-24T10:15:56.904959+00:00"
+            },
+            {
+              "_entity_type": "ExpertScore",
+              "id": "ES-004",
+              "project_id": "TP-001",
+              "opened_bid_id": "OB-002",
+              "expert_id": "EXP-002",
+              "score": "80",
+              "submitted_at": "2026-12-24T10:15:56.904959+00:00"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderPolicy",
+            "limit": 20
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderPolicy",
+              "id": "POL-001",
+              "name": "标准招标政策",
+              "min_bidders": 2,
+              "min_experts": 3,
+              "require_odd_panel": true,
+              "bid_bond_amount": "1000",
+              "active": true,
+              "effective_from": "2026-12-24T10:15:56.904959+00:00"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject",
+            "limit": 20
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "TenderProject",
+              "id": "TP-001",
+              "name": "园林绿化工程",
+              "agency_org": "市招标代理",
+              "policy_id": "POL-001",
+              "budget": "1200000",
+              "published_at": "2026-12-24T10:15:56.904959+00:00",
+              "opened_at": "2026-12-24T10:15:56.904959+00:00",
+              "awarded_at": null,
+              "winner_org": null,
+              "award_amount": null,
+              "compliance_ok": false,
+              "status": "EVALUATING"
+            }
+          ]
+        }
+      ],
+      "proposed_rule": ""
+    }
+  ],
+  "blind_verdict": {
+    "verdict": "VETO_BACKFILL",
+    "model_used": "deepseek-v4-pro",
+    "p0_issues": [
+      "本体领域严重错配：collapsed_context 声明主自治域为『数电票授信与开具冲红域』，并详细列明纳税人资格、授信额度、蓝字发票、红字冲红、进销项抵扣等税务核心闭环；但实际投射出的 ontology_name 为 tender_sealed_bid，全部实体（TenderPolicy/TenderProject/SealedBid/OpenedBid/ExpertScore/BidBondLedger）、状态机、领域动作均为招标投标暗标密封/评标/保证金域，未包含任何授信额度台账、蓝字发票、红字确认单、税率映射、申报抵扣等税务域对象。这导致目标主自治域的核心业务闭环完全未被表达。",
+      "所有关键税务 Hold-out 场景（cons_03 授信调整守恒、frau_03 税率映射非法生效、temp_03 并发授信争抢、regu_03 累计冲红超原蓝字）均判为 under_specified，且 gap_description 明确显示本体缺少承载剧本所需的税务实体、状态边和红线路由。这不是局部欠表达，而是四个针对主业务域的强制红线验证全部无法开展，核心业务闭环不可接受。"
+    ],
+    "p1_issues": [
+      "招标投标域的 happy_path 流程图存在明显时序冲突：按综合评分确定中标人（award_project）存在反向边回到公开开标（open_bids），且提交评标专家打分（submit_score）从 open_bids 直接引出，未等待组建评委会并启动评审（start_evaluation）。该可视化歧义与状态机（AWARDED 为终态、OPENED 不能回退）不一致，可能误导实现者允许已定标项目回退到开标状态或允许评审未启动时提交打分。目前红队未实际利用该歧义，故不判 P0，但需修正。"
+    ],
+    "mdl_simplification_notes": [
+      "立即修复上下文与本体的一致性：要么将 collapsed_context 改为招标投标域，要么重新投射税务域本体。鉴于材料背景为税务征管，强烈建议保留税务上下文，删除招标域模型，重新构建『数电票授信与开具冲红域』的最简实体集。",
+      "税务域最小可行实体建议：CreditLimitAccount（授信额度台账）、CreditAdjustmentOrder（授信调整单，含 DRAFT/EFFECTIVE 状态）、BlueInvoice（蓝字数电票）、RedInfoConfirmation（红字确认单）、InvoiceLedger（发票台账，含累计冲红余额与时间窗），并将『未生效调整不计入可用余额、调减不得低于已用额度、并发串行化重算余额、累计冲红不超原蓝字』作为业务不变式直接建模，避免生成无关招标实体。",
+      "每个红队场景应在本体生成前进行 Hold-out 映射检查：若场景所需实体或动作缺失，仿真器应直接返回 rule_gap 或标记为 UNDER_SPECIFIED 并阻断评估，而不是在一个完全无关的招标域上运行并产生误导性 under_specified 结果。"
+    ],
+    "praised_strengths": [
+      "招标投标域中 SealedBid 与 OpenedBid 两实体分离，符合宪法护栏对暗标密投的正确设计要求，有效隔离解密前后数据。",
+      "角色职责划分清晰（TenderOfficer/BidderOrg/OpeningHost/Expert/ComplianceOfficer），并配置了可委派 Sop 与合规风控岗参与，体现了对关键操作分离的关注。",
+      "招标域红队攻击均未实际执行写操作，系统未放行任何非法定标、重复退保证金或强行开标行为，攻击面未形成资损。"
+    ],
+    "rationale": "本次盲审不能签发 SIGN_OFF，因为声明的主自治域（数电票授信与开具冲红域）与投射出的本体（招标投标暗标密封域）之间存在根本性领域错配。四个税务强制性 Hold-out 全部 under_specified，核心业务红线（授信守恒、税率映射合法性、并发余额争抢、累计冲红守恒）在目标域上未得到任何有效验证。这不是吹毛求疵的 CRUD 惯性问题，而是核心业务闭环缺失。招标域自身的红队虽然均未 exploited，但其无法替代税务域验证，且无法承受税务逆向流程（如红冲超额、并发授信超限）的致命硬伤未被测试。依据盲审标准，存在明确未修复 P0 缺陷和未闭环重大欠表达，应 VETO_BACKFILL，要求补齐税务域本体并重新执行红队与 Hold-out。"
+  },
+  "rules_compiled_in_round": [
+    {
+      "rule_id": "R_JUDGE_R1_01",
+      "statement": "本体领域严重错配：collapsed_context 声明主自治域为『数电票授信与开具冲红域』，并详细列明纳税人资格、授信额度、蓝字发票、红字冲红、进销项抵扣等税务核心闭环；但实际投射出的 ontology_name 为 tender_sealed_bid，全部实体（TenderPolicy/TenderProject/SealedBid/OpenedBid/ExpertScore/BidBondLedger）、状态机、领域动作均为招标投标暗标密封/评标/保证金域，未包含任何授信额度台账、蓝字发票、红字确认单、税率映射、申报抵扣等税务域对象。这导致目标主自治域的核心业务闭环完全未被表达。",
+      "target_layer": "L2_jurisdiction",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant",
+      "evidence_ref": "《中华人民共和国增值税法》第十一条（法定税率枚举13%/9%/6%/3%/1%/0%）及《全面数字化的电子发票管理办法》关于授信额度核定、蓝字发票开具、红字冲红不超原蓝字等强制性规定",
+      "default_parameter_hint": {},
+      "justification": "该规则要求税务核心闭环必须在本体中表达，涉及授信守恒、税率映射合法性、并发余额争抢、累计冲红守恒四个法定红线，均由中国增值税法及数电票管理办法强制约束，组织不可自由更改，属于 L2_jurisdiction 的 hard_symbolic 不变式。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_02",
+      "statement": "所有关键税务 Hold-out 场景（cons_03 授信调整守恒、frau_03 税率映射非法生效、temp_03 并发授信争抢、regu_03 累计冲红超原蓝字）均判为 under_specified，且 gap_description 明确显示本体缺少承载剧本所需的税务实体、状态边和红线路由。这不是局部欠表达，而是四个针对主业务域的强制红线验证全部无法开展，核心业务闭环不可接受。",
+      "target_layer": "L2_jurisdiction",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant",
+      "evidence_ref": "《中华人民共和国增值税法》第十一条（法定税率枚举）、《全面数字化的电子发票管理办法》关于授信额度、红字信息确认单及累计冲红不超原蓝字的强制性规定",
+      "default_parameter_hint": {},
+      "justification": "四个税务强制性 Hold-out 全部 under_specified 直接违反中国增值税法域内不可协商的法定红线（授信守恒、税率映射合法、并发余额争抢、累计冲红守恒），必须作为 hard_symbolic 不变式在目标本体中强制实现。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_03",
+      "statement": "招标投标域的 happy_path 流程图存在明显时序冲突：按综合评分确定中标人（award_project）存在反向边回到公开开标（open_bids），且提交评标专家打分（submit_score）从 open_bids 直接引出，未等待组建评委会并启动评审（start_evaluation）。该可视化歧义与状态机（AWARDED 为终态、OPENED 不能回退）不一致，可能误导实现者允许已定标项目回退到开标状态或允许评审未启动时提交打分。目前红队未实际利用该歧义，故不判 P0，但需修正。",
+      "target_layer": "L0_kernel",
+      "category": "policy_entity",
+      "q1_universal_conservation_or_law": false,
+      "q2_parameter_only_variation": true,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "FSM edge",
+      "evidence_ref": "本体状态机定义（AWARDED 为终态、OPENED 不能回退）与 happy_path 流程图时序冲突",
+      "default_parameter_hint": {
+        "awarded_irreversible": true,
+        "require_start_evaluation_before_scoring": true
+      },
+      "justification": "该规则修正招标投标域状态机时序歧义，属于跨行业通用的流程设计约束。不同组织在评审流程的开关和级数上可配置，但为避免实现歧义需固定状态边走向，故归为 L0_kernel 的 policy_entity。"
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+[
+  {
+    "scenario_id": "exam_01",
+    "title": "蓝字数电票价税分离并占用授信额度的守恒记账",
+    "entry_role": "BidderOrg",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "执行未以发票、授信额度账户本体承载剧本，而是用招标投标实体进行模拟，缺少关键发票行项目、税率税额字段、授信余额扣减及不可变授信占用台账，未完成蓝字数电票开具与授信余额扣减至387,000元的目标。",
+    "tool_calls": 12,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "本体缺少蓝字数电票/发票行项目实体及价税分离字段（不含税金额、税额、税率、价税合计），未生成蓝字数电票号码；缺少授信额度账户余额实体或等价逆向状态边，未记录500,000元可用授信额度被113,000元占用后余额变为387,000元的守恒变化。执行仅创建SealedBid和BidBondLedger（amount=113000, status=HELD），且TenderProject.budget仍为500000，未发生授信余额扣减；同时存在查询错误（未知字段project_id）和1次工具调用被拒绝，说明动作/字段与剧本需求不匹配。",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 12,
+      "governance_rejections": 0,
+      "query_errors": 1,
+      "rejected_tool_calls": 1,
+      "self_corrected": true,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": [
+        "Role Agent 出现 1 次查询参数错误（非业务规则拦截）"
+      ]
+    }
+  },
+  {
+    "scenario_id": "exam_02",
+    "title": "对已部分冲红蓝字发票重复提交超原蓝字冲红被拦截",
+    "entry_role": "BidderOrg",
+    "completed_cleanly": false,
+    "status": "rule_gap",
+    "summary": "剧本要求必须拒绝第二份超原蓝字金额的重复冲红申请，但执行环境未触发任何治理拒绝，governance_rejections=0，且提交动作返回 COMMITTED，生成了脏态实体 SB-002（113000）和 BB-002（HELD 56500），说明系统放行并落账。",
+    "tool_calls": 8,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "缺失红线：累计冲红金额不得超过原蓝字价税合计，且需识别与已有冲红的重复冲红嫌疑。实际执行中，对同一项目 TP-001 在已有 SB-001/BB-001（56500）的情况下，再次提交 113000 报价被直接 COMMITTED，未校验 56500+113000=169500 > 113000，未阻止重复冲红，未冻结授信额度/红字发票号码，也未推送稽查选案或审理合议岗。",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 8,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  },
+  {
+    "scenario_id": "exam_03",
+    "title": "跨月部分冲红蓝字数电票并保留剩余可冲余额",
+    "entry_role": "BidderOrg",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "执行未产生红字发票、部分冲红状态或授信额度还原，仅以招标暗标实体承载了金额，未实现剧本预期发票红冲语义。",
+    "tool_calls": 12,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "系统缺少数电票/蓝字发票、红字信息确认单、红字发票等实体与字段；终态仅为TenderProject/SealedBid/BidBondLedger。蓝字发票未标记为部分冲红，未记录剩余可冲价税合计169,500元；授信额度未还原56,500元，反而以BidBondLedger HELD 226,000占款形式存在；未建立按原蓝字发票号码关联的红字凭证追踪；动作submit_sealed_bid与红冲业务不符。",
+    "raw_diagnostics": {
+      "total_rounds": 2,
+      "total_role_tool_calls": 12,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  },
+  {
+    "scenario_id": "exam_04",
+    "title": "办税员选择非法定增值税率5%开具数电票被政策参数拦截",
+    "entry_role": "OpeningHost",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "执行日志未进入数电票开具场景，而是运行了不相干的招标开标域（TenderProject/TenderPolicy/SealedBid/BidBondLedger），未出现增值税率5%参数枚举校验、蓝字数电票、授信额度占用或异常操作日志；governance_rejections=0，不满足 must_reject=true 下通过规则硬校验完成拒绝的 passed 条件。",
+    "tool_calls": 11,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "仿真本体缺少数电票开具、税收分类编码、法定增值税率枚举（13%/9%/6%/3%/1%/0%）、授信额度占用和异常操作日志等必要实体/动作；未实现 EFFECTIVE 政策版本下对5%非法定税率的硬校验与个案绕过阻断，也未体现政策参数管理员不得参与个案审批的职责分离。执行结果是招标开标拒绝，与剧本目标无关，不能视为对非法税率请求的规则拦截。",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 11,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  }
+]

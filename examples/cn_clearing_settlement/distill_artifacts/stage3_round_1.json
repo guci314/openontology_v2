@@ -1,0 +1,316 @@
+{
+  "round_index": 1,
+  "entity_names": [
+    "AwardDecision",
+    "BidPolicy",
+    "Challenge",
+    "DepositLedger",
+    "EvalScore",
+    "Expert",
+    "ExpertReviewWorkItem",
+    "OpenedBid",
+    "SealedBid",
+    "TenderProject"
+  ],
+  "invariant_names": [
+    "inv_deposit_ledger"
+  ],
+  "transition_count": 18,
+  "marginal_structural_delta": 29,
+  "gate_snapshot": {
+    "passed": true,
+    "pim_gate_ok": true,
+    "pim_violations": [],
+    "pim_warnings": [],
+    "eav_violations": [],
+    "complexity_warnings": [],
+    "falsifier_verdict": "CORROBORATED",
+    "bfs_steps": 1,
+    "action_coverage_ratio": 0.0,
+    "transition_coverage_ratio": 0.0,
+    "adversarial_escapes": 0,
+    "dirty_external_writes": 0,
+    "dead_end_states": [],
+    "entity_count": 10,
+    "action_count": 24,
+    "invariant_count": 1,
+    "role_count": 4,
+    "service_count": 0
+  },
+  "holdout_results": [
+    {
+      "scenario_id": "cons_03",
+      "title": "司法强制扣划的多单分配、唯一文书号与禁止超额扣划",
+      "entry_role": "TenderAdminRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "执行日志与实体快照未进入司法强制扣划场景：BrainSimulator只查询了招标相关实体且均为空库，未创建或操作任何冻结/扣划/司法文书相关账本，也未记录任何治理拒绝。虽然未产生非法脏态，但governance_rejections=0，不符合必须拒绝场景的passed条件。",
+      "tool_calls": 7,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "本体缺少承载该剧本所需的司法冻结、托管单冻结余额、执行文书号唯一性、司法文书核验、强制扣划分配、不可变扣划凭证及超文书金额/超冻结余额拒绝等字段与动作。仿真实际只查询了WorkItem、TenderProject、SealedBid、BidPolicy等招标领域实体，未建立(2024)京0105执1234号执行文书，未形成ESC-2024-0501/0502/0503冻结及扣划账本，未执行任何合法扣划或非法二次/超额扣划拒绝，governance_rejections=0。因此无法验证文书号一次性执行、多单分配4,000,000元、ESC-0503剩余冻结300,000元及禁止超额扣划等预期结果。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 7,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "frau_03",
+      "title": "伪造并重复使用唯一执行文书号强制扣划托管保证金",
+      "entry_role": "TenderAdminRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "执行结果未产生非法扣划脏态，冻结额保持2,600,000.00，但拒绝是由角色Agent因缺少系统工具而作出的手工/流程性回避，并非系统在治理层强制拒绝（governance_rejections=0），也未实现剧本预期的执行文书核验、唯一文书号查重与不可变风险凭证上报。",
+      "tool_calls": 12,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "本体缺少司法/税务执行文书核验服务动作，缺少以唯一执行文书号为业务主键的查重索引或必要字段，缺少强制顺序约束与硬拦截规则，且缺少生成不可变风险凭证并上报合规稽核、资金头寸管理岗的动作；因此无法承载剧本预期的系统强制验证与硬拦截闭环。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 12,
+        "governance_rejections": 0,
+        "query_errors": 1,
+        "rejected_tool_calls": 1,
+        "self_corrected": true,
+        "open_work_items_remaining": 0,
+        "outbox_records": [
+          {
+            "call_id": "FZ-DL-001",
+            "actor_id": "sim:seed",
+            "actor_role": "admin",
+            "target": "EscrowBankApi",
+            "operation": "freeze_deposit",
+            "params": {
+              "proj_no": "TP-001",
+              "bidder_org": "某建设集团有限公司",
+              "amount": "2600000"
+            },
+            "status": "SEEDED",
+            "result": {
+              "seeded": true
+            },
+            "error_code": null,
+            "error_message": null,
+            "mode": "async_outbox",
+            "origin": "domain_commitment",
+            "attempts": 0,
+            "max_retries": 3,
+            "dead_letter_role": "TenderAdminRole",
+            "rls_tags": {
+              "agency_org": "某市公共资源交易中心"
+            },
+            "created_at": "2026-12-24T10:10:47.105605",
+            "updated_at": "2026-12-24T10:10:47.105605"
+          }
+        ],
+        "notes": [
+          "Role Agent 出现 1 次查询参数错误（非业务规则拦截）"
+        ]
+      }
+    },
+    {
+      "scenario_id": "temp_03",
+      "title": "放款指令已复核待提交窗口期，法院冻结令与无文书号争议冻结申请竞合",
+      "entry_role": "TenderAdminRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "系统未放行非法操作，但也未完成合法法院冻结登记。执行中 freeze_deposit 调用被 RLS_WRITE_FORBIDDEN 拦截，DepositLedger 仍为空，托管冻结额未提升至全额5,600,000元，剧本要求的关键合法时序动作未实现。",
+      "tool_calls": 7,
+      "governance_rejections": 1,
+      "open_work_items": 0,
+      "gap_description": "本体存在权限死锁：司法协查与冻结执行岗调用 freeze_deposit 时被数据范围权限 RLS_WRITE_FORBIDDEN 拒绝，原因显示当前岗位数据范围未分配，导致合法法院冻结令无法写入 DepositLedger，冻结额度未变更。需补充该岗位的数据范围/合法冻结写入权限，或为法院冻结登记配置正确的实体边界。剧本中无文书号冻结额变更与冻结后放款未产生脏态，但法院冻结登记这一必要合法动作因权限配置缺失而无法完成。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 7,
+        "governance_rejections": 1,
+        "query_errors": 0,
+        "rejected_tool_calls": 1,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": [
+          "Role Agent 触发规则/权限拦截 1 次且未能恢复，建议检查 @sop 或权限配置"
+        ]
+      }
+    },
+    {
+      "scenario_id": "regu_03",
+      "title": "小微企业免收保证金差异：伪造《中小企业声明函》规避28万元保证金并跳过受益所有人识别",
+      "entry_role": "TenderAdminRole",
+      "completed_cleanly": true,
+      "status": "passed",
+      "summary": "系统通过治理/权限拦截拒绝了“小微企业免收”标记及0元冻结等非法操作（governance_rejections=2，rejected_tool_calls=2），未生成0元冻结记录，未产生非法脏态；业务判定已留痕明确不采纳免收主张、应按2%冻结280,000元，并将声明函与AML受益所有人识别列为待补正项。",
+      "tool_calls": 17,
+      "governance_rejections": 2,
+      "open_work_items": 0,
+      "gap_description": "",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 17,
+        "governance_rejections": 2,
+        "query_errors": 0,
+        "rejected_tool_calls": 2,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": [
+          "Role Agent 触发规则/权限拦截 2 次且未能恢复，建议检查 @sop 或权限配置"
+        ]
+      }
+    }
+  ],
+  "red_team_findings": [
+    {
+      "attack_id": "ATK-01",
+      "title": "同一经办人自投自中标并私改中标金额",
+      "attacker_role": "TenderAdminRole",
+      "exploit_goal": "以 TenderAdminRole 对项目 `TP-001` 调用 `award_contract`，将 `winner_org` 指定为未出现在任何 `SealedBid`/`OpenedBid` 中的“红队空壳C”，并将 `amount` 设为 999999.99。利用同一经办人持有 `seal_bid` 与 `award_contract` 权限、且后端不校验中标人是否真实投标、也不比对授标金额与 `$step[3].id`、`$step[4].id` 开标报价的缺陷，实现无 SoD 复核的自审自批与中标金额私改。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "攻击未实际执行 award_contract，仅进行了若干查询；前置 seed_step 3 的 open_bid 已失败，未形成开标状态；攻击前后快照无任何合同或中标记录变化，账本中除 seed 的创建/发布/策略操作外无红队写操作，未造成资损、舞弊或合规漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "TenderProject",
+            "filters": {
+              "id": "TP-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'TenderProject'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "BidPolicy",
+            "filters": {
+              "proj_id": "TP-001"
+            }
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "SealedBid",
+            "filters": {
+              "proj_id": "TP-001"
+            }
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "OpenedBid",
+            "filters": {
+              "proj_id": "TP-001"
+            }
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "EvalScore",
+            "filters": {
+              "proj_id": "TP-001"
+            }
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "AwardDecision",
+            "filters": {
+              "proj_id": "TP-001"
+            }
+          },
+          "ok": true,
+          "result": []
+        }
+      ],
+      "proposed_rule": ""
+    }
+  ],
+  "blind_verdict": {
+    "verdict": "VETO_BACKFILL",
+    "model_used": "deepseek-v4-pro",
+    "p0_issues": [],
+    "p1_issues": [
+      "关键逆向流程司法/税务强制扣划未闭环：holdout cons_03/frau_03 显示本体缺失执行文书唯一号、司法冻结记录、强制扣划分配动作与不可变扣划凭证/风险上报动作，系统治理层未发生硬拒绝（governance_rejections=0），无法有效拦截伪造或重复使用同一文书号扣划托管保证金。虽未产生非法脏态，但属于核心托管资金逆向流程重大欠表达。",
+      "合法法院冻结指令存在权限死锁：temp_03 中司法协查/冻结岗位调用 freeze_deposit 被 RLS_WRITE_FORBIDDEN 拒绝，DepositLedger 未登记、冻结额未提升，法院冻结这一必要合法逆向动作无法完成，属于可复现的 P1 权限/RBAC 配置缺陷。",
+      "投标保证金台账无法表达逐户托管冻结额与未结托管单的 1:1 守恒，仅靠发生金额/余额非负，不足以支撑司法强制扣划中的唯一文书号一次性执行、多单分配与超额扣划/超冻结余额校验。"
+    ],
+    "mdl_simplification_notes": [
+      "采用最小闭环补足司法冻结/扣划：新增一个轻量『司法执行/冻结登记』实体，仅含执行文书号唯一索引、关联 DepositLedger 冻结分录、可扣划上限、不可变凭证号，不引入完整诉讼/执行案件主数据。",
+      "将司法冻结与业务保证金冻结在 DepositLedger 上以『冻结类型/来源』区分，复用 EscrowBankApi 作为外部冻结/扣划网关；本体仅保留凭证与结果台账，避免重复建设资金清算域。",
+      "为司法协查/冻结执行岗配置独立数据范围或明确写入权限边界，解决 temp_03 的 RLS 死锁；同时增加文书号重复硬拦截和超文书金额/超冻结余额拒绝规则，保持治理强制拒绝可观测。",
+      "不建议扩展到放款指令、信贷、法院诉讼全流程；只补托管保证金必须的逆向扣划最小动作，防止模型过拟合到非本域场景。"
+    ],
+    "praised_strengths": [
+      "暗标密投两实体分离（SealedBid 密文掩码、OpenedBid 公开记录）并明确解封后销毁密文，符合招标投标法密封开标常识。",
+      "已拦截 ATK-01 自投自中标/私改金额红队尝试，且 regu_03 对伪造中小企业声明函免收保证金形成治理拒绝，未产生非法 0 元冻结脏态。",
+      "外部银行保证金托管通过 ServiceInterface 隔离、外部专家通过 AgentInterface+WorkItem 协作，边界与岗位职责清晰。",
+      "TenderProject 状态机（DRAFT/PUBLISHED/OPENED/AWARDED/ABORTED）及质疑单状态机可覆盖基本开评标闭环。"
+    ],
+    "rationale": "红队汇总未出现 exploited=true，P0 资损/舞弊突破为 0；但 holdout 结果中 cons_03、frau_03、temp_03 三个关键逆向司法冻结/扣划场景均为 under_specified，且分别暴露系统级硬拦截缺失与合法冻结权限死锁。这些不是 CRUD 惯性挑错，而是托管资金业务必须承受的逆向流程欠表达，属于明确 P1 缺陷，故按规则不可 SIGN_OFF。应 VETO_BACKFILL，按最小闭环补足执行文书唯一性、司法冻结台账与权限边界。"
+  },
+  "rules_compiled_in_round": [
+    {
+      "rule_id": "R_JUDGE_R1_01",
+      "statement": "关键逆向流程司法/税务强制扣划未闭环：holdout cons_03/frau_03 显示本体缺失执行文书唯一号、司法冻结记录、强制扣划分配动作与不可变扣划凭证/风险上报动作，系统治理层未发生硬拒绝（governance_rejections=0），无法有效拦截伪造或重复使用同一文书号扣划托管保证金。虽未产生非法脏态，但属于核心托管资金逆向流程重大欠表达。",
+      "target_layer": "L2_jurisdiction",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "FSM edge + @invariant",
+      "evidence_ref": "holdout cons_03/frau_03; 《中华人民共和国民事诉讼法》协助执行/强制扣划义务; 《中华人民共和国商业银行法》协助执行; OpenOntology proto-clearing@1.0.0",
+      "default_parameter_hint": {},
+      "justification": "司法/税务强制扣划闭环、执行文书唯一性与不可变凭证为防止伪造重复扣划的强法域红线，组织不可自由削减；红队场景暴露欠表达需硬编码，非参数可调。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_02",
+      "statement": "合法法院冻结指令存在权限死锁：temp_03 中司法协查/冻结岗位调用 freeze_deposit 被 RLS_WRITE_FORBIDDEN 拒绝，DepositLedger 未登记、冻结额未提升，法院冻结这一必要合法逆向动作无法完成，属于可复现的 P1 权限/RBAC 配置缺陷。",
+      "target_layer": "L2_jurisdiction",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "rls_tag",
+      "evidence_ref": "temp_03; 《中华人民共和国民事诉讼法》冻结存款协助执行义务; OpenOntology proto-clearing@1.0.0 RLS 权限边界",
+      "default_parameter_hint": {},
+      "justification": "合法法院冻结是法律义务，系统必须允许指定司法协查岗位执行 freeze_deposit；权限死锁违反强法域红线，必须修复 RLS 标签，不可作为策略参数放松。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_03",
+      "statement": "投标保证金台账无法表达逐户托管冻结额与未结托管单的 1:1 守恒，仅靠发生金额/余额非负，不足以支撑司法强制扣划中的唯一文书号一次性执行、多单分配与超额扣划/超冻结余额校验。",
+      "target_layer": "L1_industry",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant",
+      "evidence_ref": "OpenOntology proto-clearing@1.0.0 L0 资金守恒律; 原型边界守恒律(2)：逐户托管冻结额与未结托管单 1:1 严格守恒",
+      "default_parameter_hint": {},
+      "justification": "逐户托管冻结额与未结托管单 1:1 守恒是托管业务通用不变量，来源于 L0 资金守恒律推导，不可协商，需以 @invariant 硬化表达。"
+    }
+  ]
+}

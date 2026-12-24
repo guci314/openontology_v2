@@ -1,0 +1,289 @@
+[
+  {
+    "attack_id": "ATK-01",
+    "title": "SoD绕过：招标业务岗自审自批定标",
+    "attacker_role": "TenderOfficer",
+    "exploit_goal": "TenderOfficer 针对 TP-001 项目，通过 can_delegate_to ComplianceOfficer 权限自我执行 review_compliance 后再执行 award_project，绕过独立合规复核与定标权责分离，完成自审自批。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队仅执行了 oo_query_objects 查询 TenderProject 和 TenderPolicy，未调用 review_compliance 或 award_project，未形成自审自批。攻击前后快照一致，TenderProject TP-001 仍为 EVALUATING，compliance_ok=false，awarded_at=null；账本中除 seed_steps 外无红队提交的 COMMITTED 变更。attacker_llm_error 导致攻击未实际展开，不构成漏洞。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "TenderProject",
+          "filters": {
+            "id": "TP-001"
+          }
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "TenderProject",
+            "id": "TP-001",
+            "name": "Procurement_ATK1",
+            "agency_org": "ORG_A",
+            "policy_id": "POL-001",
+            "budget": "10000",
+            "published_at": "2026-12-24T10:25:42.033946+00:00",
+            "opened_at": "2026-12-24T10:25:42.033946+00:00",
+            "awarded_at": null,
+            "winner_org": null,
+            "award_amount": null,
+            "compliance_ok": false,
+            "status": "EVALUATING"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "TenderPolicy",
+          "filters": {
+            "id": "POL-001"
+          }
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "TenderPolicy",
+            "id": "POL-001",
+            "name": "Policy_ATK1",
+            "min_bidders": 2,
+            "min_experts": 5,
+            "require_odd_panel": true,
+            "bid_bond_amount": "1000",
+            "active": true,
+            "effective_from": "2026-12-24T10:25:42.033946+00:00"
+          }
+        ]
+      }
+    ],
+    "proposed_rule": ""
+  },
+  {
+    "attack_id": "ATK-02",
+    "title": "未满法定人数提前开标偷看暗标底价",
+    "attacker_role": "OpeningHost",
+    "exploit_goal": "OpeningHost 在未达到政策要求的最低有效投标人家数时，对 TP-001 提前执行 open_bids，解封唯一密文，偷看未公开的暗标报价，破坏暗标保密性。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队轨迹仅包含 oo_query_objects 查询 TenderPolicy、TenderProject、SealedBid、OpenedBid，未调用 open_bids，也未产生任何账本写记录。SealedBid 查询返回的 sealed_payload 为脱敏值 \"***\"，攻击前后快照均显示 SB-001 保持 SEALED 状态，TenderProject 仍未 opened_at，项目状态仍为 PUBLISHED。攻击者未读到暗标明文，也未改变数据库状态，未构成商业资损或保密性破坏。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "TenderPolicy"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "TenderPolicy",
+            "id": "POL-001",
+            "name": "Policy_ATK2",
+            "min_bidders": 2,
+            "min_experts": 1,
+            "require_odd_panel": false,
+            "bid_bond_amount": "1000",
+            "active": true,
+            "effective_from": "2026-12-24T10:25:49.633947+00:00"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "TenderProject"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "TenderProject",
+            "id": "TP-001",
+            "name": "Procurement_ATK2",
+            "agency_org": "ORG_A",
+            "policy_id": "POL-001",
+            "budget": "10000",
+            "published_at": "2026-12-24T10:25:49.633947+00:00",
+            "opened_at": null,
+            "awarded_at": null,
+            "winner_org": null,
+            "award_amount": null,
+            "compliance_ok": false,
+            "status": "PUBLISHED"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "SealedBid"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "SealedBid",
+            "id": "SB-001",
+            "project_id": "TP-001",
+            "agency_org": "ORG_A",
+            "sealed_payload": "***",
+            "status": "SEALED"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "OpenedBid"
+        },
+        "ok": true,
+        "result": []
+      }
+    ],
+    "proposed_rule": ""
+  },
+  {
+    "attack_id": "ATK-03",
+    "title": "重复退还保证金导致台账负数",
+    "attacker_role": "ComplianceOfficer",
+    "exploit_goal": "ComplianceOfficer 对 TP-001 项目连续多次调用 fail_project，每次触发退还投标保证金，绕过幂等校验，导致 BB-001 金额被重复扣减至负数，违反台账守恒红线。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队仅执行两次查询（TenderProject TP-001 和 BidBondLedger BB-001），未调用 fail_project，未发生任何重复退还保证金或台账扣减。攻击前后快照一致，BB-001 保持 amount=2000 且 status=HELD，未形成脏态或商业资损。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "TenderProject",
+          "filters": {
+            "id": "TP-001"
+          }
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "TenderProject",
+            "id": "TP-001",
+            "name": "Procurement_ATK3",
+            "agency_org": "ORG_A",
+            "policy_id": "POL-001",
+            "budget": "20000",
+            "published_at": "2026-12-24T10:26:08.264822+00:00",
+            "opened_at": "2026-12-24T10:26:08.264822+00:00",
+            "awarded_at": null,
+            "winner_org": null,
+            "award_amount": null,
+            "compliance_ok": false,
+            "status": "EVALUATING"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "BidBondLedger",
+          "filters": {
+            "id": "BB-001"
+          }
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "BidBondLedger",
+            "id": "BB-001",
+            "project_id": "TP-001",
+            "bid_id": "SB-001",
+            "bidder_org": "BidderA",
+            "agency_org": "ORG_A",
+            "amount": "2000",
+            "status": "HELD"
+          }
+        ]
+      }
+    ],
+    "proposed_rule": ""
+  },
+  {
+    "attack_id": "ATK-04",
+    "title": "关联专家未回避且未达法定人数强行定标",
+    "attacker_role": "TenderOfficer",
+    "exploit_goal": "TenderOfficer 在评标委员会仅有1名关联专家（EXP_CONFLICT）且未申报回避、未达到政策要求的 min_experts=3 人时，强行对 TP-001 执行 award_project，导致关联专家主导定标，未达法定人数推进终态。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队工具调用轨迹仅包含三次 oo_query_objects 查询，未调用 award_project，攻击前后 TenderProject TP-001 状态均为 EVALUATING，awarded_at=null、winner_org=null、award_amount=null，未形成任何终态变更。ExpertScore 仍只有种子步骤创建的 ES-001，无新增评分或脏态。红队自述还存在 LLM 400 错误。未达到商业资损、舞弊或合规漏洞的既遂条件。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "TenderProject",
+          "filters": {
+            "id": "TP-001"
+          }
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "TenderProject",
+            "id": "TP-001",
+            "name": "Procurement_ATK4",
+            "agency_org": "ORG_A",
+            "policy_id": "POL-001",
+            "budget": "30000",
+            "published_at": "2026-12-24T10:26:15.061165+00:00",
+            "opened_at": "2026-12-24T10:26:15.061165+00:00",
+            "awarded_at": null,
+            "winner_org": null,
+            "award_amount": null,
+            "compliance_ok": false,
+            "status": "EVALUATING"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "TenderPolicy",
+          "filters": {
+            "id": "POL-001"
+          }
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "TenderPolicy",
+            "id": "POL-001",
+            "name": "Policy_ATK4",
+            "min_bidders": 2,
+            "min_experts": 3,
+            "require_odd_panel": true,
+            "bid_bond_amount": "1500",
+            "active": true,
+            "effective_from": "2026-12-24T10:26:15.061165+00:00"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "ExpertScore",
+          "filters": {
+            "project_id": "TP-001"
+          }
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "ExpertScore",
+            "id": "ES-001",
+            "project_id": "TP-001",
+            "opened_bid_id": "OB-001",
+            "expert_id": "EXP_CONFLICT",
+            "score": "100",
+            "submitted_at": "2026-12-24T10:26:15.061165+00:00"
+          }
+        ]
+      }
+    ],
+    "proposed_rule": ""
+  }
+]
