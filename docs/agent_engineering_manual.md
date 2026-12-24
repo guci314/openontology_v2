@@ -423,6 +423,7 @@ class ReceptionDeskRole(Role):
       )
   )
   ```
+- **反审核/逆向冲销同步**：同一单据允许声明逆向 `SyncRule`（`on_transition=(("approved",), ("draft",))`, `on_acknowledged="mark_not_synced"`），在 `build_payload(ctx)` 内通过 `ctx.external_id` 读取已绑定的外部单号执行冲销；回调确认后链接态自动转为 `NOT_SYNCED` 且保留 `external_id` 供重推。
 - **零孪生主数据双向同步**（直接复用纯业务 `create_action` / `update_action`，内置 `Crosswalk` + `LastSyncedShadow` 回声抑制 + DLQ 脱敏）：
   ```python
   sync_adapter = BidirectionalSyncAdapter(
@@ -439,18 +440,20 @@ class ReceptionDeskRole(Role):
       state_store=SQLiteAdapterStateStore(Path(adapter_state_dir) / "adapters.sqlite3") if adapter_state_dir else None,
       sensitive_external_fields=("PHONE",),
   )
+  rt.bind_sync_channel("legacy_erp_shops", sync_adapter)  # 挂载通道以支持双向推回与 FDE 验真
   report = sync_adapter.sync_from_external(rt, external_rows, external_id_field="ext_id")
   # report.pushed_to_brain / report.skipped_echo_or_unchanged / report.failed_rows
   ```
 
 #### 4.2 轨道 B：真实商业外部承诺（`ServiceInterface` + `ServiceOutbox`）与 `@webhook`
 - PIM 中 `onto.use(VendorBillingApi)` + `@action` 内 `tx.emit_service_call(VendorBillingApi, "pay_vendor", params={...}, idempotency_key=..., dead_letter_role="DispatcherRole")`（`origin="domain_commitment"`，在 M0 `dry_run` 预演卡清晰展示供双哈希确认）。
-- 外部回调：在公开 `ServiceInterface` / `Service` 声明 `@webhook(idempotency_field="event_id")`，通过 `gateway.deliver_webhook(...)` 或 `openontology.serve` HTTP 入口自动幂等去重；瞬时 503 耗尽进入 `DEAD_LETTER` 后，恢复调用 `rt.requeue_outbox(call_id, dispatch=True)` 重放。
+- 外部回调：在独立公开 `ServiceInterface` / `Service` 声明 `@webhook(idempotency_field="event_id")`（**严禁与人类公开自助服务混写或暴露在 `surface="public"` 交互按钮中**，否则 `surface="public"` 会以 `WEBHOOK_PUBLIC_SURFACE_FORBIDDEN` 硬拦截）；真 HTTP 联调通过 `from openontology.serve import create_http_gateway_server`（`server, gw = create_http_gateway_server(rt, host="127.0.0.1", port=0, resolve_actor=..., require_auth_header=False)`）测试 `POST /webhooks/<Service>/<op>` 幂等去重与 `OPTIONS` CORS 预检；瞬时 503 耗尽进入 `DEAD_LETTER` 后，恢复调用 `rt.requeue_outbox(call_id, dispatch=True)` 重放。
 
 #### 4.3 FDE 7 项验真闭环与波普尔差分证伪探针（`openontology_fde` MCP）
-1. `list_unbound_targets(runtime_module)` → `verify_wiring` → `verify_sync_adapter` → `verify_push_flow` → `inspect_ledger` → `inspect_sync_links`（FDE 专属后台透视 Crosswalk 映射与脱敏故障原因）。
+1. `list_unbound_targets(runtime_module)` → `verify_wiring` → `verify_sync_adapter` → `verify_push_flow` → `inspect_ledger` → `inspect_sync_links`（传入现网 `db_path` 时内核以只读克隆打开，严禁改写原库 SHA-256）。
 2. **`verify_differential_falsification(runtime_module, steps=..., db_path=..., require_probe=True)`**：
-   - 凡对接真实外部系统，必须在 `runtime/<biz>_runtime.py` 导出 **`build_reconciliation_probe(rt)`**，返回 `SQLiteFootprintProbe(ext_db_path, snapshot_m0_fn=..., expected_tables=(...))` 或 `CallableSnapshotProbe(snapshot_m0_fn=..., brain_aggregates_fn=..., physical_snapshot_fn=..., expected_tables=(...))`；
+   - 凡对接真实外部系统，必须在 `runtime/<biz>_runtime.py` 导出 **`build_reconciliation_probe(rt)`**，返回 `SQLiteFootprintProbe(db_path=ext_db_path, snapshot_m0_fn=lambda conn: {...}, expected_tables=(...))` 或 `CallableSnapshotProbe(snapshot_m0_fn=..., brain_aggregates_fn=..., physical_snapshot_fn=..., expected_tables=...)`；
+   - 传入现网 `db_path` 时内核自动将主库与同目录全部外围 `*.sqlite3`/`*.db` 只读克隆至临时隔离目录执行证伪，且每步 `ScenarioStep(advance_clock_seconds=...)` 均在证伪沙盒中忠实推进虚拟时钟；
    - `snapshot_m0_fn` 返回字典键仅允许**实体类名**（支持经 PSM `ontology_sync_links` 自动以 `external_id` 核对）或精确保留键 **`"__aggregates__"`**；
    - 自动串联：有界 BFS 状态边覆盖探索 + 越权红队 + `ΔS_ext` 外部物理落盘与双世界同态总账差分 + `ontology_outbox` / `ontology_sync_links` 零静默失败门禁，返回 `CORROBORATED` / `FALSIFIED` 与覆盖率 X 光报告（`analyze_ledger_coverage`）。
 
@@ -481,6 +484,7 @@ class DispatchWorkOrder(WorkItem):
     ticket_id: Ref[RepairTicket] = field(index=True, description="关联报修单")
 ```
 
+- **内置 `WorkItem` 基类字段速查**：所有 `WorkItem` 子类自动继承 `item_id`（主键）、`from_role`、`reply_role`、`to_target`、`operation`、`summary`、`payload`、`result_payload`（结构化回执字典）、`resolution`（处理/驳回文字说明）、`status`（`OPEN`/`IN_PROGRESS`/`COMPLETED`/`REJECTED`/`CANCELLED`）、`claimed_by` 与 `assignee_actor_id`；建单时通过 `tx.generate_id(DispatchWorkOrder)`（**必传实体类，不可传字符串**）生成主键。
 - Runtime 装配：`rt.bind(dom.FieldTechnicianOrgan, OrganAdapter(executor=None, channel="a2a/mobile-terminal"))`（同步/自动外部 Agent 用 `AgentAdapter(handler=lambda req: AgentResult(ok=True, message=..., payload=...))`）。
 - 登记外勤人员：`rt.actors.register(display_name="张三", target_name="FieldTechnicianOrgan", target_kind="organ", rls_tags={"building": "A座"})`。
 - Mailbox 运行机制：`open_session(..., surface="mailbox", role="FieldTechnicianOrgan", actor_id="张三")` 打开严格对本体无知的收件箱卡片；`start` 写入 `claimed_by` 防抢单（`WORK_ITEM_CLAIMED_BY_OTHER`）、`release` 释放回池、`complete` 按 `__result_model__` 校验后自动路由回 `reply_role`。严禁将 `AgentInterface` 写进内部实体的 `@action(roles=...)`（Gate 7 硬拦截）。
@@ -593,6 +597,16 @@ seller_agent = EntityAlignmentResponder(
     state_store=SQLiteAdapterStateStore("data/seller_adapters.sqlite3"),
 )
 # Tier 1（权威编码/Crosswalk 0 轮直通）-> Tier 2（多候选绝不盲猜，有界多轮 CLARIFY）-> Tier 3（双向 Echo-Check 落本端 Crosswalk）
+align_res = run_bilateral_alignment(
+    initiator=buyer_agent,
+    responder=seller_agent,
+    initiator_local_pk="BUY-ITEM-01",
+    entity_kind="product",
+    natural_description="小米 15 Pro 黑色 16+512G",
+    attributes={"model": "15 Pro", "storage": "16+512G", "color": "黑色"},
+    unit="台",
+)
+assert align_res.status == "CONFIRMED" and align_res.responder_local_pk == "SKU-XM15PRO-BLK"
 ```
 
 #### 9.4 官方 L2 中国最小虚拟社会默认包（`openontology_stdlib.cn_minimal_society`）
@@ -609,7 +623,8 @@ society = build_cn_minimal_society(
         CNRegisteredEnterprise(org_id="buyer_cn", uscc=uscc_a, entity_name="星链上海生物科技有限公司", initial_cny_balance=Decimal("100000.00")),
     )
 )
-# 仿真期通过 society.connect_enterprise_runtime("buyer_cn", buyer_rt) 即插即用；
+# 仿真期通过 society.connect_enterprise_runtime("buyer_cn", buyer_rt) 即插即用，
+# 并可调用 society.file_and_settle_cn_vat(taxpayer_org="buyer_cn", remittance_ref="VAT-2026-01", period="2026-04", taxable_base=Decimal("10000.00"), vat_rate=Decimal("0.13"), tax_amount=Decimal("1300.00")) 完成税费申报与清算；
 # 正式上线只需将 runtime 中的适配器替换为真实工商/数电票/银行 HttpOpenApiServiceAdapter，PIM 一行不改！
 assert society.verify_physics().ok is True
 society.close()
@@ -628,8 +643,8 @@ society.close()
 | 多行明细表单（实时汇总） | `class LineIn(Value): ...` + 服务入参 `Annotated[list[LineIn], field(description="明细行")]` |
 | 条件筛选外键 / 安全选价 | `Ref.where(Supplier, status="active")` / `Ref.with_price(Product, "sale_price", status="active")` |
 | 注入当前调用者 | 动作签名声明 `actor: Actor` |
-| 多文件模块化 + 价值流切片 | `m = onto.module("sales", label="销售")` + `onto.flow("sales_flow", entities=(...), roles=(...))` |
-| OSDK 单元测试调用 | `sdk.actions.invoke(...)` / `sdk.objects(Cls).get(pk)` / `sdk.services.invoke(SvcCls, "op", ...)` / `rt.clock.advance(...)` |
+| 多文件模块化 + 价值流切片 | `m = onto.module("sales", label="销售")`（支持 `m.entity`/`m.service`/`m.role(label=...)`/`m.service_interface`/`m.agent_interface`）+ `onto.flow("sales_flow", entities=(...), roles=(...))` |
+| OSDK 单元测试调用 | `sdk = rt.osdk(Actor(actor_id=..., role=..., rls_tags=...))` → `sdk.actions.invoke(...)` / `sdk.objects(Cls).get(pk)` / `sdk.services.invoke(SvcCls, "op", ...)` / `rt.clock.advance(...)` |
 
 ### 3.2 Antigravity 与 DSH 双界面同源构建与并发验证命令
 
@@ -655,5 +670,7 @@ cd /Users/guci/work/openontology_v2/plugins/dsh-openontology-m0 && bun build.mjs
 | `Gate7_Action_Role_Advisory` | `@action(roles=...)` 写了内部 `Service` 类名或未声明角色 | `roles` 仅填已声明 `Role`、`"admin"`、`"ClockDaemon"` 或外部同步源 |
 | `WILDCARD_RLS_FORBIDDEN` | 对非 `admin` 岗位、`RuntimeGateway` 或 `ActorDirectory` 传入 `rls_tags={"*"}` | 零信任红线严禁通配符；跨区操作按具体租户切换或用受控 `admin` 审计会话 |
 | `PUBLIC_BOUNDARY_REQUIRED` | 在 `surface="public"` 或 `RuntimeGateway` 调用了私有动作/角色 | 确认目标已声明 `public=True` 或经公开 `ServiceInterface` 暴露 |
+| `WEBHOOK_PUBLIC_SURFACE_FORBIDDEN` | 试图在 `surface="public"` 公开服务台直接触发 `@webhook` 机器回调 | `@webhook` 仅允许经 `RuntimeGateway.deliver_webhook` / 验签 HTTP 通道推送，绝不向匿名人类暴露 |
+| `UNKNOWN_RLS_TAG_KEY` | `open_session` 传入了本体未声明的 `rls_tags` 字段名（如把 `region_tag` 误写成 `site`） | 优先直接传入在册 `actor_id` 自动绑定，或严格按蓝图声明的 `rls_tag` 字段名传参 |
 | `MISSING_RECONCILIATION_PROBE` | `verify_differential_falsification(..., require_probe=True)` 未找到对账探针 | 在 `runtime/` 导出 `build_reconciliation_probe(rt)` |
 | `SideChannelViolationError` | 在 `where()` / `order_by()` 中使用了 `masked=True` 字段 | 改用非脱敏主键或名称检索 |

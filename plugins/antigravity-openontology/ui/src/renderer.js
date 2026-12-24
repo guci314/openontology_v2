@@ -179,11 +179,12 @@ export function createM0CardController({ root, doc, bridge }) {
       state.writeGeneration = (state.writeGeneration || 0) + 1;
     }
     const prev = state.currentCard;
-    // Role workbench & Mailbox home are root screens — always reset navigation stack
-    if (card.card_type === "role" || card.card_type === "mailbox") {
+    if (prev && prev.session_id && card.session_id && prev.session_id !== card.session_id) {
+      // Cross-session switch always closes any open switcher popover and isolates navigation stack
+      state._switcherOpen = false;
       state.history = [];
-    } else if (prev && prev.session_id && card.session_id && prev.session_id !== card.session_id) {
-      // Cross-session switch always isolates navigation stack
+    } else if (card.card_type === "role" || card.card_type === "mailbox") {
+      // Role workbench & Mailbox home are root screens — always reset navigation stack
       state.history = [];
     } else if (!replaceTop && prev && prev.card_id !== card.card_id) {
       const sameEntityDetail =
@@ -808,7 +809,10 @@ export function createM0CardController({ root, doc, bridge }) {
         } else if (maskedRedactedInit) {
           ctrl.placeholder = "为保障数据安全，请重新输入新值";
         } else if (fschema && fschema["x-oo-ref-entity"] && (!fschema["x-oo-options"] || fschema["x-oo-options"].length === 0)) {
-          ctrl.placeholder = "暂无可选对象，请先登记对应记录或手动输入编号";
+          const isCurPublic = Boolean(state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__");
+          ctrl.placeholder = isCurPublic
+            ? "请输入编号（可先通过上方公开查询获取或联系对接人员）"
+            : "暂无可选对象，请先登记对应记录或手动输入编号";
         } else if (fschema && fschema["x-oo-current-value"]) {
           ctrl.placeholder = `当前值：${fschema["x-oo-current-value"]}，请输入新${fieldTitle}`;
         } else if (fschema && fschema.description) {
@@ -2322,6 +2326,17 @@ export function createM0CardController({ root, doc, bridge }) {
 
     const isPublicSvcCard = Boolean(card.actor && card.actor.role === "__public__");
     const retFieldLabels = p.return_field_labels && typeof p.return_field_labels === "object" ? p.return_field_labels : {};
+    const retChoiceLabels = p.return_choice_labels && typeof p.return_choice_labels === "object" ? p.return_choice_labels : {};
+    const formatReturnCell = (key, rawVal, fieldLbl) => {
+      const fMap = retChoiceLabels[key];
+      if (fMap && typeof rawVal === "string" && Object.prototype.hasOwnProperty.call(fMap, rawVal)) {
+        return fMap[rawVal];
+      }
+      if (ENUM_VALUE_FIELDS.has(key) && typeof rawVal === "string") {
+        return formatStatus(rawVal, svcStateLabels);
+      }
+      return formatValue(rawVal, key, fieldLbl || "");
+    };
 
     if ((hasParams || hasSchemaProps) && p.phase !== "committed") {
       const editBar = el("div", "oo-actions");
@@ -2373,10 +2388,7 @@ export function createM0CardController({ root, doc, bridge }) {
           const tr = documentRef.createElement("tr");
           for (const k of keys) {
             const rv = row[k];
-            const cellTxt =
-              ENUM_VALUE_FIELDS.has(k) && typeof rv === "string"
-                ? formatStatus(rv, svcStateLabels)
-                : formatValue(rv, k, retFieldLabels[k] || "");
+            const cellTxt = formatReturnCell(k, rv, retFieldLabels[k] || "");
             tr.appendChild(el("td", "", cellTxt));
           }
           tbody.appendChild(tr);
@@ -2407,10 +2419,7 @@ export function createM0CardController({ root, doc, bridge }) {
             const kEl = el("div", "oo-kv-k", lbl);
             if (lbl !== k) kEl.title = lbl;
             kv.appendChild(kEl);
-            const vTxt =
-              ENUM_VALUE_FIELDS.has(k) && typeof v === "string"
-                ? formatStatus(v, svcStateLabels)
-                : formatValue(v, k, lbl);
+            const vTxt = formatReturnCell(k, v, lbl);
             kv.appendChild(el("div", "oo-kv-v", vTxt));
             grid.appendChild(kv);
           }
@@ -2435,10 +2444,7 @@ export function createM0CardController({ root, doc, bridge }) {
             for (const ck of cols) {
               const rv = row[ck];
               const cLbl = retFieldLabels[ck] || formatFieldLabel(ck);
-              const cellTxt =
-                ENUM_VALUE_FIELDS.has(ck) && typeof rv === "string"
-                  ? formatStatus(rv, svcStateLabels)
-                  : formatValue(rv, ck, cLbl);
+              const cellTxt = formatReturnCell(ck, rv, cLbl);
               tr.appendChild(el("td", "", cellTxt));
             }
             tbody.appendChild(tr);
@@ -2482,7 +2488,7 @@ export function createM0CardController({ root, doc, bridge }) {
         obHead.appendChild(el("span", "oo-badge oo-badge-warn", svcDisp));
         if (opDisp) obHead.appendChild(el("strong", "", opDisp));
         const hasIdemHead = Boolean(ob.idempotency_key || ob.call_id);
-        if (hasIdemHead) obHead.appendChild(el("span", "oo-badge", `幂等键：${ob.idempotency_key || ob.call_id}`));
+        if (hasIdemHead) obHead.appendChild(el("span", "oo-badge", `防重编号：${ob.idempotency_key || ob.call_id}`));
         obBox.appendChild(obHead);
         if (ob.params && typeof ob.params === "object" && Object.keys(ob.params).length > 0) {
           const obParamLabels = ob.param_labels && typeof ob.param_labels === "object" ? ob.param_labels : {};
@@ -2616,7 +2622,7 @@ export function createM0CardController({ root, doc, bridge }) {
     );
     head.appendChild(el("span", "oo-title", card.title || CARD_TYPE_LABELS[card.card_type] || "业务卡片"));
     if (!isPublicCard && actor.display_name) {
-      head.appendChild(el("span", "oo-actor-chip", `👤 ${actor.display_name}`));
+      head.appendChild(el("span", "oo-actor-chip", `${actor.actor_type === "agent" ? "🤖" : "👤"} ${actor.display_name}`));
     }
     if (!isPublicCard) {
       head.appendChild(
@@ -2691,7 +2697,15 @@ export function createM0CardController({ root, doc, bridge }) {
     if (!(isPublicCard && card.title && card.title === subLeft)) {
       sub.appendChild(el("span", "", subLeft));
     } else {
-      sub.appendChild(el("span", "", "面向社会公众与外部单位的只读公开信息查询"));
+      const hasPublicWrites = Boolean(
+        cardPayload.shortcuts && Array.isArray(cardPayload.shortcuts.write_ops) && cardPayload.shortcuts.write_ops.length > 0
+      );
+      sub.appendChild(
+        el("span", "", hasPublicWrites ? "面向外部客户与访客的对外公开服务窗口" : "面向社会公众与外部单位的只读公开信息查询")
+      );
+    }
+    if (actor.actor_type === "agent" && !isPublicCard) {
+      sub.appendChild(el("span", "oo-badge oo-badge-role", "🤖 数字员工"));
     }
     if (actor.rls_tags && Object.keys(actor.rls_tags).length > 0) {
       const rlsLabels =

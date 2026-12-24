@@ -128,12 +128,15 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
 
   // 1-line compact trigger bar
   const bar = el("div", "oo-session-bar oo-switcher-bar");
+  const curIsAgent =
+    (active && active.actor_type === "agent") ||
+    Boolean(state.currentCard && state.currentCard.actor && state.currentCard.actor.actor_type === "agent");
   const curIcon =
     active && active.surface === "mailbox"
       ? "📬"
       : active && active.surface === "public"
         ? "🌐"
-        : active && active.actor_type === "agent"
+        : curIsAgent
           ? "🤖"
           : "👤";
   const curRoleDisp = active ? active.role_label || formatActorRole(active.role) : "未选择岗位";
@@ -144,6 +147,9 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
 
   const curSpan = el("span", "oo-switcher-current", `${curIcon} ${curWho}`);
   bar.appendChild(curSpan);
+  if (curIsAgent && !(active && (active.surface === "mailbox" || active.surface === "public"))) {
+    bar.appendChild(el("span", "oo-badge oo-badge-role", "数字员工"));
+  }
   if (curWorldText) {
     const wCls = active && active.mode === "sandbox" ? "oo-badge oo-badge-sandbox" : "oo-badge oo-badge-live";
     bar.appendChild(el("span", wCls, curWorldText));

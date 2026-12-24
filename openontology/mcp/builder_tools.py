@@ -123,7 +123,12 @@ def _find_ontology(mod: Any, attr: str | None = None) -> Ontology:
     raise ValueError(f"Multiple Ontology instances found {names}; specify attr='...'")
 
 
-def _check_fsm_liveness(entity_name: str, transitions: dict[str, tuple[str, ...]]) -> list[str]:
+def _check_fsm_liveness(
+    entity_name: str,
+    transitions: dict[str, tuple[str, ...]],
+    *,
+    entity_kind: str | None = None,
+) -> list[str]:
     issues: list[str] = []
     if not transitions:
         return issues
@@ -134,6 +139,9 @@ def _check_fsm_liveness(entity_name: str, transitions: dict[str, tuple[str, ...]
                 issues.append(f"{entity_name}: transition {src!r} -> {dst!r} targets undeclared state")
     terminals = {st for st, dsts in transitions.items() if not dsts}
     if not terminals:
+        # Master-data entities legitimately support reversible operational lifecycles (e.g., active <-> suspended/inactive)
+        if entity_kind == "master" and len(states) >= 2 and all(len(dsts) > 0 for dsts in transitions.values()):
+            return issues
         issues.append(
             f"{entity_name}: FSM has no terminal state (pure cycle deadlock across {sorted(states)})"
         )
@@ -685,7 +693,11 @@ def check_pim_gates(
         onto = _find_ontology(mod, attr)
         warnings: list[dict[str, str]] = []
         for ename, ecls in onto.entities.items():
-            for issue in _check_fsm_liveness(ename, ecls.__oo_transitions__):
+            for issue in _check_fsm_liveness(
+                ename,
+                ecls.__oo_transitions__,
+                entity_kind=onto.resolve_entity_kind(ename),
+            ):
                 violations.append({"gate": "FSM_Liveness", "detail": issue})
             for issue in _check_fsm_transition_implementations(onto, ename, ecls):
                 warnings.append({"gate": "FSM_Edge_Reachability", "detail": issue})
@@ -916,40 +928,70 @@ def check_pim_gates(
         except Exception:
             pass
 
-        # Projection Fidelity Oracle B: Public Roles / Public Services with required Ref[T] should have a public readonly lookup path
-        if onto.public_roles:
-            has_public_ro_service = any(
-                ospec.public and ospec.readonly
-                for sspec in onto.public_services.values()
-                for ospec in sspec.operations.values()
-            )
-            if not has_public_ro_service:
-                for rname, rspec in sorted(onto.public_roles.items()):
-                    for aname in rspec.allowed_actions:
-                        aspec = onto.actions.get(aname)
-                        if aspec is None or aspec.params_model is None:
-                            continue
-                        missing_refs: list[str] = []
-                        for pname, finfo in aspec.params_model.model_fields.items():
-                            if not finfo.is_required():
-                                continue
-                            for meta in getattr(finfo, "metadata", ()) or ():
-                                tgt = getattr(meta, "target", None)
-                                if tgt is not None:
-                                    tn = tgt.__name__ if isinstance(tgt, type) else str(tgt)
-                                    if tn in onto.entities and tn != "WorkItem":
-                                        missing_refs.append(f"{pname} (Ref[{tn}])")
-                        if missing_refs:
-                            warnings.append(
-                                {
-                                    "gate": "Gate_Public_Ref_Reachability_Advisory",
-                                    "detail": (
-                                        f"公开岗位 {rname!r} 的动作 {aname!r} 依赖必填外键 {', '.join(missing_refs)}，"
-                                        "但当前本体未声明任何对外公开的只读查询服务（ServiceInterface @op(readonly=True)），"
-                                        "外部访客在公开服务台将无法查询合法编号。建议补充公开只读目录查询服务。"
-                                    ),
-                                }
-                            )
+        # Projection Fidelity Oracle B: Public Roles & Public Services with required Ref[T] should have a
+        # per-target-entity public readonly lookup path so anonymous visitors aren't forced to guess opaque IDs.
+        public_ro_reachable_entities: set[str] = set()
+        for sspec in onto.public_services.values():
+            for ospec in sspec.operations.values():
+                if not (ospec.public and ospec.readonly):
+                    continue
+                try:
+                    ro_src = textwrap.dedent(inspect.getsource(ospec.fn))
+                    ro_tree = ast.parse(ro_src)
+                    for n in ast.walk(ro_tree):
+                        if isinstance(n, ast.Name) and n.id in onto.entities:
+                            public_ro_reachable_entities.add(n.id)
+                except (OSError, TypeError, SyntaxError):
+                    pass
+                # Also inspect return type fields for entity PKs
+                ret_tp = getattr(ospec, "return_type", None)
+                from typing import get_args as _ga, get_origin as _go
+                orig = _go(ret_tp)
+                if orig in (list, tuple, set):
+                    args = _ga(ret_tp)
+                    ret_tp = args[0] if args else None
+                if isinstance(ret_tp, type) and issubclass(ret_tp, BaseModel):
+                    ret_fnames = set(ret_tp.model_fields.keys())
+                    for en, ec in onto.entities.items():
+                        if ec.primary_key_name() in ret_fnames:
+                            public_ro_reachable_entities.add(en)
+
+        checked_public_write_actions: list[tuple[str, str]] = []
+        for rname, rspec in sorted(onto.public_roles.items()):
+            for aname in rspec.allowed_actions:
+                checked_public_write_actions.append((f"公开岗位 {rname!r}", aname))
+        for sname, sspec in sorted(onto.public_services.items()):
+            for oname, ospec in sorted(sspec.operations.items()):
+                if ospec.public and not ospec.readonly and not ospec.is_webhook:
+                    checked_public_write_actions.append((f"公开服务 {sname!r}", ospec.full_name))
+
+        seen_pub_ref_warn: set[tuple[str, str]] = set()
+        for owner_desc, aname in checked_public_write_actions:
+            aspec = onto.actions.get(aname)
+            if aspec is None or aspec.params_model is None:
+                continue
+            missing_refs: list[str] = []
+            for pname, finfo in aspec.params_model.model_fields.items():
+                if not finfo.is_required():
+                    continue
+                for meta in getattr(finfo, "metadata", ()) or ():
+                    tgt = getattr(meta, "target", None)
+                    if tgt is not None:
+                        tn = tgt.__name__ if isinstance(tgt, type) else str(tgt)
+                        if tn in onto.entities and tn != "WorkItem" and tn not in public_ro_reachable_entities:
+                            missing_refs.append(f"{pname} (Ref[{tn}])")
+            if missing_refs and (owner_desc, aname) not in seen_pub_ref_warn:
+                seen_pub_ref_warn.add((owner_desc, aname))
+                warnings.append(
+                    {
+                        "gate": "Gate_Public_Ref_Reachability_Advisory",
+                        "detail": (
+                            f"{owner_desc} 的动作 {aname!r} 依赖必填外键 {', '.join(missing_refs)}，"
+                            "但当前对外公开只读服务尚未覆盖对应目标实体的编号查询，外部访客可能无法在公开服务台直接获取合法编号。"
+                            "建议补充对应的公开只读目录/核验接口，或在产品说明中明确由线下发号。"
+                        ),
+                    }
+                )
 
     else:
         warnings = []

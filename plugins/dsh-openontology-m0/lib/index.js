@@ -409,6 +409,8 @@ export function apply(ctx) {
             promptScope.systemPrompt.context({
               name: "openontology-workbench-focus",
               order: 90,
+              required: true,
+              interpolate: false,
               text: (promptCtx) => {
                 if (!sharedBridge) return "";
                 const sKey =

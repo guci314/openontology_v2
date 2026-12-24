@@ -385,6 +385,11 @@ class _SessionTxContext:
 
     def generate_id(self, entity_cls: type[Entity], *, prefix: str = "") -> str:
         """Alias for ``next_id``: generate a collision-free sequential ID for ``entity_cls``."""
+        if not (isinstance(entity_cls, type) and issubclass(entity_cls, Entity)):
+            raise TypeError(
+                f"tx.generate_id() 必须传入 Entity 实体类（如 tx.generate_id(LabBooking)），"
+                f"不能直接传入 {type(entity_cls).__name__} ({entity_cls!r})；如需自定义前缀请传 prefix=..."
+            )
         return self.next_id(entity_cls, prefix=prefix)
 
     def add(self, *entities: Entity) -> None:
@@ -408,8 +413,9 @@ class _SessionTxContext:
                     scope.setdefault(str(k), str(v))
                 obj.rls_scope = scope
             if not self._runtime._rls_allows(self.actor, obj):
+                scope_desc = "，".join(f"{k}={v}" for k, v in self.actor.rls_tags.items()) if self.actor.rls_tags else "未分配"
                 raise PermissionDeniedError(
-                    f"Actor {self.actor.actor_id!r} cannot write {type(obj).__name__} outside RLS scope {self.actor.rls_tags!r}",
+                    f"当前岗位无权写入数据范围之外的记录（当前数据范围：{scope_desc}），请核对所属区域/分部是否正确",
                     code="RLS_WRITE_FORBIDDEN",
                 )
             self._session.add(obj)
@@ -526,3 +532,66 @@ class _SessionTxContext:
         )
         self._staged_outbox.append(rec)
         return call_id
+
+
+def _format_visible_tx_outputs(
+    *,
+    actor: Actor,
+    diffs: Sequence[EntityDiff],
+    staged_outbox: Sequence[Mapping[str, Any]],
+    ret_val: Any,
+    by_entity_masked: Mapping[str, set[str]],
+    all_masked_fields: set[str],
+) -> tuple[str, list[EntityDiff], list[dict[str, Any]], Any]:
+    """Compute raw TOCTOU diff_hash and redact diffs/outbox/return_value per PSM Transparency & @masked."""
+    from ..dsl import compute_diff_hash
+    from .security import redact_masked_data
+
+    domain_outbox = [
+        ob for ob in staged_outbox if str(ob.get("origin") or "domain_commitment") != "psm_sync"
+    ]
+    raw_diff_hash = compute_diff_hash(diffs, staged_outbox=domain_outbox)
+
+    visible_diffs = list(diffs)
+    if not actor.unmasked and all_masked_fields:
+        visible_diffs = []
+        for d in diffs:
+            ent_m = by_entity_masked.get(d.entity_type, set())
+            visible_diffs.append(
+                EntityDiff(
+                    entity_type=d.entity_type,
+                    entity_id=d.entity_id,
+                    op=d.op,
+                    before=redact_masked_data(
+                        d.before, masked_keys=ent_m, by_entity=by_entity_masked, entity_type=d.entity_type
+                    ),
+                    after=redact_masked_data(
+                        d.after, masked_keys=ent_m, by_entity=by_entity_masked, entity_type=d.entity_type
+                    ),
+                )
+            )
+
+    safe_ret = _json_safe(ret_val)
+    if not actor.unmasked and all_masked_fields:
+        safe_ret = redact_masked_data(safe_ret, masked_keys=all_masked_fields, by_entity=by_entity_masked)
+
+    visible_outbox = [
+        {
+            "call_id": str(ob.get("call_id") or ""),
+            "target": str(ob.get("target") or ""),
+            "operation": str(ob.get("operation") or ""),
+            "params": (
+                ob.get("params") or {}
+                if actor.unmasked
+                else redact_masked_data(
+                    ob.get("params") or {},
+                    masked_keys=all_masked_fields,
+                    by_entity=by_entity_masked,
+                    match_sensitive_tokens=True,
+                )
+            ),
+            "dead_letter_role": str(ob.get("dead_letter_role") or ""),
+        }
+        for ob in domain_outbox
+    ]
+    return raw_diff_hash, visible_diffs, visible_outbox, safe_ret

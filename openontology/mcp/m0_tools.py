@@ -383,6 +383,8 @@ class M0SessionManager:
         self._last_focused_session_id: str | None = None
         self._last_agent_focus_sid: str | None = None
         self._last_agent_focus_seq: int = 0
+        self._last_ui_focus_sid: str | None = None
+        self._last_ui_focus_seq: int = 0
         if self._store_path is not None:
             atexit.register(self.detach_all)
         else:
@@ -792,11 +794,11 @@ class M0SessionManager:
             code = str(resp.get("error") or "M0_ERROR")
             msg = str(resp.get("message") or "M0 worker error")
             err: OpenOntologyError
-            if code in ("PERMISSION_DENIED", "ADMIN_ROLE_FORBIDDEN", "UNMASKED_FORBIDDEN", "LIVE_CLOCK_ADVANCE_FORBIDDEN", "ACTOR_LOCKED_MISMATCH", "RLS_WRITE_FORBIDDEN", "PUBLIC_SURFACE_ENTITY_FORBIDDEN", "PUBLIC_SURFACE_WORKITEM_FORBIDDEN", "MAILBOX_SURFACE_ONTOLOGY_FORBIDDEN", "MAILBOX_COUNTERPARTY_SANDBOX_ONLY", "WORK_ITEM_ASSIGNED_TO_OTHER", "WORK_ITEM_CLAIMED_BY_OTHER", "ACTOR_DISABLED", "ACTOR_ROLE_MISMATCH", "ACTOR_NOT_REGISTERED", "ACTOR_RLS_MISMATCH"):
+            if code in ("PERMISSION_DENIED", "ADMIN_ROLE_FORBIDDEN", "UNMASKED_FORBIDDEN", "LIVE_CLOCK_ADVANCE_FORBIDDEN", "ACTOR_LOCKED_MISMATCH", "RLS_WRITE_FORBIDDEN", "WILDCARD_RLS_FORBIDDEN", "WEBHOOK_DIRECT_INVOKE_FORBIDDEN", "PUBLIC_SURFACE_ENTITY_FORBIDDEN", "PUBLIC_SURFACE_WORKITEM_FORBIDDEN", "MAILBOX_SURFACE_ONTOLOGY_FORBIDDEN", "MAILBOX_COUNTERPARTY_SANDBOX_ONLY", "WORK_ITEM_ASSIGNED_TO_OTHER", "WORK_ITEM_CLAIMED_BY_OTHER", "ACTOR_DISABLED", "ACTOR_ROLE_MISMATCH", "ACTOR_NOT_REGISTERED", "ACTOR_RLS_MISMATCH"):
                 err = PermissionDeniedError(msg, code=code)
             elif code in ("NOT_FOUND", "UNKNOWN_ROLE", "UNKNOWN_ENTITY", "UNKNOWN_SERVICE", "UNKNOWN_OPERATION", "UNBOUND_SERVICE", "UNKNOWN_AGENT_INTERFACE", "UNKNOWN_ACTOR_TARGET", "ACTOR_NOT_FOUND"):
                 err = NotFoundError(msg, code=code)
-            elif code in ("GOVERNANCE_VIOLATION", "SCHEMA_DRIFT_DETECTED", "PERSISTENCE_NOT_SUPPORTED", "PARAMS_HASH_MISMATCH", "STATE_DRIFT_SINCE_DRY_RUN", "PUBLIC_BOUNDARY_REQUIRED", "NO_PUBLIC_SURFACE", "ACTOR_ALREADY_EXISTS", "AMBIGUOUS_ACTOR_NAME", "ACTOR_TARGET_KIND_MISMATCH", "ACTOR_COUNTERPARTY_FORBIDDEN"):
+            elif code in ("GOVERNANCE_VIOLATION", "SCHEMA_DRIFT_DETECTED", "PERSISTENCE_NOT_SUPPORTED", "PARAMS_HASH_MISMATCH", "STATE_DRIFT_SINCE_DRY_RUN", "PUBLIC_BOUNDARY_REQUIRED", "WEBHOOK_PUBLIC_SURFACE_FORBIDDEN", "UNKNOWN_RLS_TAG_KEY", "NO_PUBLIC_SURFACE", "ACTOR_ALREADY_EXISTS", "AMBIGUOUS_ACTOR_NAME", "ACTOR_TARGET_KIND_MISMATCH", "ACTOR_COUNTERPARTY_FORBIDDEN"):
                 err = GovernanceViolationError(msg, code=code)
             else:
                 err = OpenOntologyError(msg, code=code)
@@ -1060,6 +1062,15 @@ class M0SessionManager:
                     card = fresh.get("card") if isinstance(fresh, dict) else existing.last_card
                 except Exception:
                     card = existing.last_card
+                    self._focus_seq += 1
+                    existing.focus_seq = self._focus_seq
+                    self._last_focused_session_id = existing.session_id
+                    if params.ui_initiated:
+                        self._last_ui_focus_sid = existing.session_id
+                        self._last_ui_focus_seq = existing.focus_seq
+                    else:
+                        self._last_agent_focus_sid = existing.session_id
+                        self._last_agent_focus_seq = existing.focus_seq
                 out: dict[str, Any] = {
                     "session_id": existing.session_id,
                     "reused": True,
@@ -1110,6 +1121,8 @@ class M0SessionManager:
         actor_meta = summary.get("actor") if isinstance(summary, dict) and isinstance(summary.get("actor"), dict) else {}
         if actor_meta.get("actor_id"):
             init_cfg["actor_id"] = str(actor_meta["actor_id"])
+        if actor_meta.get("actor_type"):
+            init_cfg["actor_type"] = "agent" if str(actor_meta["actor_type"]) == "agent" else "human"
         if isinstance(actor_meta.get("rls_tags"), dict):
             init_cfg["rls_tags"] = {str(k): str(v) for k, v in actor_meta["rls_tags"].items() if v is not None and str(v) != ""}
         disp_name = str(actor_meta.get("display_name") or "")
@@ -1169,7 +1182,10 @@ class M0SessionManager:
                 self._unpersist_session(dup_sid)
         self._sessions[session_id] = rec
         self._last_focused_session_id = session_id
-        if not params.ui_initiated:
+        if params.ui_initiated:
+            self._last_ui_focus_sid = session_id
+            self._last_ui_focus_seq = rec.focus_seq
+        else:
             self._last_agent_focus_sid = session_id
             self._last_agent_focus_seq = rec.focus_seq
         # Hard-bind first session in production mode even when OO_M0_LOCKED_ACTOR was not explicitly configured
@@ -1235,6 +1251,7 @@ class M0SessionManager:
                 "role_label": rlbl,
                 "surface": cfg.get("surface", "role"),
                 "actor_id": cfg.get("actor_id", ""),
+                "actor_type": str(cfg.get("actor_type") or "human"),
                 "display_name": disp,
                 "rls_tags": rls_dict,
                 "mode": mode_val,
@@ -1355,7 +1372,10 @@ class M0SessionManager:
         rec.focus_seq = self._focus_seq
         rec.focus_card_id = str(card.get("card_id") or "")
         self._last_focused_session_id = rec.session_id
-        if not from_ui:
+        if from_ui:
+            self._last_ui_focus_sid = rec.session_id
+            self._last_ui_focus_seq = rec.focus_seq
+        else:
             self._last_agent_focus_sid = rec.session_id
             self._last_agent_focus_seq = rec.focus_seq
         return rec.focus_seq
@@ -1650,23 +1670,66 @@ def create_m0_mcp_server(
                 "switcher_mode": mgr.switcher_mode,
                 "sessions": [],
             }
-        # Only cross-session switch when the left-side AGENT pushed a newer focus update
-        # (UI-initiated identity switches in another browser tab MUST NOT hijack this tab!).
-        agent_sid = mgr._last_agent_focus_sid
-        agent_rec = mgr._sessions.get(agent_sid) if agent_sid else None
-        if (
-            agent_rec is not None
-            and mgr._last_agent_focus_seq > since_seq
-            and agent_rec.focus_seq > since_seq
-            and agent_rec.last_card is not None
-        ):
-            target_sid = agent_rec.session_id
-            rec = agent_rec
+        is_ui_poll = bool(since_seq > 0 or current_card_id)
+        switched_from: str | None = None
+        if is_ui_poll:
+            # Incremental UI polling: only cross-session switch when the left-side AGENT pushed
+            # a newer focus update (UI-initiated identity switches in another browser tab MUST NOT hijack this tab!).
+            agent_sid = mgr._last_agent_focus_sid
+            agent_rec = mgr._sessions.get(agent_sid) if agent_sid else None
+            if (
+                agent_rec is not None
+                and mgr._last_agent_focus_seq > since_seq
+                and agent_rec.focus_seq > since_seq
+                and agent_rec.last_card is not None
+            ):
+                target_sid = agent_rec.session_id
+                rec = agent_rec
+            else:
+                target_sid = session_id or mgr._last_focused_session_id or sessions[-1]["session_id"]
+                if not any(s["session_id"] == target_sid for s in sessions):
+                    target_sid = sessions[-1]["session_id"]
+                rec = mgr._get_session(target_sid)
         else:
+            # Snapshot inspection (typically left-side assistant checking what the user is currently viewing):
+            # 1) Never let a stale _last_agent_focus_sid override a newer UI-focused session.
+            # 2) If caller passed an older session_id after the user manually switched identity in the right workbench
+            #    within the same runtime & tenant scope (and not production-locked), surface the active UI focus!
             target_sid = session_id or mgr._last_focused_session_id or sessions[-1]["session_id"]
             if not any(s["session_id"] == target_sid for s in sessions):
                 target_sid = sessions[-1]["session_id"]
             rec = mgr._get_session(target_sid)
+            ui_sid = mgr._last_ui_focus_sid
+            if (
+                session_id
+                and ui_sid
+                and ui_sid != target_sid
+                and mgr._last_ui_focus_seq > mgr._last_agent_focus_seq
+                and mgr.switcher_mode != "production"
+                and mgr.locked_actor is None
+                and mgr._production_bound_lock is None
+                and any(s["session_id"] == ui_sid for s in sessions)
+            ):
+                try:
+                    ui_rec = mgr._get_session(ui_sid)
+                except Exception:
+                    ui_rec = None
+                if ui_rec is not None and ui_rec.last_card is not None:
+                    req_cfg = rec.init_cfg
+                    ui_cfg = ui_rec.init_cfg
+                    req_surface = str(req_cfg.get("surface") or "role")
+                    req_role = str(req_cfg.get("role") or "")
+                    req_aid = str(req_cfg.get("actor_id") or "")
+                    req_rls = {str(k): str(v) for k, v in dict(req_cfg.get("rls_tags") or {}).items() if v is not None and str(v) != ""}
+                    ui_rls = {str(k): str(v) for k, v in dict(ui_cfg.get("rls_tags") or {}).items() if v is not None and str(v) != ""}
+                    same_rt = str(req_cfg.get("runtime_module") or "") == str(ui_cfg.get("runtime_module") or "")
+                    is_admin_caller = bool(mgr.allow_admin and req_role == "admin")
+                    req_actor = Actor(actor_id=req_aid, role=req_role, rls_tags=req_rls, unmasked=False)
+                    tenant_ok = is_admin_caller or not ui_rls or rls_scope_matches(req_actor, ui_rls)
+                    if req_surface == "role" and same_rt and tenant_ok:
+                        switched_from = target_sid
+                        target_sid = ui_rec.session_id
+                        rec = ui_rec
         card = rec.last_card
         card_id = str(card.get("card_id") or "") if isinstance(card, dict) else ""
         if rec.focus_seq <= since_seq or (current_card_id and card_id == current_card_id) or card is None:
@@ -1677,7 +1740,7 @@ def create_m0_mcp_server(
                 "switcher_mode": mgr.switcher_mode,
                 "sessions": sessions,
             }
-        return {
+        out: dict[str, Any] = {
             "unchanged": False,
             "focus_seq": rec.focus_seq,
             "active_session_id": target_sid,
@@ -1685,6 +1748,16 @@ def create_m0_mcp_server(
             "sessions": sessions,
             "card": card,
         }
+        if switched_from:
+            who = rec.display_name or rec.role_label or str(rec.init_cfg.get("role") or "")
+            card_title = str(card.get("title") or "")
+            out["switched_from_session_id"] = switched_from
+            out["notice"] = (
+                f"用户在右侧工作台已手动切换至新身份「{who}」（session_id={target_sid}），"
+                f"当前正在查看「{card_title}」。请直接基于该最新焦点和 active_session_id 作答，"
+                f"切勿使用旧 session_id({switched_from}) 查询或覆盖右侧界面。"
+            )
+        return out
 
     def _list_active_sessions() -> dict[str, Any]:
         return {"sessions": mgr.list_sessions(), "switcher_mode": mgr.switcher_mode}

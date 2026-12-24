@@ -398,13 +398,16 @@ def verify_differential_falsification(
     if db_path:
         src_p = Path(db_path).resolve()
         if src_p.exists():
-            # NEVER open or mutate an existing persistent DB directly; clone read-only via sqlite3.backup()
+            # NEVER open or mutate an existing persistent DB directly; clone brain + ALL sibling SQLite DBs read-only!
             tmp_dir_obj = tempfile.TemporaryDirectory(prefix="oo_falsify_")
-            clone_p = Path(tmp_dir_obj.name) / "brain_clone.sqlite3"
+            clone_p = Path(tmp_dir_obj.name) / src_p.name
             _clone_sqlite_readonly(src_p, clone_p)
-            src_adapters = src_p.parent / "adapters.sqlite3"
-            if src_adapters.exists():
-                _clone_sqlite_readonly(src_adapters, Path(tmp_dir_obj.name) / "adapters.sqlite3")
+            for sib in sorted(src_p.parent.iterdir()):
+                if sib.is_file() and sib != src_p and sib.suffix.lower() in (".sqlite3", ".sqlite", ".db"):
+                    try:
+                        _clone_sqlite_readonly(sib, Path(tmp_dir_obj.name) / sib.name)
+                    except Exception:
+                        pass
             if "adapter_state_dir" in sig.parameters:
                 kwargs["adapter_state_dir"] = tmp_dir_obj.name
             db_url = f"sqlite:///{clone_p}"
@@ -465,6 +468,7 @@ def verify_differential_falsification(
                 "role": s.role,
                 "rls_tags": dict(s.rls_tags),
                 "unmasked": s.unmasked,
+                "advance_clock_seconds": int(getattr(s, "advance_clock_seconds", 0) or 0),
             }
             for s in (steps or [])
         ]
@@ -583,20 +587,41 @@ def inspect_sync_links(
     limit: int = 100,
 ) -> dict[str, Any]:
     """FDE-only diagnostic tool to inspect PSM ``ontology_sync_links`` (Crosswalk & sync state, always redacted)."""
+    import tempfile
+
     mod, _ = _resolve_module_and_path(runtime_module)
     fn = getattr(mod, factory, None)
     if not callable(fn):
         raise ValueError(f"Module {runtime_module!r} does not define callable {factory!r} returning OntologyRuntime")
+    tmp_dir_obj: tempfile.TemporaryDirectory[str] | None = None
     kwargs: dict[str, Any] = {}
     if db_path:
-        db_url = f"sqlite:///{Path(db_path).resolve()}"
+        src_p = Path(db_path).resolve()
         sig = inspect.signature(fn)
+        if src_p.exists():
+            # Strictly read-only clone so live brain.sqlite3 SHA-256 NEVER changes!
+            tmp_dir_obj = tempfile.TemporaryDirectory(prefix="oo_synclinks_")
+            clone_p = Path(tmp_dir_obj.name) / src_p.name
+            _clone_sqlite_readonly(src_p, clone_p)
+            for sib in sorted(src_p.parent.iterdir()):
+                if sib.is_file() and sib != src_p and sib.suffix.lower() in (".sqlite3", ".sqlite", ".db"):
+                    try:
+                        _clone_sqlite_readonly(sib, Path(tmp_dir_obj.name) / sib.name)
+                    except Exception:
+                        pass
+            if "adapter_state_dir" in sig.parameters:
+                kwargs["adapter_state_dir"] = tmp_dir_obj.name
+            db_url = f"sqlite:///{clone_p}"
+        else:
+            db_url = f"sqlite:///{src_p}"
         if "db_url" in sig.parameters:
             kwargs["db_url"] = db_url
         elif "brain_db_url" in sig.parameters:
             kwargs["brain_db_url"] = db_url
     rt = fn(**kwargs)
     if not isinstance(rt, OntologyRuntime):
+        if tmp_dir_obj is not None:
+            tmp_dir_obj.cleanup()
         raise TypeError(f"{factory}() did not return an OntologyRuntime instance")
     try:
         links = rt.sync_links(
@@ -613,6 +638,8 @@ def inspect_sync_links(
         }
     finally:
         rt.close()
+        if tmp_dir_obj is not None:
+            tmp_dir_obj.cleanup()
 
 
 def create_fde_mcp_server(*, isolated: bool = True) -> MCPServer:

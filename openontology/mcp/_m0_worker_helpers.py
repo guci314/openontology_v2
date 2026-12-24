@@ -207,7 +207,7 @@ def format_object_label(
         "resolution",
     }
     name_hints = ("name", "title", "label", "company", "department", "plan_name", "item_name", "material_name")
-    noisy_suffixes = ("_note", "_notes", "_reason", "_remark", "_remarks", "_comment")
+    noisy_suffixes = ("_note", "_notes", "_reason", "_remark", "_remarks", "_comment", "_level", "_grade", "_code", "_tag")
 
     def _is_preferred_name(fn: str) -> bool:
         fl = fn.lower()
@@ -278,12 +278,27 @@ def resolve_workitem_payload_field_labels(
     return out
 
 
+def _clean_param_display_label(raw: str) -> str:
+    """Trim verbose parenthetical technical notes from parameter labels shown in outbox/preview UI."""
+    cleaned = re.sub(r"[（(][^）)]*[）)]\s*$", "", str(raw or "").strip()).strip()
+    return cleaned or str(raw or "").strip()
+
+
 def format_staged_outbox(
     ontology: Any,
     staged: Sequence[Mapping[str, Any]],
     flat_lbls: Mapping[str, str],
     display_label_fn: Callable[[str | None, str], str],
 ) -> list[dict[str, Any]]:
+    # Also build entity-ref-stem -> Chinese label map (e.g. LabBooking.client -> client_id: "科研客户单位")
+    ref_stem_labels: dict[str, str] = {}
+    for ecls in ontology.entities.values():
+        for fname, fmeta in ecls.__oo_fields__.items():
+            if fmeta.ref_target and fmeta.description:
+                clean_d = _clean_param_display_label(fmeta.description)
+                ref_stem_labels.setdefault(fname, clean_d)
+                if not fname.endswith("_id"):
+                    ref_stem_labels.setdefault(f"{fname}_id", f"{clean_d}编号")
     out: list[dict[str, Any]] = []
     for item in staged:
         rec = dict(item)
@@ -291,15 +306,17 @@ def format_staged_outbox(
         oname = str(rec.get("operation") or "")
         rec["service_name"] = sname
         sspec = ontology.service_interfaces.get(sname)
-        param_labels = dict(flat_lbls)
+        param_labels = {k: _clean_param_display_label(v) for k, v in flat_lbls.items()}
+        for rk, rv in ref_stem_labels.items():
+            param_labels.setdefault(rk, rv)
         if sspec is not None:
             rec["service_label"] = display_label_fn(sspec.description, sname)
             ospec = sspec.operations.get(oname)
             if ospec is not None:
                 rec["operation_label"] = display_label_fn(ospec.description, oname)
                 for fk, finfo in ospec.input_model.model_fields.items():
-                    desc = (finfo.description or finfo.title or "").strip()
-                    if desc:
+                    desc = _clean_param_display_label(finfo.description or finfo.title or "")
+                    if desc and desc.lower() != fk.lower():
                         param_labels[fk] = desc
         rec["param_labels"] = param_labels
         out.append(rec)
@@ -311,6 +328,8 @@ def friendly_error(
     field_labels: Mapping[str, str] | None = None,
     state_labels: Mapping[str, str] | None = None,
     entity_labels: Mapping[str, str] | None = None,
+    *,
+    is_public: bool = False,
 ) -> tuple[str, str]:
     raw_code = str(getattr(exc, "code", type(exc).__name__))
     raw_msg = str(exc)
@@ -329,6 +348,8 @@ def friendly_error(
     m_nf = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):([^\s]+)\s+not found$", raw_msg.strip())
     if m_nf:
         elbl = (entity_labels or {}).get(m_nf.group(1), m_nf.group(1))
+        if is_public:
+            return ("NOT_FOUND", f"未找到编号为「{m_nf.group(2)}」的{elbl}，请核对编号是否正确或联系工作人员协助。")
         return ("NOT_FOUND", f"未找到编号为「{m_nf.group(2)}」的{elbl}，请先创建或重新选择。")
     flat_fld_labels = dict(field_labels or {})
     val_zh = {
@@ -449,7 +470,43 @@ def enrich_action_schema(worker: Any, raw_schema: Mapping[str, Any] | None, aspe
         return schema
     req_list = list(schema.get("required") or [])
     hints = worker.runtime.ontology.infer_action_param_hints(aspec)
+    # Infer primary target entity for Service.@op (e.g. register_instrument -> Instrument)
+    # so generic param names like `name` inherit the EXACT entity's field description (never another entity's!).
+    primary_target_cls = aspec.entity_cls
+    if primary_target_cls is None and aspec.fn is not None:
+        try:
+            sem = worker.runtime.ontology._extract_action_semantics(
+                aspec, {k: v for k, v in worker.runtime.ontology.entities.items() if k != "WorkItem"}
+            )
+            created_ents = [e for e, _ in sem.get("creates", ()) if e in worker.runtime.ontology.entities]
+            if len(set(created_ents)) == 1:
+                primary_target_cls = worker.runtime.ontology.entities[created_ents[0]]
+            else:
+                req_ents = [
+                    str(h.get("ref_entity"))
+                    for h in hints.values()
+                    if h.get("ref_entity") in worker.runtime.ontology.entities
+                ]
+                # If an entity PK param matches a single entity directly (e.g. update_client(org_id=..., name=...))
+                for ename, ecls in worker.runtime.ontology.entities.items():
+                    if ecls.primary_key_name() in props and ename != "WorkItem":
+                        if primary_target_cls is None:
+                            primary_target_cls = ecls
+                        elif primary_target_cls is not ecls:
+                            primary_target_cls = None
+                            break
+                if primary_target_cls is None and len(set(req_ents)) == 1 and aspec.method_name and "update" in aspec.method_name.lower():
+                    primary_target_cls = worker.runtime.ontology.entities[req_ents[0]]
+        except Exception:
+            primary_target_cls = None
     act_ctx = f"{getattr(aspec, 'name', '')} {getattr(aspec, 'description', '')}"
+    for pname, prop in props.items():
+        if not isinstance(prop, dict):
+            continue
+        if not prop.get("description") and primary_target_cls is not None:
+            fmeta = primary_target_cls.__oo_fields__.get(pname)
+            if fmeta is not None and fmeta.description:
+                prop["description"] = str(fmeta.description)
     for pname, h in hints.items():
         prop = props.get(pname)
         if not isinstance(prop, dict):
@@ -649,14 +706,49 @@ def available_entity_actions(
                     if rls_k in aspec.params_model.model_fields and item is not None and item.get(rls_k) is not None:
                         prefill_map[rls_k] = item.get(rls_k)
             else:
-                if pk_name not in aspec.params_model.model_fields:
+                hints = worker.runtime.ontology.infer_action_param_hints(aspec)
+                matched_pk_param = pk_name if pk_name in aspec.params_model.model_fields else next(
+                    (pname for pname, h in hints.items() if str(h.get("ref_entity") or "") in target_mro_names),
+                    None,
+                )
+                if not matched_pk_param:
                     continue
+                # Enforce Ref.where(...) filter constraints on the target entity (e.g. status="completed")
+                ref_where = (hints.get(matched_pk_param) or {}).get("ref_where")
+                if isinstance(ref_where, Mapping) and item is not None:
+                    if any(str(item.get(wk) or "") != str(wv) for wk, wv in ref_where.items()):
+                        continue
                 if cur_status:
                     guarded_states = infer_allowed_guard_states(aspec.fn, status_field, entity_name=ecls.__name__)
                     if guarded_states is not None and cur_status not in guarded_states:
                         continue
+                prefill_map = {matched_pk_param: pk_val}
         else:
             continue
+        # Hide actions whose simple boolean precondition fails on current item (e.g. `if not booking.biosafety_required: raise`)
+        if item is not None and aspec.fn is not None:
+            try:
+                _src = textwrap.dedent(inspect.getsource(aspec.fn))
+                _tree = ast.parse(_src)
+                _bool_blocked = False
+                for _node in ast.walk(_tree):
+                    if isinstance(_node, ast.If) and any(isinstance(st, ast.Raise) for st in _node.body):
+                        # `if not x.flag: raise ...`
+                        if isinstance(_node.test, ast.UnaryOp) and isinstance(_node.test.op, ast.Not) and isinstance(_node.test.operand, ast.Attribute):
+                            _attr = _node.test.operand.attr
+                            if _attr in item and isinstance(item[_attr], bool) and item[_attr] is False:
+                                _bool_blocked = True
+                                break
+                        # `if x.flag: raise ...` (blocks when already True, e.g. already cleared!)
+                        elif isinstance(_node.test, ast.Attribute):
+                            _attr = _node.test.attr
+                            if _attr in item and isinstance(item[_attr], bool) and item[_attr] is True:
+                                _bool_blocked = True
+                                break
+                if _bool_blocked:
+                    continue
+            except Exception:
+                pass
         if aspec.name in seen_names:
             continue
         seen_names.add(aspec.name)
@@ -714,6 +806,12 @@ def available_entity_actions(
                                     {k: r[k] for k in it_props if r.get(k) not in (None, "")} for r in rows
                                 ]
                                 break
+        latest_any_receipt = next((r for r in work_item_receipts if r.get("status") in ("COMPLETED", "REJECTED")), None)
+        if latest_any_receipt is not None and latest_any_receipt.get("item_id"):
+            schema_props = (enriched_schema or {}).get("properties") or {}
+            for pname in schema_props:
+                if pname not in prefill_map and pname not in suggested_params and pname in ("work_item_id", "item_id", "clearance_item_id"):
+                    suggested_params[pname] = str(latest_any_receipt["item_id"])
         latest_ok_receipt = next((r for r in work_item_receipts if r.get("status") == "COMPLETED"), None)
         if latest_ok_receipt and aspec.entity_cls is ecls:
             raw_rp = latest_ok_receipt.get("raw_result_payload") or {}

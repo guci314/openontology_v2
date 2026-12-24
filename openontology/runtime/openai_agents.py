@@ -476,9 +476,22 @@ class OpenAIAgentsRoleRunner:
         fn_tools: list[Any] = []
 
         # Governed OSDK Entity Query Tool for internal Role turns (enforces RLS, @masked & anti-side-channel;
-        # omitted in public-gateway readonly_only consultations so external callers never dump internal Entities)
+        # omitted in public-gateway readonly_only consultations AND for pure public=True portal roles
+        # that do NOT implement an internal A2A receptionist AgentInterface, matching surface='public'!)
+        role_spec_for_sdk = sdk._runtime.ontology.roles.get(sdk.actor.role)
+        is_public_portal_role = bool(
+            role_spec_for_sdk is not None
+            and role_spec_for_sdk.public
+            and not role_spec_for_sdk.implements
+        )
+        if is_public_portal_role:
+            # Restrict pure public portal roles strictly to public readonly Services + their explicit allowed_actions
+            pub_svc_names = set(sdk._runtime.ontology.public_services.keys())
+            ro_tools = [t for t in ro_tools if t["name"].split(".", 1)[0] in pub_svc_names]
+            ro_names = {t["name"] for t in ro_tools}
+            specs = list(ro_tools) if readonly_only else list(sdk.tools()) + list(ro_tools)
         entity_names = sorted(sdk._runtime.ontology.entities.keys())
-        if not readonly_only and entity_names:
+        if not readonly_only and not is_public_portal_role and entity_names:
             async def _invoke_query(_ctx: Any, args_json: str) -> str:
                 raw_args = json.loads(args_json) if args_json and args_json.strip() else {}
                 ent = str(raw_args.get("entity") or "")

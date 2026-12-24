@@ -893,7 +893,7 @@ def _is_public_open_action(runtime: OntologyRuntime, aspec: Any) -> bool:
     if aspec.service_cls is not None and aspec.method_name is not None:
         svc_spec = runtime.ontology.services.get(aspec.service_cls.__name__)
         op_spec = svc_spec.operations.get(aspec.method_name) if svc_spec else None
-        if svc_spec is not None and svc_spec.public and op_spec is not None and op_spec.public:
+        if svc_spec is not None and svc_spec.public and op_spec is not None and op_spec.public and not op_spec.is_webhook:
             return True
     return False
 
@@ -941,6 +941,11 @@ class DifferentialFalsifier:
             sdk = runtime.osdk(actor)
             try:
                 sdk.actions.invoke(str(step["action"]), **dict(step.get("params") or {}))
+                adv_sec = int(step.get("advance_clock_seconds") or 0)
+                if adv_sec > 0:
+                    from datetime import timedelta
+
+                    runtime.clock.advance(timedelta(seconds=adv_sec))
             except OpenOntologyError as exc:
                 if not step.get("expect_error"):
                     counterexamples.append(

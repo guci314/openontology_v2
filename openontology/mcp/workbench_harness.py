@@ -279,6 +279,7 @@ def _discover_personas(
     adapter_dir: Path,
     *,
     run_sync: bool = False,
+    rls_tags: dict[str, str] | None = None,
 ) -> tuple[list[tuple[str, str, dict[str, Any]]], dict[str, Any] | None, str]:
     mod = _load_runtime_module(runtime_ref)
     factory = getattr(mod, "build_runtime", None)
@@ -306,7 +307,14 @@ def _discover_personas(
         registered = [r for r in (rt.actors.list() if hasattr(rt, "actors") else ()) if getattr(r, "status", "active") == "active"]
         by_target: dict[str, list[Any]] = {}
         for rec in registered:
+            if rls_tags:
+                rec_rls = dict(getattr(rec, "rls_tags", None) or {})
+                if any(rk in rec_rls and rec_rls[rk] != rv for rk, rv in rls_tags.items()):
+                    continue
             by_target.setdefault(rec.target_name, []).append(rec)
+        # Prefer human actors first when selecting the default tab representative for a role
+        for recs in by_target.values():
+            recs.sort(key=lambda r: (0 if getattr(r, "actor_type", "human") == "human" else 1, str(getattr(r, "display_name", "") or "")))
 
         specs: list[tuple[str, str, dict[str, Any]]] = []
         first_role_spec: tuple[str, str, str] | None = None
@@ -366,7 +374,9 @@ def build_workbench_server(
     eff_db.parent.mkdir(parents=True, exist_ok=True)
     adapter_dir = work_dir / "adapters"
 
-    persona_specs, sync_report, onto_label = _discover_personas(runtime_module, eff_db, adapter_dir, run_sync=run_sync)
+    persona_specs, sync_report, onto_label = _discover_personas(
+        runtime_module, eff_db, adapter_dir, run_sync=run_sync, rls_tags=rls_tags
+    )
     srv = create_m0_mcp_server(allow_admin=True, session_store_path=work_dir / "sessions.json")
     lock = threading.Lock()
     scenarios: dict[str, dict[str, Any]] = {}
@@ -381,7 +391,7 @@ def build_workbench_server(
         }
         if peer_key and peer_key in scenarios:
             open_args["sandbox_peer_session_id"] = scenarios[peer_key]["session_id"]
-        if rls_tags:
+        if rls_tags and cfg_clean.get("surface") != "public":
             open_args["rls_tags"] = dict(rls_tags)
         res = srv.call_tool("open_session", open_args)
         if not res.get("ok"):

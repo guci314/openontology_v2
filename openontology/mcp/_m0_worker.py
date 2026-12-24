@@ -125,9 +125,26 @@ class M0SessionWorker:
                     "Wildcard rls_tags='*' is forbidden for non-admin sessions",
                     code="WILDCARD_RLS_FORBIDDEN",
                 )
+        declared_rls_keys = sorted(
+            {
+                str(col)
+                for ecls in self.runtime.ontology.entities.values()
+                for col in getattr(ecls, "__oo_rls__", ())
+            }
+        )
+        if raw_init_rls and declared_rls_keys:
+            unknown_rls = [k for k in raw_init_rls if k not in declared_rls_keys]
+            if unknown_rls:
+                self.runtime.close()
+                raise GovernanceViolationError(
+                    f"数据范围字段名 {unknown_rls} 未在本业务蓝图中声明；有效的数据范围字段为：{declared_rls_keys}。"
+                    "如已知实名员工姓名，请直接传入 actor_id（系统将自动绑定该员工对应的数据范围）。",
+                    code="UNKNOWN_RLS_TAG_KEY",
+                )
 
         self.gateway: RuntimeGateway | None = None
         self.actor_display_name: str = ""
+        self.actor_type: str = "human"
         self._public_role_filter: str = ""
         self._registered_actors_hint: list[dict[str, str]] = []
         self._preview_param_store: dict[str, dict[str, Any]] = {}
@@ -237,25 +254,36 @@ class M0SessionWorker:
                 rls_tags = {**rls_tags, **matched.rls_tags}
                 actor_id = matched.actor_id
                 self.actor_display_name = matched.display_name
+                self.actor_type = str(getattr(matched, "actor_type", "human") or "human")
             else:
                 actor_id = raw_aid or f"m0:{role}"
                 if role != "admin" and role in self.runtime.ontology.roles:
                     self.actor_display_name = self._display_label_from_doc(self.runtime.ontology.roles[role].description, role)
-                if not raw_aid and role != "admin":
+                if role != "admin":
                     try:
                         existing = self.runtime.actors.list(
                             target_name=role,
                             target_kind="role",
                             include_disabled=False,
                         )
-                        self._registered_actors_hint = [
-                            {
-                                "actor_id": a.actor_id,
-                                "display_name": a.display_name,
-                                "actor_type": a.actor_type,
-                            }
-                            for a in existing
-                        ]
+                        if existing and (
+                            not raw_aid
+                            or (
+                                rls_tags
+                                and not any(
+                                    all(a.rls_tags.get(rk) == rv for rk, rv in rls_tags.items())
+                                    for a in existing
+                                )
+                            )
+                        ):
+                            self._registered_actors_hint = [
+                                {
+                                    "actor_id": a.actor_id,
+                                    "display_name": a.display_name,
+                                    "actor_type": a.actor_type,
+                                }
+                                for a in existing
+                            ]
                     except Exception:
                         self._registered_actors_hint = []
             self.actor = Actor(actor_id=actor_id, role=role, rls_tags=rls_tags, unmasked=unmasked)
@@ -276,6 +304,7 @@ class M0SessionWorker:
             actor_id=self.actor.actor_id,
             role=self.actor.role,
             display_name=self.actor_display_name,
+            actor_type="agent" if self.actor_type == "agent" else "human",
             rls_tags=dict(self.actor.rls_tags),
             rls_labels=rls_labels,
         )
@@ -329,12 +358,36 @@ class M0SessionWorker:
                 out[en] = fmap
         return out
 
+    def _all_flat_choice_labels(self) -> dict[str, dict[str, str]]:
+        by_field: dict[str, dict[str, str]] = {}
+        st_lbls = self._all_state_labels_map()
+        if st_lbls:
+            by_field["status"] = dict(st_lbls)
+        for ec in self.runtime.ontology.entities.values():
+            for fn, fm in ec.__oo_fields__.items():
+                cl = getattr(fm, "choice_labels", None)
+                if cl:
+                    merged = by_field.setdefault(fn, {})
+                    for k, v in cl.items():
+                        merged.setdefault(str(k), str(v))
+        return by_field
+
     def _all_flat_field_labels(self) -> dict[str, str]:
-        flat: dict[str, str] = {}
+        by_key: dict[str, set[str]] = {}
+        first_seen: dict[str, str] = {}
         for fld_map in self._all_field_labels_map().values():
             for k, v in fld_map.items():
-                if k not in flat and v != k:
-                    flat[k] = v
+                if v and v != k:
+                    by_key.setdefault(k, set()).add(v)
+                    first_seen.setdefault(k, v)
+        flat: dict[str, str] = {}
+        for k, vals in by_key.items():
+            # Avoid letting one entity's specific label (e.g. LabFacility.name="分部名称") hijack
+            # other entities' same-named fields (Instrument.name / ClientOrg.name)!
+            if len(vals) == 1:
+                flat[k] = first_seen[k]
+            elif k in self._COMMON_FIELD_ZH:
+                flat[k] = self._COMMON_FIELD_ZH[k]
         return flat
 
     def _action_return_field_labels(self, aspec: Any) -> dict[str, str]:
@@ -359,8 +412,13 @@ class M0SessionWorker:
         if target_cls is not None and getattr(target_cls, "__oo_transitions__", None):
             transitions = target_cls.__oo_transitions__
             target_states = _infer_action_target_states(aspec.fn, target_cls.__oo_status_field__)
-            if target_states and any(st in transitions and len(transitions[st]) == 0 for st in target_states):
-                return True
+            if target_states:
+                # Terminal transitions OR any document approval/state-advancing mutation require preview confirmation
+                if any(st in transitions and len(transitions[st]) == 0 for st in target_states):
+                    return True
+                ent_kind = self.runtime.ontology.resolve_entity_kind(target_cls.__name__)
+                if ent_kind == "document" and not issubclass(target_cls, WorkItem):
+                    return True
         return False
 
     def _load_sandbox_intercepts(self) -> None:
@@ -517,6 +575,36 @@ class M0SessionWorker:
             return now.isoformat()
         return self.runtime.clock.now.isoformat()
 
+    def _enrich_readonly_schema(self, raw_schema: Mapping[str, Any] | None) -> dict[str, Any]:
+        """Enrich readonly query parameter schemas with unambiguous entity choices & Chinese choice_labels."""
+        schema: dict[str, Any] = json.loads(json.dumps(raw_schema or {}))
+        props = schema.get("properties")
+        if not isinstance(props, dict):
+            return schema
+        # Collect unambiguous choices / choice_labels by field name across ontology entities
+        choice_by_field: dict[str, list[tuple[tuple[Any, ...], dict[str, str]]]] = {}
+        for ecls in self.runtime.ontology.entities.values():
+            for fname, fmeta in ecls.__oo_fields__.items():
+                if fmeta.choices and not fmeta.masked:
+                    choice_by_field.setdefault(fname, []).append(
+                        (tuple(fmeta.choices), dict(getattr(fmeta, "choice_labels", None) or {}))
+                    )
+        for pname, prop in props.items():
+            if not isinstance(prop, dict) or "enum" in prop:
+                continue
+            cands = choice_by_field.get(pname)
+            if cands and len({c[0] for c in cands}) == 1:
+                ch_vals, ch_lbls = cands[0]
+                if not prop.get("default") == "":
+                    prop["enum"] = list(ch_vals)
+                else:
+                    # Allow empty string ("全部") alongside valid enum choices for optional search filters
+                    prop["enum"] = ["", *ch_vals]
+                    ch_lbls = {"": "全部", **ch_lbls}
+                if ch_lbls:
+                    prop["x-oo-choice-labels"] = ch_lbls
+        return schema
+
     def _public_surface_ops(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         write_ops: list[dict[str, Any]] = []
         readonly_ops: list[dict[str, Any]] = []
@@ -525,6 +613,11 @@ class M0SessionWorker:
             for oname, ospec in sorted(sspec.operations.items()):
                 if not ospec.public:
                     continue
+                # SECURITY (P0): Machine-to-machine @webhook callbacks MUST NEVER be exposed as
+                # interactive buttons on the public self-service portal! They are strictly server-to-server
+                # signed HTTP callbacks via RuntimeGateway.deliver_webhook().
+                if ospec.is_webhook:
+                    continue
                 if ospec.readonly:
                     readonly_ops.append(
                         {
@@ -532,7 +625,7 @@ class M0SessionWorker:
                             "operation": oname,
                             "kind": "public_service",
                             "description": ospec.description,
-                            "input_schema": ospec.input_schema(),
+                            "input_schema": self._enrich_readonly_schema(ospec.input_schema()),
                         }
                     )
                 else:
@@ -544,7 +637,7 @@ class M0SessionWorker:
                                 "name": ospec.full_name,
                                 "kind": "service_op",
                                 "description": ospec.description,
-                                "input_schema": ospec.input_schema(),
+                                "input_schema": self._enrich_action_schema(ospec.input_schema(), aspec),
                             }
                         )
         wi_types = self._work_item_types()
@@ -911,11 +1004,7 @@ class M0SessionWorker:
                     if p_cnt > 0:
                         pending_summary.append({"entity": ename, "entity_label": entity_labels_map.get(ename) or ename, "status_field": st_field, "status": wf_st, "status_label": str(st_lbl_map.get(wf_st) or ""), "count": p_cnt})
 
-        flat_field_labels: dict[str, str] = {}
-        for fld_map in self._all_field_labels_map().values():
-            for k, v in fld_map.items():
-                if k not in flat_field_labels and v != k:
-                    flat_field_labels[k] = v
+        flat_field_labels = self._all_flat_field_labels()
 
         role_entities = [n for n in sorted(self.runtime.ontology.entities) if not (n == "WorkItem" and has_wi_sub)]
         entity_kinds_map = {
@@ -1378,12 +1467,15 @@ class M0SessionWorker:
         field_labels: Mapping[str, str] | None = None,
         state_labels: Mapping[str, str] | None = None,
         entity_labels: Mapping[str, str] | None = None,
+        *,
+        is_public: bool = False,
     ) -> tuple[str, str]:
         return _friendly_error_helper(
             exc,
             field_labels=field_labels,
             state_labels=state_labels,
             entity_labels=entity_labels,
+            is_public=is_public,
         )
 
     def _query_ref_options(
@@ -1533,6 +1625,7 @@ class M0SessionWorker:
                 "actor": {
                     "actor_id": self.actor.actor_id,
                     "display_name": self.actor_display_name,
+                    "actor_type": "human",
                     "role": self.actor.role,
                     "rls_tags": dict(self.actor.rls_tags),
                     "unmasked": False,
@@ -1542,7 +1635,11 @@ class M0SessionWorker:
                     "description": "External public surface via RuntimeGateway",
                     "allowed_actions": sorted(op["name"] for op in write_ops),
                     "readonly_services": [f"{op['service']}.{op['operation']}" for op in readonly_ops],
-                    "public_services": sorted(self.runtime.ontology.public_services.keys()),
+                    "public_services": sorted(
+                        sname
+                        for sname, sspec in self.runtime.ontology.public_services.items()
+                        if any(ospec.public and not ospec.is_webhook for ospec in sspec.operations.values())
+                    ),
                     "public_roles": sorted(self.runtime.ontology.public_roles.keys()),
                     "sop_names": [],
                 },
@@ -1566,6 +1663,7 @@ class M0SessionWorker:
             "actor": {
                 "actor_id": self.actor.actor_id,
                 "display_name": self.actor_display_name,
+                "actor_type": "agent" if self.actor_type == "agent" else "human",
                 "role": self.actor.role,
                 "rls_tags": dict(self.actor.rls_tags),
                 "unmasked": self.actor.unmasked,
@@ -1941,6 +2039,7 @@ class M0SessionWorker:
             field_labels=self._all_flat_field_labels(),
             state_labels=st_lbls,
             entity_labels=self._entity_labels_map(),
+            is_public=(self.surface == "public"),
         )
         return build_service_card(
             **self._svc_card_base(),
@@ -1963,6 +2062,15 @@ class M0SessionWorker:
                 code="MAILBOX_SURFACE_ONTOLOGY_FORBIDDEN",
             )
         if self.surface != "public":
+            aspec_int = self.runtime.ontology.actions.get(action_name)
+            if aspec_int is not None and aspec_int.service_cls is not None and self.actor.role != "admin":
+                svc_int = self.runtime.ontology.services.get(aspec_int.service_cls.__name__)
+                op_int = svc_int.operations.get(aspec_int.method_name or "") if svc_int else None
+                if op_int is not None and op_int.is_webhook:
+                    raise PermissionDeniedError(
+                        "系统回调接口仅限外部通道验签推送，禁止在岗位工作台直接触发",
+                        code="WEBHOOK_DIRECT_INVOKE_FORBIDDEN",
+                    )
             return ("internal", self.actor.role, action_name)
         aspec = self.runtime.ontology.actions.get(action_name)
         if aspec is None:
@@ -1974,6 +2082,11 @@ class M0SessionWorker:
             svc_spec = self.runtime.ontology.services.get(aspec.service_cls.__name__)
             op_spec = svc_spec.operations.get(aspec.method_name or "") if svc_spec else None
             if svc_spec is not None and svc_spec.public and op_spec is not None and op_spec.public:
+                if op_spec.is_webhook:
+                    raise GovernanceViolationError(
+                        "系统回调接口仅限外部通道验签推送，禁止在对外公开服务台直接触发",
+                        code="WEBHOOK_PUBLIC_SURFACE_FORBIDDEN",
+                    )
                 return ("service", aspec.service_cls.__name__, aspec.method_name or "")
         wi_types = self._work_item_types()
         if aspec.entity_cls is None or aspec.entity_cls.__name__ not in wi_types:
@@ -2550,6 +2663,7 @@ class M0SessionWorker:
                 params=svc_params,
                 return_value=safe_out,
                 return_field_labels=ret_field_labels,
+                return_choice_labels=self._all_flat_choice_labels(),
                 input_schema=in_schema,
             )
         return resp
@@ -2796,8 +2910,23 @@ def _main() -> int:
         except Exception as exc:
             err_code = getattr(exc, "code", type(exc).__name__)
             err_msg = sanitize_error_message(str(exc)) if (worker is None or not worker.actor.unmasked) else str(exc)
-            err_payload: dict[str, Any] = {"ok": False, "error": err_code, "message": err_msg}
             card = getattr(exc, "_oo_card", None)
+            if card is None and worker is not None:
+                try:
+                    f_code, f_msg = worker._friendly_error(
+                        exc,
+                        field_labels=worker._all_flat_field_labels(),
+                        state_labels=worker._all_state_labels_map(),
+                        entity_labels=worker._entity_labels_map(),
+                        is_public=(worker.surface == "public"),
+                    )
+                    if f_msg:
+                        err_msg = sanitize_error_message(f_msg) if not worker.actor.unmasked else f_msg
+                        if f_code and not getattr(exc, "code", None):
+                            err_code = f_code
+                except Exception:
+                    pass
+            err_payload: dict[str, Any] = {"ok": False, "error": err_code, "message": err_msg}
             if card is not None:
                 err_payload["card"] = card
                 c_msg = ((card.get("payload") or {}).get("error") or {}).get("message")

@@ -66,6 +66,11 @@ def build_role_system_prompt(role_spec: RoleSpec) -> str:
     if role_spec.can_delegate_to:
         lines.append(f"Allowed delegation targets: {', '.join(role_spec.can_delegate_to)}")
     lines.append("You operate exclusively through OSDK governed tools and never touch physical IO directly.")
+    lines.append(
+        "Async WorkItem rule: Once you dispatch an asynchronous WorkItem to an external AgentInterface or another Role, "
+        "immediately finish your current turn and summarize — NEVER poll or repeatedly query that WorkItem in the same turn; "
+        "the runtime will automatically wake you up when the reply arrives."
+    )
     if role_spec.sops:
         lines.append("\nStandard Operating Procedures (@sop):")
         for s in role_spec.sops:

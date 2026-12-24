@@ -485,6 +485,37 @@ test("dsh-openontology-m0 cordis.patch.yml keeps preset-oo-m0 isolated without t
   assert.match(yml, /id:\s*oo-m0/);
   assert.doesNotMatch(yml, /dsh-tool-fs/);
   assert.doesNotMatch(yml, /dsh-tool-bash/);
+  assert.match(yml, /get_workbench_focus/);
+});
+
+test("dsh-openontology-m0 host bridge registers required non-interpolated systemPrompt focus context", async () => {
+  const hostMod = await import("../lib/index.js");
+  let registeredCtx = null;
+  const fakeCtx = {
+    inject(_deps, cb) {
+      cb({
+        tools: { get: () => null, schemas: () => [] },
+        webServer: { register: () => () => {} },
+        effect: (fn) => fn(),
+        inject(_subDeps, subCb) {
+          subCb({
+            effect: (fn) => fn(),
+            systemPrompt: {
+              context(spec) {
+                registeredCtx = spec;
+                return () => {};
+              },
+            },
+          });
+        },
+      });
+    },
+  };
+  hostMod.apply(fakeCtx);
+  assert.ok(registeredCtx, "systemPrompt.context must be registered by host bridge");
+  assert.equal(registeredCtx.name, "openontology-workbench-focus");
+  assert.equal(registeredCtx.required, true, "required: true is mandatory so includeRuntimeContext: false never suppresses right-workbench focus!");
+  assert.equal(registeredCtx.interpolate, false, "interpolate: false prevents accidental {{var}} parsing in entity focus text");
 });
 
 test("normalizeToolExecutionResult and resolveM0ToolName enforce strict prefix whitelist", () => {
@@ -664,4 +695,13 @@ test("DSH UI parity: Public Reception Portal (surface='public') & AI Digital Emp
   const afterTxt = cardEl.allText();
   assert.match(afterTxt, /受理新报修并创建待处理工单/);
   assert.match(afterTxt, /查询当前可报修的在册商铺列表/);
+});
+
+test("Round v5 DSH ratchet: cordis.patch.yml bans raw oo-card/JSON dumps & guessed rls_tags, and client bundle includes max-content scroll CSS", () => {
+  const patchText = fs.readFileSync(new URL("../cordis.patch.yml", import.meta.url), "utf8");
+  assert.doesNotMatch(patchText, /原样将 card JSON 放进/);
+  assert.match(patchText, /绝对禁止在左侧对话正文中粘贴、输出或回显任何原始 JSON/);
+  assert.match(patchText, /严禁臆造或猜测 `rls_tags`/);
+  const clientText = fs.readFileSync(new URL("../lib/client.js", import.meta.url), "utf8");
+  assert.match(clientText, /width:\s*max-content/);
 });

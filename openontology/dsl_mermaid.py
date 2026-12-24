@@ -22,8 +22,8 @@ if TYPE_CHECKING:
 
 
 FLOWCHART_INIT = (
-    "%%{init: {'flowchart': {'subGraphTitleMargin': {'top': 16, 'bottom': 26}, "
-    "'nodeSpacing': 44, 'rankSpacing': 56, 'padding': 18, 'htmlLabels': true}}}%%"
+    "%%{init: {'flowchart': {'subGraphTitleMargin': {'top': 6, 'bottom': 10}, "
+    "'nodeSpacing': 84, 'rankSpacing': 68, 'padding': 18, 'htmlLabels': true}}}%%"
 )
 
 
@@ -411,7 +411,16 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
         sb.append('    subgraph INBOUND["对外提供 · 服务窗口"]')
         for sname, sspec in pub_services.items():
             ops = list(sspec.operations.values())
-            tag = "只读服务" if (ops and all(op.readonly for op in ops)) else "公开服务"
+            is_wh_only = bool(ops) and all(op.is_webhook for op in ops)
+            has_wh = any(op.is_webhook for op in ops)
+            if is_wh_only:
+                icon, tag = "🔗", "系统回调"
+            elif ops and all(op.readonly for op in ops):
+                icon, tag = "⚡", "只读服务"
+            elif has_wh:
+                icon, tag = "⚡", "公开服务/回调"
+            else:
+                icon, tag = "⚡", "公开服务"
             s_disp = _short_title_cjk(onto, sspec.description, fallback=sname, max_cols=22)
             op_labels = [
                 _short_title_cjk(onto, ospec.description, fallback=oname, max_cols=14)
@@ -421,7 +430,7 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
             if len(sspec.operations) > 2:
                 op_names += "…"
             op_suffix = f"<br/>{wrap_cjk(_san_cjk(onto, op_names, max_cols=32), max_cols=16, max_lines=2)}" if op_names else ""
-            sb.append(f'        PUB_S_{sname}["{_sb_node_text("⚡", s_disp, tag)}{op_suffix}"]')
+            sb.append(f'        PUB_S_{sname}["{_sb_node_text(icon, s_disp, tag)}{op_suffix}"]')
         for rname, rspec in pub_roles.items():
             r_disp = _short_title_cjk(onto, rspec.description, fallback=rname, max_cols=22)
             sop_cnt = f" · {len(rspec.sops)} 条指引" if rspec.sops else ""
@@ -912,6 +921,8 @@ def _build_business_process_swimlane_with_meta(
             return lane_id
         if lane_id == "PUB_SVC":
             title = "⚡ 公开服务"
+        elif lane_id == "WEBHOOK_SVC":
+            title = "🔗 外部系统回调"
         elif lane_id == "CORE_FLOW":
             core_lbl = (
                 _short_title_cjk(onto, onto.description, fallback=onto.name, max_cols=20)
@@ -975,7 +986,9 @@ def _build_business_process_swimlane_with_meta(
             else:
                 lane = matching_roles[0]
         elif aspec.service_cls is not None and aspec.service_cls.__name__ in pub_services:
-            lane = "PUB_SVC"
+            svc_s_lane = onto.services.get(aspec.service_cls.__name__)
+            op_s_lane = svc_s_lane.operations.get(aspec.method_name or "") if svc_s_lane else None
+            lane = "WEBHOOK_SVC" if (op_s_lane is not None and op_s_lane.is_webhook) else "PUB_SVC"
         else:
             lane = "CORE_FLOW"
 
@@ -1046,7 +1059,10 @@ def _build_business_process_swimlane_with_meta(
         for ent_name, _ in sem["creates"]:
             creators_by_entity.setdefault(ent_name, []).append(aname)
     for aname, sem in semantics.items():
+        state_req_ents = {en for en, _ in sem.get("state_requires", ())}
         for req_ent in sem["requires"]:
+            if req_ent in state_req_ents:
+                continue
             if any(c_ent == req_ent for c_ent, _ in sem["creates"]):
                 continue
             # RFC-0004 Denoising Rule 1: cut master/ledger -> document Cartesian tx.require reference edges
@@ -1066,6 +1082,10 @@ def _build_business_process_swimlane_with_meta(
             producers.setdefault((ent_name, to_st), []).append(aname)
             for f_st in from_sts:
                 consumers.setdefault((ent_name, f_st), []).append(aname)
+        for ent_name, req_sts in sem.get("state_requires", ()):
+            for r_st in req_sts:
+                if aname not in consumers.setdefault((ent_name, r_st), []):
+                    consumers[(ent_name, r_st)].append(aname)
 
     def _find_agent_skill(aspec_a: "AgentInterfaceSpec", op_lbl: str) -> "SkillSpec | None":
         return next((s for s in aspec_a.skills if s.name == op_lbl), None)
@@ -1160,7 +1180,8 @@ def _build_business_process_swimlane_with_meta(
                     a_icon = "🏢" if aspec_a.trust == "organ" else ("🤝" if aspec_a.trust == "counterparty" else "🤖")
                     disp_t = _short_title_cjk(onto, aspec_a.description, fallback=tgt, max_cols=18)
                     sk = _find_agent_skill(aspec_a, op_lbl)
-                    sk_disp = _short_title_cjk(onto, sk.description if sk else "", fallback=op_lbl, max_cols=18) if op_lbl else ""
+                    raw_sk_desc = sk.description if (sk and onto._has_cjk(sk.description)) else ""
+                    sk_disp = _short_title_cjk(onto, raw_sk_desc, fallback="", max_cols=18) if raw_sk_desc else ""
                     recv_lbl = f"{a_icon} {disp_t}" + (f"<br/>{sk_disp}" if sk_disp else "")
                 else:
                     disp_t = _short_title_cjk(onto, onto.roles[tgt].description, fallback=tgt, max_cols=18)
@@ -1249,7 +1270,7 @@ def _build_business_process_swimlane_with_meta(
             if aspec.service_cls is not None and aspec.service_cls.__name__ in pub_services:
                 svc_s = onto.services.get(aspec.service_cls.__name__)
                 op_s = svc_s.operations.get(aspec.method_name or "") if svc_s else None
-                if op_s is not None and op_s.public:
+                if op_s is not None and op_s.public and not op_s.is_webhook:
                     _add_bp_edge("EXT_USER", "-->", action_nid[aname])
         for rname in pub_roles:
             _add_bp_edge("EXT_USER", "-->", _lane_anchor(rname))

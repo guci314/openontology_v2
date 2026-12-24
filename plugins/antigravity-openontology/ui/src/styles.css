@@ -233,13 +233,17 @@ html, body {
 
 .oo-table-wrap {
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
   border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));
   border-radius: 7px;
 }
 
 .oo-table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
   font-size: 12px;
 }
@@ -261,7 +265,7 @@ html, body {
 
 .oo-table td {
   white-space: nowrap;
-  max-width: 340px;
+  max-width: 360px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -958,8 +962,9 @@ select.oo-input {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 360px;
+  max-height: 440px;
   overflow-y: auto;
+  padding-bottom: 14px;
 }
 
 .oo-switcher-sec {

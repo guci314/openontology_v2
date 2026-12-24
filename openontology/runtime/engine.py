@@ -118,6 +118,7 @@ from ._tx_context import (
     _TxChangeTracker,
     _build_system_tables,
     _extract_session_diffs,
+    _format_visible_tx_outputs,
     _validate_fsm_transitions,
 )
 
@@ -420,6 +421,11 @@ class OntologyRuntime:
           (offline deterministic ``LLMClient`` stub), wraps it in the lightweight offline ``RoleRunner``
           for fast deterministic unit tests.
         """
+        if rls_tags and any(str(v).strip() == "*" for v in rls_tags.values()):
+            raise PermissionDeniedError(
+                "Wildcard rls_tags='*' is forbidden on bind_role(); bind explicit tenant values instead",
+                code="WILDCARD_RLS_FORBIDDEN",
+            )
         if llm is not None and hasattr(llm, "handle_work_item"):
             self.bind(role, llm)
             return llm
@@ -991,7 +997,21 @@ class OntologyRuntime:
         with self._session_factory() as session:
             session.autoflush = False
             try:
-                rx = _ReadOnlySessionContext(self, session, actor)
+                # Gate 6 Public Service Boundary: anonymous public visitors without tenant rls_tags
+                # delegate internal Entity reads to the Gate-6-verified public Service (which NEVER returns
+                # Entities directly, only stripped Value DTOs). Tenant-scoped callers (actor.rls_tags non-empty)
+                # ALWAYS retain strict tenant RLS filtering!
+                ctx_actor = (
+                    Actor(actor_id=actor.actor_id, role="admin", rls_tags={}, unmasked=False)
+                    if (
+                        svc_spec.public
+                        and op_spec.public
+                        and not actor.rls_tags
+                        and (actor.role == "__public__" or (role_spec is not None and role_spec.public))
+                    )
+                    else actor
+                )
+                rx = _ReadOnlySessionContext(self, session, ctx_actor)
                 call_kwargs = dict(clean_params)
                 if op_spec.ctx_param_name:
                     call_kwargs[op_spec.ctx_param_name] = rx
@@ -1050,6 +1070,7 @@ class OntologyRuntime:
         dry_run: bool = False,
         expected_diff_hash: str | None = None,
         _webhook_receipt: tuple[str, str, str] | None = None,
+        _via_webhook_gateway: bool = False,
         **kwargs: Any,
     ) -> ActionResult:
         run_id = f"run_{uuid.uuid4().hex[:12]}"
@@ -1065,10 +1086,16 @@ class OntologyRuntime:
         param_sens_vals = collect_sensitive_values(kwargs, all_masked_fields)
 
         if spec.entity_cls is None:
-            if not self.ontology.is_role_allowed(actor.role, spec, role_spec=role_spec):
-                err = PermissionDeniedError(
-                    f"Role {actor.role!r} is not allowed to invoke {action_name!r}"
-                )
+            svc_spec_chk = self.ontology.services.get(spec.service_cls.__name__) if spec.service_cls is not None else None
+            op_spec_chk = svc_spec_chk.operations.get(spec.method_name) if (svc_spec_chk is not None and spec.method_name is not None) else None
+            is_wh_op = bool(op_spec_chk is not None and op_spec_chk.is_webhook)
+            if is_wh_op:
+                allowed = _via_webhook_gateway or actor.role == "admin"
+                err = PermissionDeniedError("系统回调接口仅限外部通道验签推送，禁止直接调用", code="WEBHOOK_DIRECT_INVOKE_FORBIDDEN")
+            else:
+                allowed = self.ontology.is_role_allowed(actor.role, spec, role_spec=role_spec)
+                err = PermissionDeniedError(f"Role {actor.role!r} is not allowed to invoke {action_name!r}")
+            if not allowed:
                 if not dry_run:
                     self._append_ledger(
                         run_id=run_id,
@@ -1142,7 +1169,26 @@ class OntologyRuntime:
                                     )
 
                             savepoint = session.begin_nested()
-                            tx = _SessionTxContext(self, session, actor)
+                            # Gate 6 Public Boundary: when an anonymous unscoped public visitor (rls_tags={})
+                            # invokes a public Service @op or public Role Service @op, RBAC has already verified
+                            # allowed_actions on the real actor, and ledger/redaction still use the real actor
+                            # (unmasked=False); internal tx.require/query runs unscoped so public self-service
+                            # can resolve target records across branches without leaking tenant rls_tags.
+                            is_unscoped_public_svc = (
+                                not actor.rls_tags
+                                and spec.service_cls is not None
+                                and (
+                                    (actor.role == "__public__" and spec.service_cls.__name__ in self.ontology.public_services)
+                                    or (role_spec is not None and role_spec.public)
+                                    or _via_webhook_gateway
+                                )
+                            )
+                            tx_actor = (
+                                Actor(actor_id=actor.actor_id, role="admin", rls_tags={}, unmasked=False)
+                                if is_unscoped_public_svc
+                                else actor
+                            )
+                            tx = _SessionTxContext(self, session, tx_actor)
                             tracker = _TxChangeTracker()
                             sa_event.listen(session, "before_flush", tracker.capture)
                             orig_exc: Exception | None = None
@@ -1216,164 +1262,141 @@ class OntologyRuntime:
                                         pass
                             staged_outbox = list(tx._staged_outbox)
 
-                            # Re-verify RLS ownership on ALL mutated/created entities before commit (prevents rls_tag tampering)
-                            if actor.role != "admin":
-                                for (_et, _eid), (upd_obj, _bmap) in tracker._updated.items():
-                                    if not self._rls_allows(actor, upd_obj):
-                                        raise PermissionDeniedError(
-                                            f"Actor {actor.actor_id!r} cannot mutate RLS scope of {type(upd_obj).__name__}:{_eid}",
-                                            code="RLS_WRITE_FORBIDDEN",
+                            try:
+                                # Re-verify RLS ownership on ALL mutated/created entities before commit (prevents rls_tag tampering)
+                                if tx_actor.role != "admin":
+                                    scope_desc = (
+                                        "，".join(f"{k}={v}" for k, v in tx_actor.rls_tags.items())
+                                        if tx_actor.rls_tags
+                                        else "未分配"
+                                    )
+                                    for (_et, _eid), (upd_obj, _bmap) in tracker._updated.items():
+                                        if not self._rls_allows(tx_actor, upd_obj):
+                                            raise PermissionDeniedError(
+                                                f"当前岗位无权将记录修改到数据范围之外（当前数据范围：{scope_desc}）",
+                                                code="RLS_WRITE_FORBIDDEN",
+                                            )
+                                    for (_et, _eid), new_obj in tracker._created.items():
+                                        if not self._rls_allows(tx_actor, new_obj):
+                                            raise PermissionDeniedError(
+                                                f"当前岗位无权写入数据范围之外的新记录（当前数据范围：{scope_desc}）",
+                                                code="RLS_WRITE_FORBIDDEN",
+                                            )
+
+                                _validate_fsm_transitions(diffs, self.ontology)
+                                session.flush()
+
+                                inv_tx = _SessionTxContext(
+                                    self,
+                                    session,
+                                    Actor(actor_id="__invariant__", role="admin", unmasked=True),
+                                )
+                                for inv in self.ontology.invariants.values():
+                                    if inv.fn(inv_tx) is False:
+                                        raise InvariantError(f"Invariant {inv.name!r} failed", code=inv.code)
+
+                                # Evaluate PSM declarative SyncRules atomically inside the SAME SAVEPOINT (RFC-0004).
+                                # These stage origin='psm_sync' records that stay invisible to M0 business operators.
+                                psm_sync_outbox = evaluate_sync_rules_in_savepoint(
+                                    self,
+                                    session,
+                                    inv_tx,
+                                    diffs,
+                                    actor,
+                                    dry_run=dry_run,
+                                )
+                                if psm_sync_outbox:
+                                    staged_outbox.extend(psm_sync_outbox)
+
+                                raw_diff_hash, visible_diffs, visible_outbox, safe_ret = _format_visible_tx_outputs(
+                                    actor=actor,
+                                    diffs=diffs,
+                                    staged_outbox=staged_outbox,
+                                    ret_val=ret_val,
+                                    by_entity_masked=by_entity_masked,
+                                    all_masked_fields=all_masked_fields,
+                                )
+
+                                if dry_run:
+                                    savepoint.rollback()
+                                    return ActionResult(
+                                        run_id=run_id,
+                                        action=action_name,
+                                        status="DRY_RUN",
+                                        diff=tuple(visible_diffs),
+                                        diff_hash=raw_diff_hash,
+                                        staged_outbox=tuple(visible_outbox),
+                                        return_value=safe_ret,
+                                    )
+
+                                if expected_diff_hash is not None:
+                                    legacy_visible_hash = compute_diff_hash(visible_diffs)
+                                    exp_s = str(expected_diff_hash)
+                                    # Reject unless matches true raw_diff_hash (or legacy hash ONLY when no masked field/outbox changed)
+                                    raw_matches = exp_s == raw_diff_hash
+                                    legacy_safe = (
+                                        not staged_outbox
+                                        and visible_diffs == diffs
+                                        and exp_s == legacy_visible_hash
+                                    )
+                                    if not (raw_matches or legacy_safe):
+                                        raise GovernanceViolationError(
+                                            f"State drifted since dry_run preview for {action_name!r}: "
+                                            f"expected diff_hash {expected_diff_hash!r}, got {raw_diff_hash!r}",
+                                            code="STATE_DRIFT_SINCE_DRY_RUN",
                                         )
-                                for (_et, _eid), new_obj in tracker._created.items():
-                                    if not self._rls_allows(actor, new_obj):
-                                        raise PermissionDeniedError(
-                                            f"Actor {actor.actor_id!r} cannot create {type(new_obj).__name__}:{_eid} outside RLS scope",
-                                            code="RLS_WRITE_FORBIDDEN",
-                                        )
 
-                            _validate_fsm_transitions(diffs, self.ontology)
-                            session.flush()
-
-                            inv_tx = _SessionTxContext(
-                                self,
-                                session,
-                                Actor(actor_id="__invariant__", role="admin", unmasked=True),
-                            )
-                            for inv in self.ontology.invariants.values():
-                                if inv.fn(inv_tx) is False:
-                                    raise InvariantError(f"Invariant {inv.name!r} failed", code=inv.code)
-
-                            # Evaluate PSM declarative SyncRules atomically inside the SAME SAVEPOINT (RFC-0004).
-                            # These stage origin='psm_sync' records that stay invisible to M0 business operators.
-                            psm_sync_outbox = evaluate_sync_rules_in_savepoint(
-                                self,
-                                session,
-                                inv_tx,
-                                diffs,
-                                actor,
-                                dry_run=dry_run,
-                            )
-                            if psm_sync_outbox:
-                                staged_outbox.extend(psm_sync_outbox)
-
-                            # Compute TOCTOU hash over UNMASKED raw diffs + domain commitments
-                            domain_outbox = [
-                                ob for ob in staged_outbox if str(ob.get("origin") or "domain_commitment") != "psm_sync"
-                            ]
-                            raw_diff_hash = compute_diff_hash(diffs, staged_outbox=domain_outbox)
-
-                            visible_diffs = diffs
-                            if not actor.unmasked and all_masked_fields:
-                                visible_diffs = []
-                                for d in diffs:
-                                    ent_m = by_entity_masked.get(d.entity_type, set())
-                                    visible_diffs.append(
-                                        EntityDiff(
-                                            entity_type=d.entity_type,
-                                            entity_id=d.entity_id,
-                                            op=d.op,
-                                            before=redact_masked_data(
-                                                d.before, masked_keys=ent_m, by_entity=by_entity_masked, entity_type=d.entity_type
-                                            ),
-                                            after=redact_masked_data(
-                                                d.after, masked_keys=ent_m, by_entity=by_entity_masked, entity_type=d.entity_type
-                                            ),
+                                if _webhook_receipt is not None:
+                                    wh_key, wh_svc, wh_op = _webhook_receipt
+                                    serialized_wh = _json_safe(ret_val)
+                                    res_doc = serialized_wh if isinstance(serialized_wh, dict) else {"value": serialized_wh}
+                                    session.connection().execute(
+                                        self._webhook_tbl.insert().values(
+                                            webhook_key=wh_key,
+                                            service_name=wh_svc,
+                                            operation=wh_op,
+                                            run_id=run_id,
+                                            result_json=json.dumps(res_doc, ensure_ascii=False),
+                                            created_at=self.clock.now,
                                         )
                                     )
 
-                            safe_ret = _json_safe(ret_val)
-                            if not actor.unmasked and all_masked_fields:
-                                safe_ret = redact_masked_data(safe_ret, masked_keys=all_masked_fields, by_entity=by_entity_masked)
-
-                            # PSM Transparency (Constitution #6): only expose PIM domain_commitment outbox entries
-                            # to business operators; origin='psm_sync' infra mirror sync stays 100% invisible.
-                            visible_outbox = [
-                                {
-                                    "call_id": str(ob.get("call_id") or ""),
-                                    "target": str(ob.get("target") or ""),
-                                    "operation": str(ob.get("operation") or ""),
-                                    "params": (
-                                        ob.get("params") or {}
-                                        if actor.unmasked
-                                        else redact_masked_data(
-                                            ob.get("params") or {},
-                                            masked_keys=all_masked_fields,
-                                            by_entity=by_entity_masked,
-                                            match_sensitive_tokens=True,
-                                        )
-                                    ),
-                                    "dead_letter_role": str(ob.get("dead_letter_role") or ""),
-                                }
-                                for ob in domain_outbox
-                            ]
-
-                            if dry_run:
-                                savepoint.rollback()
-                                return ActionResult(
+                                self._append_ledger(
+                                    run_id=run_id,
+                                    actor=actor,
+                                    action_name=action_name,
+                                    params=kwargs,
+                                    diffs=diffs,
+                                    status="COMMITTED",
+                                    conn=session.connection(),
+                                )
+                                savepoint.commit()
+                                result = ActionResult(
                                     run_id=run_id,
                                     action=action_name,
-                                    status="DRY_RUN",
+                                    status="COMMITTED",
                                     diff=tuple(visible_diffs),
                                     diff_hash=raw_diff_hash,
                                     staged_outbox=tuple(visible_outbox),
                                     return_value=safe_ret,
                                 )
-
-                            if expected_diff_hash is not None:
-                                legacy_visible_hash = compute_diff_hash(visible_diffs)
-                                exp_s = str(expected_diff_hash)
-                                # Reject unless matches true raw_diff_hash (or legacy hash ONLY when no masked field/outbox changed)
-                                raw_matches = exp_s == raw_diff_hash
-                                legacy_safe = (
-                                    not staged_outbox
-                                    and visible_diffs == diffs
-                                    and exp_s == legacy_visible_hash
-                                )
-                                if not (raw_matches or legacy_safe):
-                                    raise GovernanceViolationError(
-                                        f"State drifted since dry_run preview for {action_name!r}: "
-                                        f"expected diff_hash {expected_diff_hash!r}, got {raw_diff_hash!r}",
-                                        code="STATE_DRIFT_SINCE_DRY_RUN",
-                                    )
-
-                            if _webhook_receipt is not None:
-                                wh_key, wh_svc, wh_op = _webhook_receipt
-                                serialized_wh = _json_safe(ret_val)
-                                res_doc = serialized_wh if isinstance(serialized_wh, dict) else {"value": serialized_wh}
-                                session.connection().execute(
-                                    self._webhook_tbl.insert().values(
-                                        webhook_key=wh_key,
-                                        service_name=wh_svc,
-                                        operation=wh_op,
-                                        run_id=run_id,
-                                        result_json=json.dumps(res_doc, ensure_ascii=False),
-                                        created_at=self.clock.now,
-                                    )
-                                )
-
-                            self._append_ledger(
-                                run_id=run_id,
-                                actor=actor,
-                                action_name=action_name,
-                                params=kwargs,
-                                diffs=diffs,
-                                status="COMMITTED",
-                                conn=session.connection(),
-                            )
-                            savepoint.commit()
-                            result = ActionResult(
-                                run_id=run_id,
-                                action=action_name,
-                                status="COMMITTED",
-                                diff=tuple(visible_diffs),
-                                diff_hash=raw_diff_hash,
-                                staged_outbox=tuple(visible_outbox),
-                                return_value=safe_ret,
-                            )
+                            except Exception:
+                                try:
+                                    if savepoint.is_active:
+                                        savepoint.rollback()
+                                except Exception:
+                                    pass
+                                raise
                     except Exception as exc:
                         err_code = getattr(exc, "code", type(exc).__name__)
                         raw_err_msg = str(exc)
-                        safe_err_msg = sanitize_error_message(raw_err_msg, sensitive_values=param_sens_vals)
+                        eff_sens = set(param_sens_vals)
+                        if not actor.unmasked:
+                            try:
+                                eff_sens |= self._collect_stored_masked_values()
+                            except Exception:
+                                pass
+                        safe_err_msg = sanitize_error_message(raw_err_msg, sensitive_values=eff_sens)
                         if not dry_run:
                             self._append_ledger(
                                 run_id=run_id,
@@ -1387,7 +1410,12 @@ class OntologyRuntime:
                             )
                         setattr(exc, "run_id", run_id)
                         if safe_err_msg != raw_err_msg:
-                            raise GovernanceViolationError(safe_err_msg, code=str(err_code)) from None
+                            if isinstance(exc, OpenOntologyError):
+                                redacted_exc = type(exc)(safe_err_msg, code=str(err_code))
+                            else:
+                                redacted_exc = GovernanceViolationError(safe_err_msg, code=str(err_code))
+                            setattr(redacted_exc, "run_id", run_id)
+                            raise redacted_exc from None
                         raise
         finally:
             _IN_TX_DEPTH_VAR.reset(depth_token)
@@ -1879,7 +1907,13 @@ class OntologyRuntime:
 
         wh_tuple = (eff_key, service_name, webhook_name) if eff_key else None
         try:
-            act_res = self.execute(actor, op_spec.full_name, _webhook_receipt=wh_tuple, **dict(params))
+            act_res = self.execute(
+                actor,
+                op_spec.full_name,
+                _webhook_receipt=wh_tuple,
+                _via_webhook_gateway=True,
+                **dict(params),
+            )
             return act_res.return_value, act_res.run_id, False
         except IntegrityError:
             if eff_key:

@@ -147,14 +147,40 @@ def _rule_matches_diff(rule: SyncRule, diff: EntityDiff, status_field: str) -> b
     return False
 
 
-def _extract_entity_rls(ecls: type[Entity] | None, diff: EntityDiff, actor: Actor) -> dict[str, str]:
+def _extract_entity_rls(
+    ecls: type[Entity] | None,
+    diff: EntityDiff,
+    actor: Actor,
+    *,
+    read_tx: ReadContext | None = None,
+    existing_link_rls: Mapping[str, Any] | None = None,
+) -> dict[str, str]:
     rls: dict[str, str] = {}
     if ecls is not None and ecls.__oo_rls__:
-        snap = diff.after or diff.before or {}
-        for rf in ecls.__oo_rls__:
-            v = snap.get(rf)
-            if v is not None and str(v) != "":
-                rls[str(rf)] = str(v)
+        for snap in (diff.after, diff.before):
+            if not snap:
+                continue
+            for rf in ecls.__oo_rls__:
+                if rf not in rls:
+                    v = snap.get(rf)
+                    if v is not None and str(v) != "":
+                        rls[str(rf)] = str(v)
+        missing = [rf for rf in ecls.__oo_rls__ if rf not in rls]
+        if missing and read_tx is not None:
+            try:
+                ent = read_tx.get(ecls, diff.entity_id)
+            except Exception:
+                ent = None
+            if ent is not None:
+                for rf in missing:
+                    v = getattr(ent, rf, None)
+                    if v is not None and str(v) != "":
+                        rls[str(rf)] = str(v)
+        if not rls and existing_link_rls:
+            for rf in ecls.__oo_rls__:
+                v = existing_link_rls.get(rf)
+                if v is not None and str(v) != "":
+                    rls[str(rf)] = str(v)
     if not rls and actor.rls_tags:
         for k, v in actor.rls_tags.items():
             if v is not None and str(v) != "*":
@@ -349,7 +375,21 @@ def evaluate_sync_rules_in_savepoint(
                     _ = sanitize_error_message(str(exc), sensitive_values=sens_vals)
                     detail = "后台外部同步预处理失败，请稍后重试或联系系统集成管理员排查"
                 raise GovernanceViolationError(detail, code="SYNC_RULE_EVAL_ERROR") from exc
-            eff_rls = _extract_entity_rls(ecls, diff, actor)
+            existing_rls_map: dict[str, Any] = {}
+            if existing_link and existing_link.get("rls_tags_json"):
+                try:
+                    parsed_rls = json.loads(str(existing_link["rls_tags_json"]))
+                    if isinstance(parsed_rls, dict):
+                        existing_rls_map = parsed_rls
+                except Exception:
+                    existing_rls_map = {}
+            eff_rls = _extract_entity_rls(
+                ecls,
+                diff,
+                actor,
+                read_tx=read_tx,
+                existing_link_rls=existing_rls_map,
+            )
             rec = {
                 "call_id": call_id,
                 "actor_id": actor.actor_id,

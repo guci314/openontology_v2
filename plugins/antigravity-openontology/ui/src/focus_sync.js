@@ -77,7 +77,9 @@ export function buildModelFocusContext(card) {
     lines.push(`- 视图: 岗位工作台首页 | 待处理协作待办数: ${cnt}`);
     focusKey += `|role:${cnt}`;
   }
-  lines.push("- 提示：如用户追问“这单/当前页面”相关问题，请优先基于上述 session_id、模式与焦点对象作答，切勿跨正式库/沙盘混用会话。");
+  lines.push(
+    "- 权威焦点提示：如用户追问“这单/当前页面/下一步”，必须严格以本焦点块中最新的 session_id、岗位身份与当前展示对象编号为准查询作答；若该 session_id 与历史对话不同，说明用户已在右侧手动切换身份，严禁沿用旧对话的 session_id 或旧单据，亦不可跨正式库/沙盘混用会话。"
+  );
   return { signature: focusKey, text: lines.join("\n") };
 }
 

@@ -2385,7 +2385,7 @@ class WorkItem(Entity):
         if result_payload is not None:
             self.result_payload = dict(result_payload)
 
-    @action(roles=(), description="Cancel an open work item.")
+    @action(roles=(), description="取消待处理协作待办")
     def cancel(self, *, reason: str = "") -> None:
         if self.status not in ("OPEN", "IN_PROGRESS"):
             raise InvariantError(
@@ -2466,8 +2466,14 @@ class DomainModule:
     def service(self, cls: type[Service] | None = None) -> Any:
         return self._ontology.service(cls, module=self.name)
 
-    def role(self, cls: type[Role] | None = None, *, public: bool | None = None) -> Any:
-        return self._ontology.role(cls, public=public, module=self.name)
+    def role(self, cls: type[Role] | None = None, *, public: bool | None = None, label: str = "") -> Any:
+        return self._ontology.role(cls, public=public, label=label, module=self.name)
+
+    def service_interface(self, cls: type[ServiceInterface]) -> type[ServiceInterface]:
+        return self._ontology.service_interface(cls)
+
+    def agent_interface(self, cls: type[AgentInterface]) -> type[AgentInterface]:
+        return self._ontology.agent_interface(cls)
 
     def action(
         self,
@@ -2815,6 +2821,7 @@ class Ontology:
         cls: type[Role] | None = None,
         *,
         public: bool | None = None,
+        label: str = "",
         module: str | None = None,
     ) -> Any:
         def _register(role_cls: type[Role]) -> type[Role]:
@@ -2822,6 +2829,13 @@ class Ontology:
                 raise TypeError(f"@ontology.role requires a Role subclass, got {role_cls!r}")
             if public is not None:
                 role_cls.public = bool(public)
+            if label and str(label).strip():
+                clean_lbl = str(label).strip()
+                existing_doc = (getattr(role_cls, "__doc__", None) or "").strip()
+                if not existing_doc:
+                    role_cls.__doc__ = clean_lbl
+                elif not existing_doc.startswith(clean_lbl):
+                    role_cls.__doc__ = f"{clean_lbl}：{existing_doc}"
             spec = role_cls.compile_spec()
             self.roles[spec.name] = spec
             eff_mod = self._ensure_module(module)
@@ -3344,17 +3358,55 @@ class Ontology:
         aspec: ActionSpec,
         domain_entities: Mapping[str, type[Entity]],
     ) -> dict[str, Any]:
-        """Extract deterministic creates / requires / FSM transitions / in-place updates via AST."""
+        """Extract deterministic creates / requires / state_requires / FSM transitions / in-place updates via AST."""
         wi_names = self._workitem_class_names()
         non_wi_entities = {k: v for k, v in domain_entities.items() if k not in wi_names}
         creates: list[tuple[str, str | None]] = []
         requires: list[str] = []
+        state_requires: list[tuple[str, list[str]]] = []
         transitions: list[tuple[str, list[str], str]] = []
         updates: list[tuple[str, list[str]]] = []
 
+        def _add_state_req(ent_name: str, states: Sequence[str]) -> None:
+            clean = [str(s) for s in states if s]
+            if not clean:
+                return
+            for idx, (en, existing) in enumerate(state_requires):
+                if en == ent_name:
+                    merged = list(existing)
+                    for st in clean:
+                        if st not in merged:
+                            merged.append(st)
+                    state_requires[idx] = (en, merged)
+                    return
+            state_requires.append((ent_name, clean))
+
+        # Extract Ref.where(Entity, <status_field>=...) constraints from Pydantic params_model
+        if aspec.params_model is not None:
+            for finfo in aspec.params_model.model_fields.values():
+                for meta in getattr(finfo, "metadata", ()) or ():
+                    tgt = getattr(meta, "target", None)
+                    where_pairs = getattr(meta, "where", None) or ()
+                    if tgt is None or not where_pairs:
+                        continue
+                    tname = tgt.__name__ if isinstance(tgt, type) else str(tgt)
+                    ecls_t = non_wi_entities.get(tname)
+                    if ecls_t is None or not ecls_t.__oo_transitions__:
+                        continue
+                    st_col = ecls_t.__oo_status_field__
+                    for wk, wv in where_pairs:
+                        if wk == st_col and isinstance(wv, str) and wv:
+                            _add_state_req(tname, [wv])
+
         fn = aspec.fn
         if fn is None:
-            return {"creates": creates, "requires": requires, "transitions": transitions, "updates": updates}
+            return {
+                "creates": creates,
+                "requires": requires,
+                "state_requires": state_requires,
+                "transitions": transitions,
+                "updates": updates,
+            }
 
         if aspec.entity_cls is not None and aspec.entity_cls.__name__ in non_wi_entities:
             ename = aspec.entity_cls.__name__
@@ -3363,13 +3415,25 @@ class Ontology:
                 transitions.append((ename, from_st, to_st))
             else:
                 updates.append((ename, guarded))
-            return {"creates": creates, "requires": requires, "transitions": transitions, "updates": updates}
+            return {
+                "creates": creates,
+                "requires": requires,
+                "state_requires": state_requires,
+                "transitions": transitions,
+                "updates": updates,
+            }
 
         try:
             src = textwrap.dedent(inspect.getsource(fn))
             tree = ast.parse(src)
         except (OSError, TypeError, SyntaxError, IndentationError):
-            return {"creates": creates, "requires": requires, "transitions": transitions, "updates": updates}
+            return {
+                "creates": creates,
+                "requires": requires,
+                "state_requires": state_requires,
+                "transitions": transitions,
+                "updates": updates,
+            }
 
         fn_globals = getattr(fn, "__globals__", {}) or {}
         var_types: dict[str, str] = {}
@@ -3437,6 +3501,64 @@ class Ontology:
                             bucket.append(p)
                     var_types.setdefault(node.target.id, pairs[0][0])
 
+        # Pass 1b: detect status guard clauses (`if var.status != 'completed': raise ...`) and direct
+        # status mutations (`var.status = 'settled'`) on tracked entity variables inside Service.@op
+        guarded_by_var: dict[str, list[str]] = {}
+        assigned_by_var: dict[str, list[str]] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.If) and isinstance(node.test, ast.Compare):
+                if any(isinstance(st, ast.Raise) for st in node.body):
+                    left = node.test.left
+                    if (
+                        isinstance(left, ast.Attribute)
+                        and isinstance(left.value, ast.Name)
+                        and left.value.id in var_types
+                        and len(node.test.ops) == 1
+                        and len(node.test.comparators) == 1
+                    ):
+                        vname = left.value.id
+                        ename = var_types[vname]
+                        ecls_v = non_wi_entities.get(ename)
+                        if ecls_v is not None and left.attr == ecls_v.__oo_status_field__:
+                            op_node = node.test.ops[0]
+                            comp = node.test.comparators[0]
+                            vals: list[str] = []
+                            if isinstance(op_node, ast.NotEq):
+                                sv = self._resolve_ast_str(comp, fn_globals)
+                                if sv:
+                                    vals.append(sv)
+                            elif isinstance(op_node, ast.NotIn):
+                                if isinstance(comp, (ast.Tuple, ast.List, ast.Set)):
+                                    for elt in comp.elts:
+                                        sv = self._resolve_ast_str(elt, fn_globals)
+                                        if sv:
+                                            vals.append(sv)
+                                elif isinstance(comp, ast.Name) and comp.id in fn_globals:
+                                    gv = fn_globals[comp.id]
+                                    if isinstance(gv, (tuple, list, set, frozenset)):
+                                        vals.extend(str(x) for x in gv if isinstance(x, str))
+                            if vals:
+                                bucket = guarded_by_var.setdefault(vname, [])
+                                for sv in vals:
+                                    if sv not in bucket:
+                                        bucket.append(sv)
+            elif isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if (
+                        isinstance(tgt, ast.Attribute)
+                        and isinstance(tgt.value, ast.Name)
+                        and tgt.value.id in var_types
+                    ):
+                        vname = tgt.value.id
+                        ename = var_types[vname]
+                        ecls_v = non_wi_entities.get(ename)
+                        if ecls_v is not None and ecls_v.__oo_transitions__ and tgt.attr == ecls_v.__oo_status_field__:
+                            sv = self._resolve_ast_str(node.value, fn_globals)
+                            if sv:
+                                bucket = assigned_by_var.setdefault(vname, [])
+                                if sv not in bucket:
+                                    bucket.append(sv)
+
         # Pass 2: detect `tx.require(...)`, `tx.add(...)` (inline or via variable), and delegated Entity actions
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -3482,7 +3604,37 @@ class Ontology:
                             if tr not in transitions:
                                 transitions.append(tr)
 
-        return {"creates": creates, "requires": requires, "transitions": transitions, "updates": updates}
+        # Pass 3: reconcile direct status assignments & status guards on required entities
+        created_entities = {c for c, _ in creates}
+        for vname, to_states in assigned_by_var.items():
+            ent_name = var_types.get(vname)
+            if not ent_name or ent_name in created_entities:
+                continue
+            ecls_v = non_wi_entities.get(ent_name)
+            if ecls_v is None or not ecls_v.__oo_transitions__:
+                continue
+            # Preserve explicit status guards only; when unguarded (e.g. async receipt handler),
+            # keep from_sts=[] so we never falsely claim to consume 'draft' or create backward cycles.
+            from_sts = list(guarded_by_var.get(vname, ()))
+            for to_st in to_states:
+                tr = (ent_name, from_sts, to_st)
+                if tr not in transitions:
+                    transitions.append(tr)
+        for vname, g_states in guarded_by_var.items():
+            ent_name = var_types.get(vname)
+            if not ent_name or ent_name in created_entities:
+                continue
+            ecls_v = non_wi_entities.get(ent_name)
+            if ecls_v is not None and ecls_v.__oo_transitions__:
+                _add_state_req(ent_name, g_states)
+
+        return {
+            "creates": creates,
+            "requires": requires,
+            "state_requires": state_requires,
+            "transitions": transitions,
+            "updates": updates,
+        }
 
     def _infer_invariant_choices(self) -> dict[str, tuple[str, ...]]:
         """Statically detect closed string domains from ``@invariant`` checks like ``obj.priority not in PRIORITIES``."""
@@ -3910,16 +4062,17 @@ class Ontology:
     ) -> bool:
         if role == "admin":
             return True
+        svc_spec = self.services.get(spec.service_cls.__name__) if spec.service_cls is not None else None
+        op_spec = svc_spec.operations.get(spec.method_name) if (svc_spec is not None and spec.method_name is not None) else None
+        if op_spec is not None and op_spec.is_webhook:
+            return False
         if role in spec.roles:
             return True
         if role_spec is not None and spec.name in role_spec.allowed_actions:
             return True
-        # Public Service @op(roles=()) is explicitly exposed to external/public callers
-        if not spec.roles and spec.service_cls is not None and spec.method_name is not None:
-            svc_spec = self.services.get(spec.service_cls.__name__)
-            op_spec = svc_spec.operations.get(spec.method_name) if svc_spec else None
-            if svc_spec is not None and svc_spec.public and op_spec is not None and op_spec.public:
-                return True
+        # Public Service @op(roles=()) is explicitly exposed to external/public callers (excluding @webhook)
+        if not spec.roles and svc_spec is not None and svc_spec.public and op_spec is not None and op_spec.public:
+            return True
         # Built-in WorkItem lifecycle actions are strictly scoped by to_target/from_role in engine.execute()
         if (
             not spec.roles

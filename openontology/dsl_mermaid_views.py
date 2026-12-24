@@ -66,6 +66,14 @@ def is_master_only_action(
     return all(onto.resolve_entity_kind(e) == "master" for e in touched)
 
 
+def _is_webhook_action(onto: "Ontology", aspec: "ActionSpec") -> bool:
+    if aspec.service_cls is None or not aspec.method_name:
+        return False
+    sspec = onto.services.get(aspec.service_cls.__name__)
+    ospec = sspec.operations.get(aspec.method_name) if sspec is not None else None
+    return bool(ospec is not None and ospec.is_webhook)
+
+
 def _action_primary_entities(
     aspec: "ActionSpec",
     sem: Mapping[str, Any],
@@ -81,6 +89,9 @@ def _action_primary_entities(
         if ename in non_wi_entities and ename not in out:
             out.append(ename)
     for ename, _ in sem.get("updates", ()):
+        if ename in non_wi_entities and ename not in out:
+            out.append(ename)
+    for ename, _ in sem.get("state_requires", ()):
         if ename in non_wi_entities and ename not in out:
             out.append(ename)
     return out
@@ -190,6 +201,8 @@ def render_value_stream_overview(
         return ""
 
     def _lane_title(lid: str) -> str:
+        if lid == "WEBHOOK_SVC":
+            return "外部系统回调"
         if lid in onto.roles:
             return _short_title_cjk(onto, onto.roles[lid].description, fallback=lid, max_cols=16)
         if lid in onto.agent_interfaces:
@@ -238,7 +251,8 @@ def render_value_stream_overview(
             if t not in act_titles:
                 act_titles.append(t)
         sub = wrap_cjk(" · ".join(act_titles), max_cols=24, max_lines=2)
-        lines.append(f'    {stage_nid[sk]}["👤 {rlbl}<br/>📄 {elbl}<br/>{sub}"]')
+        lane_icon = "🔗" if lane == "WEBHOOK_SVC" else "👤"
+        lines.append(f'    {stage_nid[sk]}["{lane_icon} {rlbl}<br/>📄 {elbl}<br/>{sub}"]')
 
     ext_nodes_added: set[str] = set()
     edge_set: set[str] = set()
@@ -289,6 +303,11 @@ def render_value_stream_overview(
                 producers_by_state.setdefault((t_ent, t_st), []).append(st)
                 for f_st in f_sts:
                     consumers_by_state.setdefault((t_ent, f_st), []).append(st)
+        for r_ent, r_sts in sem.get("state_requires", ()):
+            if r_ent in doc_entities:
+                for r_st in r_sts:
+                    if st not in consumers_by_state.setdefault((r_ent, r_st), []):
+                        consumers_by_state[(r_ent, r_st)].append(st)
 
     for key, prods in producers_by_state.items():
         for src_st in prods:
@@ -587,7 +606,8 @@ def render_process_flows(
         flow_lane: dict[str, str] = {}
         for aname, aspec in active_actions.items():
             eff_lane = action_lane.get(aname, "CORE_FLOW")
-            if f_role_set and eff_lane not in f_role_set:
+            is_wh = _is_webhook_action(onto, aspec)
+            if f_role_set and eff_lane not in f_role_set and not is_wh:
                 matched_role = next((r for r in f_roles if _role_allows_action(r, aname, aspec)), None)
                 if matched_role is None:
                     continue
@@ -599,19 +619,19 @@ def render_process_flows(
             other_flow_docs = (touched & all_flow_primary_entities) - f_primary
             if touched & f_primary:
                 selected[aname] = aspec
-                flow_lane[aname] = eff_lane
+                flow_lane[aname] = "WEBHOOK_SVC" if is_wh else eff_lane
             elif touched & expanded_ents:
                 if touched & f_hubs:
                     if (reqs & f_primary) or (aspec.entity_cls is not None and aspec.method_name in ("audit", "approve", "confirm", "complete", "settle")):
                         selected[aname] = aspec
-                        flow_lane[aname] = eff_lane
+                        flow_lane[aname] = "WEBHOOK_SVC" if is_wh else eff_lane
                 else:
                     selected[aname] = aspec
-                    flow_lane[aname] = eff_lane
+                    flow_lane[aname] = "WEBHOOK_SVC" if is_wh else eff_lane
             elif aspec.service_cls is not None and not other_flow_docs and ((reqs & f_primary) or (ref_tgts & f_primary)):
                 # Include core Service.@ops (e.g. review/approve/apply_receipt) operating on this flow's primary docs
                 selected[aname] = aspec
-                flow_lane[aname] = eff_lane
+                flow_lane[aname] = "WEBHOOK_SVC" if is_wh else eff_lane
         return selected, f_primary, expanded_ents, flow_lane
 
     # Compute role -> flows map across all flows for exact cross-flow attribution
@@ -686,7 +706,9 @@ def render_process_flows(
         def _ensure_lane(lid: str) -> None:
             if lid in lanes:
                 return
-            if lid in onto.roles:
+            if lid == "WEBHOOK_SVC":
+                title = "🔗 外部系统回调"
+            elif lid in onto.roles:
                 rs = onto.roles[lid]
                 icon = "💬" if rs.public else "👤"
                 title = f"{icon} {_short_title_cjk(onto, rs.description, fallback=lid, max_cols=18)}"
@@ -744,7 +766,7 @@ def render_process_flows(
                 if count_in and dst in in_deg:
                     in_deg[dst] += 1
 
-        # 1. Document creator -> downstream document consumer (skip master/ledger!)
+        # 1. Document creator -> downstream document consumer (skip master/ledger AND state-guarded refs!)
         creators: dict[str, list[str]] = {}
         for aname in selected_actions:
             for c_ent, _ in semantics.get(aname, {}).get("creates", ()):
@@ -753,8 +775,9 @@ def render_process_flows(
         for aname in selected_actions:
             sem = semantics.get(aname, {})
             created_here = {c for c, _ in sem.get("creates", ())}
+            state_req_ents = {en for en, _ in sem.get("state_requires", ())}
             for req_ent in sem.get("requires", ()):
-                if req_ent not in expanded_ents or req_ent in created_here:
+                if req_ent not in expanded_ents or req_ent in created_here or req_ent in state_req_ents:
                     continue
                 if onto.resolve_entity_kind(req_ent) in ("master", "ledger"):
                     continue
@@ -775,6 +798,23 @@ def render_process_flows(
                     producers.setdefault((t_ent, t_st), []).append(aname)
                     for f_st in f_sts:
                         consumers.setdefault((t_ent, f_st), []).append(aname)
+            for r_ent, r_sts in sem.get("state_requires", ()):
+                if r_ent in expanded_ents:
+                    for r_st in r_sts:
+                        if aname not in consumers.setdefault((r_ent, r_st), []):
+                            consumers[(r_ent, r_st)].append(aname)
+
+        # Detect Outbox -> Webhook pairs on the same (entity, state) so webhook attaches to external callback instead of bypassing Outbox
+        outbox_bridged_webhooks: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for aname, aspec in selected_actions.items():
+            ob_list = action_outbox_dispatches.get(aname, [])
+            if not ob_list:
+                continue
+            for r_ent, r_sts in semantics.get(aname, {}).get("state_requires", ()):
+                for r_st in r_sts:
+                    for tgt, _ in ob_list:
+                        if tgt in onto.service_interfaces:
+                            outbox_bridged_webhooks.setdefault((r_ent, r_st), []).append((aname, tgt))
 
         for (ent_n, st), prods in producers.items():
             for pr in prods:
@@ -783,7 +823,26 @@ def render_process_flows(
                         # Avoid reverse bounce edge back to draft/open from audited/approved
                         if st == "draft" and "unaudit" in (selected_actions[pr].method_name or pr).lower():
                             continue
+                        if _is_webhook_action(onto, selected_actions[co]) and (ent_n, st) in outbox_bridged_webhooks:
+                            continue
                         _add_edge(nids[pr], "-->", nids[co])
+
+        # 2b. Guarded in-place updates (e.g. request_biosafety_clearance) attach to their legal preceding state producers
+        for aname in selected_actions:
+            sem = semantics.get(aname, {})
+            for ent_n, g_sts in sem.get("updates", ()):
+                if ent_n not in expanded_ents:
+                    continue
+                attached = False
+                for g_st in g_sts:
+                    for pr in producers.get((ent_n, g_st), ()):
+                        if pr != aname:
+                            _add_edge(nids[pr], "-.->|可选协作|", nids[aname])
+                            attached = True
+                if not attached:
+                    for cr in creators.get(ent_n, ()):
+                        if cr != aname:
+                            _add_edge(nids[cr], "-.->|可选协作|", nids[aname])
 
         # 3. Async dispatches (WorkItem & Outbox) + accurate intra-flow vs cross-flow handoff
         lanes_with_actions: dict[str, list[str]] = {}
@@ -795,6 +854,7 @@ def render_process_flows(
             if len(parts) >= 3:
                 existing_lane_links.add((parts[0], parts[-1]))
 
+        outbox_recv_nids: dict[str, str] = {}
         for aname in selected_actions:
             ob_set = set(action_outbox_dispatches.get(aname, []))
             for tgt, op_lbl in action_dispatches.get(aname, []):
@@ -812,6 +872,7 @@ def render_process_flows(
                     disp = _short_title_cjk(onto, ss_i.description, fallback=tgt, max_cols=16)
                     _add_node(tgt, rnid, f'{rnid}["🔌 {disp}"]')
                     _add_edge(nids[aname], "==>|异步外发|", rnid)
+                    outbox_recv_nids[tgt] = rnid
                 elif tgt in onto.roles:
                     # If target role ALREADY participates in this flow, link directly intra-flow (NEVER mislabel as cross-flow hop!)
                     tgt_actions = [a for a in lanes_with_actions.get(tgt, ()) if a != aname]
@@ -836,6 +897,15 @@ def render_process_flows(
                             hop_lbl = f"📨 {_short_title_cjk(onto, onto.roles[tgt].description, fallback=tgt, max_cols=16)}"
                         _add_node(tgt, rnid, f'{rnid}["{hop_lbl}"]')
                         _add_edge(nids[aname], "==>|异步协作|", rnid)
+
+        # Bridge Outbox external ServiceInterface -> matching @webhook callback action
+        for (r_ent, r_st), bridges in outbox_bridged_webhooks.items():
+            for co in consumers.get((r_ent, r_st), ()):
+                if _is_webhook_action(onto, selected_actions[co]):
+                    for _src_a, tgt_svc in bridges:
+                        rnid = outbox_recv_nids.get(tgt_svc)
+                        if rnid:
+                            _add_edge(rnid, "-.->|回调结算|", nids[co])
 
         # Order swimlanes topologically so external/downstream lanes stay adjacent to their callers (prevents arrows crossing cluster labels!)
         raw_non_empty = [lid for lid, (_, decls, _) in lanes.items() if decls]
@@ -1096,6 +1166,9 @@ _ROLLBACK_METHOD_TOKENS: tuple[str, ...] = (
     "reverse",
     "recall",
     "release_back",
+    "refund",
+    "chargeback",
+    "resubmit",
 )
 _EDIT_METHOD_TOKENS: tuple[str, ...] = (
     "reassign",
@@ -1179,6 +1252,7 @@ def _classify_happy_path_action(
     aspec: "ActionSpec",
     sem: Mapping[str, Any],
     action_dispatches: Mapping[str, list[tuple[str, str]]],
+    action_outbox_dispatches: Mapping[str, list[tuple[str, str]]],
     non_wi_entities: Mapping[str, type["Entity"]],
     fsm_info: Mapping[str, tuple[str | None, dict[str, int], set[str], int]],
     *,
@@ -1195,7 +1269,9 @@ def _classify_happy_path_action(
     creates = sem.get("creates", ())
     transitions = sem.get("transitions", ())
     updates = sem.get("updates", ())
+    state_reqs = sem.get("state_requires", ())
     dispatches = action_dispatches.get(aname, ())
+    outbox_dispatches = action_outbox_dispatches.get(aname, ())
 
     # 1. Negative / abort / cancel / reject / force_close / overdue / escalation transitions
     if transitions:
@@ -1210,10 +1286,24 @@ def _classify_happy_path_action(
     elif not creates and any(tok in stem for tok in _ABORT_METHOD_TOKENS):
         return False, "作废与异常分支"
 
-    # 2. Rollback / unaudit / revert / return-to-previous transitions
+    # 2. Rollback / unaudit / revert / refund / recovery-from-rejected transitions
+    if any(tok in stem for tok in _ROLLBACK_METHOD_TOKENS):
+        return False, "退回与反审"
     if transitions:
-        if any(tok in stem for tok in _ROLLBACK_METHOD_TOKENS):
+        # Recovery/resubmit actions whose ONLY source states are negative (e.g. rejected -> submitted)
+        all_from_neg = True
+        has_from_checked = False
+        for t_ent, f_sts, _t_st in transitions:
+            if not f_sts:
+                continue
+            has_from_checked = True
+            _, _, neg_s, _ = fsm_info.get(t_ent, (None, {}, set(), 0))
+            if not all(f in neg_s for f in f_sts):
+                all_from_neg = False
+                break
+        if has_from_checked and all_from_neg:
             return False, "退回与反审"
+
         all_backward = True
         has_checked = False
         for t_ent, f_sts, t_st in transitions:
@@ -1228,18 +1318,32 @@ def _classify_happy_path_action(
                     break
         if has_checked and all_backward:
             return False, "退回与反审"
-    elif not creates and any(tok in stem for tok in _ROLLBACK_METHOD_TOKENS):
-        return False, "退回与反审"
 
-    # 3. Side edits, self-loops (e.g. reassign), and auxiliary-only dispatches
+    # 3. Side edits, self-loops (e.g. reassign / revise_*), and auxiliary-only dispatches
     if not creates:
+        if any(stem == tok.rstrip("_") or stem.startswith(tok) for tok in _EDIT_METHOD_TOKENS) or stem in ("update", "edit", "modify", "revise"):
+            return False, "修改与改派"
         if transitions:
             all_self_loop = all(bool(f_sts) and set(f_sts) == {t_st} for _, f_sts, t_st in transitions)
-            if all_self_loop or any(tok in stem for tok in ("reassign",)):
+            # Also exclude non-advancing edits that only stay at or return to rank 0 (e.g. draft/rejected -> draft)
+            all_non_advancing = True
+            has_rank_chk = False
+            for t_ent, f_sts, t_st in transitions:
+                _, dist_m, neg_s, _ = fsm_info.get(t_ent, (None, {}, set(), 0))
+                if t_st in neg_s:
+                    continue
+                valid_froms = [dist_m[f] for f in f_sts if f in dist_m]
+                if valid_froms and t_st in dist_m:
+                    has_rank_chk = True
+                    if dist_m[t_st] > min(valid_froms):
+                        all_non_advancing = False
+                        break
+            if all_self_loop or (has_rank_chk and all_non_advancing) or any(tok in stem for tok in ("reassign",)):
                 return False, "修改与改派"
         else:
-            if any(tok in stem for tok in _EDIT_METHOD_TOKENS) or stem in ("update", "edit", "modify", "revise"):
-                return False, "修改与改派"
+            # Preserve core ServiceOutbox value-stream steps (e.g. initiate_payment_clearance on completed booking)
+            if outbox_dispatches and state_reqs:
+                return True, None
             if dispatches:
                 return False, "可选协作分支"
             # Preserve top-level / Service.@op progression actions that advance a document (e.g. complete_*, apply_*_receipt)
@@ -1309,6 +1413,8 @@ def _transitive_reduce(
     reduced: list[tuple[str, str, str]] = []
     for u, arrow, v in edges:
         if arrow in ("-->", "-.->|回执推进|") and _reachable_via_other_path(u, v):
+            # Remove from live adjacency so two cyclic predecessors can NEVER mutually erase all bridges to v!
+            adj.get(u, set()).discard(v)
             continue
         reduced.append((u, arrow, v))
     return reduced
@@ -1365,6 +1471,7 @@ def render_happy_path(
             aspec,
             sem,
             action_dispatches,
+            action_outbox_dispatches,
             non_wi_entities,
             fsm_info,
             has_documents=has_documents,
@@ -1398,6 +1505,8 @@ def render_happy_path(
             return
         if lid == "PUB_SVC":
             title = "⚡ 公开服务"
+        elif lid == "WEBHOOK_SVC":
+            title = "🔗 外部系统回调"
         elif lid in onto.roles:
             rs = onto.roles[lid]
             icon = "💬" if rs.public else "👤"
@@ -1499,6 +1608,25 @@ def render_happy_path(
             # Track forward-advancing actions on t_ent so downstream doc creators link AFTER approval/submission
             if dist_m.get(t_st, 0) >= 1:
                 doc_ready_actions.setdefault(t_ent, []).append(aname)
+        for r_ent, r_sts in sem.get("state_requires", ()):
+            if r_ent not in eff_ents:
+                continue
+            _, _, neg_s, _ = fsm_info.get(r_ent, (None, {}, set(), 0))
+            for r_st in r_sts:
+                if r_st not in neg_s and aname not in consumers.setdefault((r_ent, r_st), []):
+                    consumers[(r_ent, r_st)].append(aname)
+
+    # Identify Outbox -> Webhook bridges on the same (entity, state)
+    hp_outbox_bridges: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for aname in kept_actions:
+        ob_list = action_outbox_dispatches.get(aname, [])
+        if not ob_list:
+            continue
+        for r_ent, r_sts in all_semantics.get(aname, {}).get("state_requires", ()):
+            for r_st in r_sts:
+                for tgt, _ in ob_list:
+                    if tgt in onto.service_interfaces:
+                        hp_outbox_bridges.setdefault((r_ent, r_st), []).append((aname, tgt))
 
     # Identify external async dispatches so dispatch -> waiting_state -> receipt_action routes cleanly via external lane!
     external_dispatch_by_action: dict[str, list[tuple[str, str, bool]]] = {}
@@ -1527,9 +1655,21 @@ def render_happy_path(
                     for te, f_sts, t_st in co_sem.get("transitions", ())
                     if te == ent_n and st in f_sts and t_st not in fsm_info.get(ent_n, (None, {}, set(), 0))[2]
                 ]
-                if not co_targets:
+                co_is_state_req_only = (
+                    not co_targets
+                    and any(re_e == ent_n and st in re_sts for re_e, re_sts in co_sem.get("state_requires", ()))
+                )
+                if not co_targets and not co_is_state_req_only:
                     continue
-                if all(dist_m.get(ct, 0) < dist_m.get(st, 0) for ct in co_targets):
+                if co_is_state_req_only:
+                    co_created = {c for c, _ in co_sem.get("creates", ())}
+                    pr_sem = all_semantics.get(pr, {})
+                    pr_handled = set(pr_sem.get("requires", ())) | {t[0] for t in pr_sem.get("transitions", ())}
+                    if co_created and (co_created & pr_handled):
+                        continue
+                if co_targets and all(dist_m.get(ct, 0) < dist_m.get(st, 0) for ct in co_targets):
+                    continue
+                if _is_webhook_action(onto, kept_actions[co]) and (ent_n, st) in hp_outbox_bridges:
                     continue
                 # If pr dispatched to an external AgentInterface, route pr ==> ext -.-> co instead of direct pr --> co
                 ext_list = external_dispatch_by_action.get(pr, [])
@@ -1564,6 +1704,15 @@ def render_happy_path(
                     disp = _short_title_cjk(onto, ss_i.description, fallback=tgt, max_cols=16)
                     ext_recv_nodes[rnid] = (tgt, f'{rnid}["🔌 {disp}"]')
                 _push_edge(nids[pr], "==>|异步外发|", rnid)
+
+    # Bridge Outbox external ServiceInterface -> matching @webhook callback in happy path
+    for (r_ent, r_st), bridges in hp_outbox_bridges.items():
+        for co in consumers.get((r_ent, r_st), ()):
+            if _is_webhook_action(onto, kept_actions[co]):
+                for _src_a, tgt_svc in bridges:
+                    rnid = _safe_id(onto, "HP_RECV", tgt_svc)
+                    if rnid in ext_recv_nodes:
+                        _push_edge(rnid, "-.->|回调结算|", nids[co])
 
     # 2. Upstream document -> downstream document creator / progression links
     def _required_ref_targets_of(aspec: "ActionSpec") -> set[str]:
@@ -1606,6 +1755,27 @@ def render_happy_path(
                                 opt_cross_mod.add(tn)
         return ((set(sem.get("requires", ())) - opt_cross_mod) | _required_ref_targets_of(aspec)) & eff_ents
 
+    # Link receipt/callback handlers (e.g. apply_approval_receipt) from dispatched external AgentInterfaces
+    # even when they also directly mutate entity status (transitions non-empty).
+    def _is_workitem_receipt_handler(aname_chk: str, aspec_chk: "ActionSpec") -> bool:
+        if aname_chk in external_dispatch_by_action:
+            return False
+        stem_l = (aspec_chk.method_name or aname_chk.split(".")[-1]).lower()
+        if any(tok in stem_l for tok in ("apply_approval", "approval_receipt", "apply_receipt", "workitem_receipt")):
+            return True
+        if aspec_chk.params_model is not None and any(
+            k in ("work_item_id", "receipt_item_id")
+            for k in aspec_chk.params_model.model_fields
+        ):
+            return True
+        return False
+
+    for aname, aspec in kept_actions.items():
+        if _is_workitem_receipt_handler(aname, aspec) and ext_recv_nodes:
+            for rnid, (ext_lid, _) in ext_recv_nodes.items():
+                if ext_lid in onto.agent_interfaces:
+                    _push_edge(rnid, "-.->|回执推进|", nids[aname])
+
     for aname, aspec in kept_actions.items():
         sem = all_semantics.get(aname, {})
         created_here = {c for c, _ in sem.get("creates", ())}
@@ -1615,19 +1785,37 @@ def render_happy_path(
             for up_doc in req_docs:
                 if up_doc in created_here or onto.resolve_entity_kind(up_doc) in ("master", "ledger"):
                     continue
-                # Prefer linking from the upstream doc's forward approval/submit actions rather than raw draft creation
-                up_sources = [a for a in doc_ready_actions.get(up_doc, ()) if a != aname]
+                # Prefer linking from the upstream doc's forward approval/submit actions rather than raw draft creation,
+                # excluding any action that consumes/transitions the entity created right here (prevents inverted edges!).
+                def _consumes_created(cand_act: str) -> bool:
+                    c_sem = all_semantics.get(cand_act, {})
+                    c_touched = set(c_sem.get("requires", ())) | {t[0] for t in c_sem.get("transitions", ())}
+                    return bool(c_touched & created_here)
+
+                up_sources = [a for a in doc_ready_actions.get(up_doc, ()) if a != aname and not _consumes_created(a)]
+                # If non-waiting ready actions exist (e.g. receipt handler producing 'approved'),
+                # prefer them over actions that wait on external AgentInterface dispatch ('pending_approval').
+                non_waiting = [a for a in up_sources if not any(not is_ob for _, _, is_ob in external_dispatch_by_action.get(a, ()))]
+                if non_waiting:
+                    up_sources = non_waiting
                 if not up_sources:
-                    up_sources = [a for a in doc_creators.get(up_doc, ()) if a != aname]
+                    up_sources = [a for a in doc_creators.get(up_doc, ()) if a != aname and not _consumes_created(a)]
                 for src_act in up_sources:
                     if any(u == nids[aname] and v == nids[src_act] for u, _, v in raw_edges):
                         continue
                     _push_edge(nids[src_act], "-->", nids[aname])
-        elif not sem.get("transitions"):
+        elif sem.get("transitions"):
+            # For unguarded transitions on a created downstream doc (e.g. complete_delivery mutating Delivery -> done),
+            # ensure its creator links forward into this completion action.
+            for t_ent, f_sts, _t_st in sem.get("transitions", ()):
+                if not f_sts and t_ent in eff_ents and onto.resolve_entity_kind(t_ent) == "document":
+                    for cr_act in doc_creators.get(t_ent, ()):
+                        if cr_act != aname and not _is_workitem_receipt_handler(aname, aspec):
+                            _push_edge(nids[cr_act], "-->", nids[aname])
+        elif not sem.get("state_requires"):
             # Top-level / Service.@op progression action (e.g. complete_delivery / apply_approval_receipt)
             # Link from the action's required document creator/ready step (or external organ if it is a receipt handler)
-            stem_low = (aspec.method_name or aname.split(".")[-1]).lower()
-            is_receipt_handler = any(tok in stem_low for tok in ("receipt", "callback", "apply_approval"))
+            is_receipt_handler = _is_workitem_receipt_handler(aname, aspec)
             linked_ext = False
             if is_receipt_handler and ext_recv_nodes:
                 for rnid in ext_recv_nodes:

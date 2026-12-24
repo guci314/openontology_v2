@@ -3497,3 +3497,121 @@ test("Tutorial 3 & 6 UI parity: Public Reception Portal (surface='public') & AI 
   assert.match(root.textContent, /受理新报修并创建待处理工单/);
   assert.match(root.textContent, /查询当前可报修的在册商铺列表/);
 });
+
+test("Round v5 UI ratchets: persistent 🤖 数字员工 badge, public portal write subtitle/placeholder, readonly return_choice_labels, switcher auto-close & narrow table CSS", async () => {
+  const { doc, root } = createFakeDoc();
+  const bridge = { canSendMessage: () => false, callServerTool: async () => wrapToolResult({}) };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. Digital employee (actor_type='agent') shows 🤖 + 数字员工 persistently in top bar AND subbar even with switcher closed
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        { session_id: "s_ai", ontology: "biolab_ops", ontology_label: "星链生物共享实验室运营", role: "LabCoordinatorRole", role_label: "实验室排班协调岗", surface: "role", actor_id: "agent:xiaoxing", actor_type: "agent", display_name: "实验室智能排班员小星", mode: "live", world_id: "live" },
+        { session_id: "s_pub", ontology: "biolab_ops", ontology_label: "星链生物共享实验室运营", role: "__public__", role_label: "外部科研客户预约窗口", surface: "public", actor_id: "guest:portal", actor_type: "human", display_name: "外部科研客户预约窗口", mode: "live", world_id: "live" },
+      ],
+      card: {
+        schema: "oo.card/v1", card_type: "role", card_id: "c_ai_1", ontology: "biolab_ops", session_id: "s_ai", mode: "live",
+        clock_now: "2026-12-24T10:00:00Z",
+        actor: { actor_id: "agent:xiaoxing", actor_type: "agent", display_name: "实验室智能排班员小星", role: "LabCoordinatorRole", rls_tags: { region_tag: "shanghai" } },
+        title: "实验室排班协调岗 · 上岗工作台",
+        payload: { role: { name: "LabCoordinatorRole", sops: [] }, inbox: { open_count: 0, items: [] }, shortcuts: { write_ops: [], readonly_ops: [], entities: [] } },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.querySelector(".oo-switcher-bar").textContent, /🤖/);
+  assert.match(root.querySelector(".oo-switcher-bar").textContent, /数字员工/);
+  assert.match(root.querySelector(".oo-subbar").textContent, /🤖 数字员工/);
+  assert.match(root.querySelector(".oo-actor-chip").textContent, /🤖/);
+
+  // 2. Open switcher popover, then cross-session switch to public portal auto-closes switcher & uses non-readonly subtitle
+  await root.querySelector('[data-oo-switcher-toggle="1"]').dispatch("click");
+  assert.equal(ctrl.state._switcherOpen, true);
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1", card_type: "role", card_id: "c_pub_1", ontology: "biolab_ops", session_id: "s_pub", mode: "live",
+        clock_now: "2026-12-24T10:00:00Z",
+        actor: { actor_id: "guest:portal", display_name: "公开服务台", role: "__public__", rls_tags: {} },
+        title: "星链生物共享实验室运营 · 公开服务台",
+        payload: {
+          ontology_label: "星链生物共享实验室运营",
+          role_labels: { __public__: "公开服务台" },
+          role: { name: "公开服务台", public: true, sops: [] },
+          inbox: { open_count: 0, items: [] },
+          shortcuts: {
+            write_ops: [{ name: "BookingService.submit_booking", description: "提交共享仪器预约单", input_schema: { type: "object", required: ["client"], properties: { client: { type: "string", description: "科研客户单位", "x-oo-ref-entity": "ClientOrg", "x-oo-options": [] } } } }],
+            readonly_ops: [],
+            entities: [],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.equal(ctrl.state._switcherOpen, false, "Cross-session switch must auto-close identity switcher popover");
+  assert.match(root.querySelector(".oo-subbar").textContent, /对外公开服务窗口/);
+  assert.doesNotMatch(root.querySelector(".oo-subbar").textContent, /只读公开信息查询/);
+
+  // 3. Public form empty Ref placeholder must NOT tell guests to register master records
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1", card_type: "service", card_id: "c_pub_form", ontology: "biolab_ops", session_id: "s_pub", mode: "live",
+        clock_now: "2026-12-24T10:00:00Z",
+        actor: { actor_id: "guest:portal", display_name: "公开服务台", role: "__public__", rls_tags: {} },
+        title: "填写表单 · 提交共享仪器预约单",
+        payload: {
+          phase: "form",
+          target: { name: "BookingService.submit_booking", kind: "service_op", readonly: false, description: "提交共享仪器预约单" },
+          params: {},
+          input_schema: {
+            type: "object",
+            required: ["client"],
+            properties: {
+              client: { type: "string", description: "科研客户单位", "x-oo-ref-entity": "ClientOrg", "x-oo-options": [] },
+            },
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const clientInput = root.querySelector('[data-oo-field="client"]');
+  assert.ok(clientInput);
+  assert.doesNotMatch(clientInput.placeholder, /请先登记对应记录/);
+  assert.match(clientInput.placeholder, /公开查询/);
+
+  // 4. Readonly service card translates return_choice_labels (cryo_em -> 冷冻电镜, calibrated -> 已校准)
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1", card_type: "service", card_id: "c_ro_1", ontology: "biolab_ops", session_id: "s_pub", mode: "live",
+        clock_now: "2026-12-24T10:00:00Z",
+        actor: { actor_id: "guest:portal", display_name: "外部科研客户预约窗口", role: "__public__", rls_tags: {} },
+        title: "只读查询 · 公开查询仪器",
+        payload: {
+          phase: "readonly_result",
+          target: { name: "PubCatalog.list_insts", kind: "service_op", readonly: true, description: "公开查询仪器" },
+          params: {},
+          return_field_labels: { inst_id: "仪器编号", category: "仪器类别", calibration_status: "校准状态" },
+          return_choice_labels: { category: { cryo_em: "冷冻电镜" }, calibration_status: { calibrated: "已校准" } },
+          return_value: [{ inst_id: "INST-01", category: "cryo_em", calibration_status: "calibrated" }],
+        },
+        interactions: [],
+      },
+    })
+  );
+  const bodyTxt = root.querySelector(".oo-body").textContent;
+  assert.match(bodyTxt, /冷冻电镜/);
+  assert.match(bodyTxt, /已校准/);
+  assert.doesNotMatch(bodyTxt, /cryo_em/);
+  assert.doesNotMatch(bodyTxt, /calibrated/);
+
+  // 5. styles.css enforces width: max-content on .oo-table so narrow sidebars scroll horizontally instead of clipping numbers
+  const { readFileSync } = await import("node:fs");
+  const cssText = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  assert.match(cssText, /\.oo-table\s*\{[^}]*width:\s*max-content/s);
+});
