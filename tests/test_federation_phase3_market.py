@@ -173,13 +173,18 @@ def test_default_protocol_registry_catalog_discovery_and_hhi() -> None:
         "proto-attestation",
         "proto-labor",
         "proto-fiscal",
+        "proto-entity-alignment",
     }
     assert reg.get("proto-exchange") == PROTO_EXCHANGE_V1
     assert reg.get("proto-custody") == PROTO_CUSTODY_V1
     assert reg.get("proto-clearing") == PROTO_CLEARING_V1
     assert reg.get("proto-attestation") == PROTO_ATTESTATION_V1
     assert [p.protocol_id for p in reg.find_by_interface(ClearingHouseProtocol)] == ["proto-clearing"]
-    assert {p.protocol_id for p in reg.list_packs(tag="a2a")} == {"proto-exchange", "proto-custody"}
+    assert {p.protocol_id for p in reg.list_packs(tag="a2a")} == {
+        "proto-exchange",
+        "proto-custody",
+        "proto-entity-alignment",
+    }
     assert SemVer.parse("1.2.3") < SemVer.parse("2.0.0")
 
     # HHI concentration index properties

@@ -14,9 +14,11 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import ClassVar
 
 from openontology import (
+    Actor,
     Entity,
     InvariantError,
     Ontology,
+    PermissionDeniedError,
     ReadContext,
     Role,
     Service,
@@ -258,6 +260,7 @@ class StdClearingHouseService(Service, ClearingHouseProtocol):
     def lock_escrow(
         self,
         tx: TxContext,
+        actor: Actor,
         escrow_ref: str,
         commitment_ref: str,
         payer_org: str,
@@ -265,6 +268,11 @@ class StdClearingHouseService(Service, ClearingHouseProtocol):
         amount: Decimal,
         currency: str = "CNY",
     ) -> EscrowLockDTO:
+        if actor.actor_id.startswith("fed:") and actor.actor_id[4:] != payer_org:
+            raise PermissionDeniedError(
+                f"越权扣划拦截：调用机构 {actor.actor_id[4:]!r} 无权锁定 {payer_org!r} 的托管资金",
+                code="UNAUTHORIZED_PAYER_DEBIT",
+            )
         existing = tx.get(ClearingEscrowHold, escrow_ref)
         if existing is not None:
             return EscrowLockDTO(**{k: getattr(existing, k) for k in EscrowLockDTO.model_fields})
@@ -349,6 +357,7 @@ class StdClearingHouseService(Service, ClearingHouseProtocol):
     def transfer_direct(
         self,
         tx: TxContext,
+        actor: Actor,
         transfer_ref: str,
         commitment_ref: str,
         from_org: str,
@@ -356,6 +365,11 @@ class StdClearingHouseService(Service, ClearingHouseProtocol):
         amount: Decimal,
         currency: str = "CNY",
     ) -> ClearingTransferDTO:
+        if actor.actor_id.startswith("fed:") and actor.actor_id[4:] != from_org:
+            raise PermissionDeniedError(
+                f"越权扣划拦截：调用机构 {actor.actor_id[4:]!r} 无权划转 {from_org!r} 的清算资金",
+                code="UNAUTHORIZED_PAYER_DEBIT",
+            )
         existing = tx.get(ClearingTransferRecord, transfer_ref)
         if existing is not None:
             return ClearingTransferDTO(**{k: getattr(existing, k) for k in ClearingTransferDTO.model_fields})

@@ -549,8 +549,8 @@ def _write_tutorial_park_project(root: Path, *, include_public_readonly: bool = 
 
 def test_user_manual_completeness_and_zero_self_contradictions() -> None:
     """Verify dual-manual split:
-    1. docs/user_manual.md: 100% zero-code pure Chinese business manual covering all 7 Tutorials + Antigravity & DSH.
-    2. docs/agent_engineering_manual.md: complete precision Python/Agent manual covering all 7 Tutorials + zero contradictions.
+    1. docs/user_manual.md: 100% zero-code pure Chinese business manual covering all 8 Tutorials + Antigravity & DSH.
+    2. docs/agent_engineering_manual.md: complete precision Python/Agent manual covering all 8 Tutorials + zero contradictions.
     """
     biz_text = USER_MANUAL_PATH.read_text(encoding="utf-8")
     eng_text = ENGINEERING_MANUAL_PATH.read_text(encoding="utf-8")
@@ -564,12 +564,16 @@ def test_user_manual_completeness_and_zero_self_contradictions() -> None:
         "### 教程 5",
         "### 教程 6",
         "### 教程 7",
+        "### 教程 8",
+        "### 教程 9",
     ):
         assert heading in biz_text, f"Missing {heading} in docs/user_manual.md"
         assert heading in eng_text, f"Missing {heading} in docs/agent_engineering_manual.md"
 
     assert "```python" not in biz_text, "docs/user_manual.md MUST contain ZERO Python code blocks!"
     assert "def " not in biz_text and "class " not in biz_text, "docs/user_manual.md MUST NOT contain Python definitions!"
+    # Strip markdown diagram fence tag (```mermaid) before checking prose for leaked jargon
+    biz_prose = re.sub(r"```mermaid\b", "```", biz_text)
     for forbidden_jargon in (
         "PIM",
         "PSM",
@@ -586,17 +590,44 @@ def test_user_manual_completeness_and_zero_self_contradictions() -> None:
         "SyncRule",
         "RuntimeGateway",
         "WorkItem",
+        "Meta-Auditor",
+        "SIGN_OFF",
+        "VETO_BACKFILL",
+        "ΔS_ext",
+        "Mermaid",
+        "SQLite",
+        "import",
+        "stdlib",
+        "compose_ontology",
+        "HMAC",
+        "OpenAPI",
+        "A2A",
+        "DTO",
+        "UUID",
+        "SemVer",
+        "USCC",
     ):
-        assert forbidden_jargon not in biz_text, f"Business manual leaked technical jargon: {forbidden_jargon!r}"
-    # Must cover both official user interfaces (Antigravity & DSH) + public counter + digital employees
+        assert forbidden_jargon.lower() not in biz_prose.lower(), (
+            f"Business manual leaked technical jargon: {forbidden_jargon!r}"
+        )
+    # Word-boundary guard for short acronyms like REA (avoid false match inside words)
+    assert not re.search(r"\bREA\b", biz_prose, re.I), "Business manual leaked technical acronym: 'REA'"
+    # Must cover both official user interfaces (Antigravity & DSH) + standard packs + public counter + digital employees + automated acceptance + cross-org
     assert "Antigravity" in biz_text
     assert "DSH" in biz_text
+    assert "标准行业业务包" in biz_text
     assert "外部接待岗" in biz_text
     assert "数字员工" in biz_text
     assert "沙盘模式" in biz_text
+    assert "自动化客户验收" in biz_text
+    assert "跨企业" in biz_text
 
     # ---- 2. Agent Engineering Manual: Precision API & Gate Completeness ----
     for required_api in (
+        "default_stdlib_registry",
+        "compose_ontology",
+        "extends=(",
+        "openontology_stdlib",
         "@onto.role(public=True)",
         'actor_type="agent"',
         "rt.bind_role(",
@@ -609,6 +640,15 @@ def test_user_manual_completeness_and_zero_self_contradictions() -> None:
         'surface="public"',
         'surface="mailbox"',
         "dsh-openontology-m0",
+        "verify_differential_falsification",
+        "workbench_harness",
+        "getBoundingClientRect",
+        "Meta-Auditor",
+        "SIGN_OFF",
+        "collapse_rea_proposal",
+        "EntityAlignmentResponder",
+        "build_cn_minimal_society",
+        "PROTO_ENTITY_ALIGNMENT_V1",
     ):
         assert required_api in eng_text, f"Missing {required_api!r} in docs/agent_engineering_manual.md"
 

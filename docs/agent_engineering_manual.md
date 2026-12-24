@@ -33,7 +33,7 @@ OpenOntology v4 将企业应用物理切分为纯业务大脑（**PIM · `domain
 
 ---
 
-## 二、7 节全栈实战教程（与 `docs/user_manual.md` 教程 1~7 严格一一对应）
+## 二、9 节全栈实战教程（与 `docs/user_manual.md` 教程 1~9 严格一一对应）
 
 ---
 
@@ -42,7 +42,7 @@ OpenOntology v4 将企业应用物理切分为纯业务大脑（**PIM · `domain
 #### 1.1 核心建模红线
 1. **Gate 1 纯 PIM 纯净度**：`domain/` 下只允许导入 `openontology` 与 Python 标准库；多文件拆包时 `check_pim_gates` 会递归扫描全部子模块并在干净子进程中验证零 `sqlalchemy`/`openontology.runtime` 导入。
 2. **PSM 透明宪法（第 6 条）**：严禁在 PIM 实体混入 `external_doc_no`、`sync_status`、`erp_*_id` 等旧系统同步字段，严禁编写 `record_external_doc_no` 或 `upsert_*_from_external` 孪生动作（`Gate3_PIM_Sync_Pollution_Advisory` 静态告警）。
-3. **优先复用标准库**：新建通用业务前先调用 `list_stdlib_packs()` 盘点 `openontology_stdlib`（17 个纯净 L1/L2 标准包：主数据、O2C、P2P、库存、生产 BOM、薪酬、总账 R2R、组织授权 H2R、CRM 商机、服务派单、中国增值税与电子会计归档等），通过 `compose_ontology` 菱形拼装底座后再以 `extends=(...)` 扩展企业专属增量。
+3. **优先复用标准本体库**：新建通用企业业务前，先用 `openontology_stdlib.default_stdlib_registry().list_packs()` 盘点内置 17 个纯净 L1/L2 标准包，经 `compose_ontology(...)` 菱形去重拼装底座，再通过 `Ontology(..., extends=(base,))` 叠加企业专属增量（详见 1.3 节）。
 4. **中文可读性**：所有 `Entity` docstring 首句、`field(description=...)`、`__state_labels__`、`choice_labels`、`@action`、`@op`、`@role`、`@sop` 与 `@invariant` 均写简明中文，内核自动投影出纯中文 Mermaid 图与 M0 四卡片。
 
 #### 1.2 完整纯 PIM 范例（`domain/repair_domain.py`）
@@ -241,7 +241,49 @@ class DispatcherRole(Role):
         """先确认商铺在册并创建待处理工单，紧急故障优先派单，维修完成后核验说明再关单。"""
 ```
 
-#### 1.3 Builder 验真工具链（`openontology_builder` MCP，一律传绝对路径）
+#### 1.3 引入与组合标准本体库（`openontology_stdlib` + `extends` 增量扩展）
+
+无需从零重造通用企业实体与复式记账/库存/税票红线：直接通过 `openontology_stdlib` 组合内置标准包，再用 `Ontology(..., extends=(...))` 在企业域内声明专属扩展实体、规则与岗位（菱形依赖如共享的 `party_catalog` 自动拓扑去重，严禁修改标准库源码）。
+
+- **内置 17 个纯 PIM 标准包**：
+  - **L1 法域无关标准包（15 个）**：`party_catalog`（共享主数据根包）、`order_to_cash`（销售到回款 O2C）、`procure_to_pay`（采购到付款 P2P）、`inventory_ledger`（分仓实物库存台账）、`production_bom`（生产制造 BOM）、`general_ledger`（总账与复式记账 R2R）、`org_authority`（组织人事与授权治理 H2R）、`crm_pipeline`（客户商机与售后工单）、`service_dispatch`（服务派单与现场运维）、`workforce_payroll`（用工与薪酬）、`capital_equity`（资本股权与分红）、`clearing_bank`（双录清算与担保托管）、`household_economy`（居民消费部门）、`public_treasury`（公共财政与税收）、`regulatory_audit`（合规稽核与信用核验）；
+  - **L2 法域覆层包（2 个）**：`cn_vat_invoicing`（中国增值税发票与价税分离）、`cn_e_archive`（中国电子会计档案 10 年法定保管红线）。
+
+```python
+from __future__ import annotations
+from decimal import Decimal
+from openontology import Entity, InvariantError, Ontology, ReadContext, field
+from openontology_stdlib import compose_ontology, default_stdlib_registry
+from openontology_stdlib.l1.procure_to_pay import P2PPurchaseOrder
+
+# 1. 盘点内置标准包目录（或用 stdlib_prompt_catalog() 生成给建模 Agent 的清单）
+available_packs = [p.pack_id for p in default_stdlib_registry().list_packs()]
+
+# 2. 按需菱形无冲突组合多个标准包（自动解析并去重共享依赖 party_catalog）
+base = compose_ontology(
+    "enterprise_erp_base",
+    ["procure_to_pay", "inventory_ledger", "general_ledger", "cn_vat_invoicing"],
+    description="企业标准进销存与总账税票底座",
+)
+
+# 3. 继承标准底座，仅声明本企业专属的扩展实体、字段或特批红线
+onto = Ontology("acme_coldchain_erp", description="星光冷链企业级进销存", extends=(base,))
+
+@onto.entity(kind="master")
+class ColdChainSkuProfile(Entity):
+    """企业专属冷链属性伴生档案（1:1 挂载于标准商品主数据）。"""
+    sku_code: str = field(primary_key=True, description="商品编码")
+    temp_zone: str = field(choices=("ambient", "chilled", "frozen"), description="温区要求")
+    shelf_life_days: int = field(default=180, description="保质期天数")
+
+@onto.invariant(code="VP_APPROVAL_OVER_50K", description="单笔采购超过 5 万元须在备注写明副总特批号")
+def check_vp_threshold(tx: ReadContext) -> None:
+    for po in tx.query(P2PPurchaseOrder):
+        if po.status == "approved" and po.total_amount > Decimal("50000") and "副总特批" not in po.remark:
+            raise InvariantError(f"采购单 {po.po_id} 超过 5 万元须附副总特批号", code="VP_APPROVAL_OVER_50K")
+```
+
+#### 1.4 Builder 验真工具链（`openontology_builder` MCP，一律传绝对路径）
 1. `check_pim_gates(module_path)`：覆盖 Gate 1–7、FSM 活性与边可达性、`Gate3_PIM_Sync_Pollution_Advisory`、`Gate_Ledger_Invariant_Advisory`、**`Gate_Mermaid_Topology`（禁止任何活跃岗位在业务图中出度为 0）**、**`Gate_Public_Ref_Reachability_Advisory`（公开岗必填 `Ref[T]` 须配公开只读目录查询）**。
 2. `inspect_ontology(module_path)`：导出 `overview_brief`、OpenAPI 3.1、A2A Cards 与确定性 Mermaid（含 `service_boundary`、`domain_model`、`state_diagrams`、`happy_path`、`business_process`；多模块本体自动生成 L1 `module_overview` / `value_stream_overview` 与 L2 `process_flows` / `module_class_diagrams` / `master_data_governance`）。
 3. `simulate_scenario(module_path, steps=[...], advance_clock_seconds=...)` + `run_domain_tests(test_path)` + `run_brain_simulation(module_path, scenarios=[...])`。
@@ -476,6 +518,102 @@ rt.bind_human_role(dom.DispatcherRole)
 - **隔离沙盘**：`open_session(..., mode="sandbox")` 拷贝现网库快照并激活 `rt.enable_sandbox_isolation(allow_readonly=True)`（所有外部写与 `SyncRule` 均熔断拦截，经 `world_ops(op="sandbox_intercepts")` 审计）；多岗位共享同一沙盘传 `sandbox_peer_session_id=<已有沙盘 session_id>`；推进时间调 `world_ops(op="advance_clock", advance_seconds=...)`。
 - **热重载**：改完蓝图与接线并通过门禁后，调 `world_ops(op="reload")` 热刷新会话。
 - **表结构演进**：新增 `Entity` 重启自动建表；已有 `Entity` 加列/改列上线前执行标准 SQL `ALTER TABLE`。
+
+---
+
+### 教程 8 · 上线前自动化客户验收闭环（神经-符号双循环 + 双端并发实测）
+
+任何业务本体上线或平台里程碑演进前，严禁靠人肉点测或生成者自评放行，必须执行**确定性对抗证伪（下限轴）× 异构黑盒客户验收（上限轴）× 独立只读 Meta-Auditor 终审与双层棘轮**闭环（对应 `/correctness-loop` 与 `oo-team` 阶段三）：
+
+1. **下限轴 · 确定性硬预言机与覆盖率 X 光（任一失败直接一票否决）**：
+   - 纯 PIM 门禁：`check_pim_gates(..., check_subprocess_isolation=True)` 确认 0 violation、0 advisory warning；
+   - 视觉几何硬检：用本地 `mmdc` / Chromium 真渲染全部 Mermaid 蓝图，经 DOM `getBoundingClientRect()` 量化验证文字溢出、节点重叠、子图标题碰撞与画布宽高比，并多模态看图复核；
+   - 脑内仿真与波普尔外部差分：实跑 `run_brain_simulation`（检验 `@sop` 自主闭环）与 `verify_differential_falsification(..., require_probe=True)`，确认 `CORROBORATED`、`ΔS_ext` 物理外写零漂移、`ontology_outbox` / `ontology_sync_links` 零静默死信，并导出 `analyze_ledger_coverage` 覆盖率 X 光底片；
+   - 增量演进回环（`Build → Verify → Mutate → Re-Verify`）：原地修改规则或新增公开能力后重载复验，专抓缓存撕裂、投影退化与旧库迁移残留。
+2. **上限轴 · Antigravity & DSH 双界面并发黑盒客户验收**：
+   - **先验物理隔离**：业务客户裁判（`eval-ops` / Black-Box Customer）**只允许阅读 `docs/user_manual.md`**，严禁接触任何 `openontology/` / `plugins/` 源码、Diff 或遥测日志；架构/集成裁判（`eval-domain` / `eval-fde`）只读本工程手册与 `SPEC.md`；
+   - **双端并发拉起**：同时启动 Antigravity 4-Card 工作台（`python3.13 -m openontology.mcp.workbench_harness --runtime <rt.py> --port <p1> --db <db>`）与 DSH Web 端（`dsh web --no-open --host 127.0.0.1 --port <p2>`），**并行派出**两名独立黑盒客户在真实浏览器中完成冷启动全链、公开接待窗口（`surface="public"`）、外周收件箱（`surface="mailbox"`）、AI 数字员工（`🤖`）、PSM 透明边界、跨租户隐私刺探、并发 TOCTOU 冲突恢复与沙盘演练，输出全窗口实景截图与 `P0/P1/P2` 缺陷清单。
+3. **独立只读 Meta-Auditor 终审签字与双层棘轮（Double Meta-Ratchet）**：
+   - 独立只读审查员手持「覆盖率 X 光 + 双端客户报告 + 全窗口截图」执行四问元审计（覆盖面 / 感官对齐 / 证据真实性与先验边界 / SOP 升级），仅输出 **`SIGN_OFF`** 或 **`VETO_BACKFILL`**（退回 1~3 条零剧透纯中文业务线索定向补测）；
+   - **双层棘轮**：每修 1 个真实软件缺陷，必须沉淀为永久确定性 TDD / UI 回归测试；凡 Meta-Auditor 抓出的裁判漏检，必须同步回写 `qa/swarm_sops/*.md`，并在预设轮次上限（2~3 轮）内收敛至 `P0/P1 = 0` + `SIGN_OFF`。
+
+---
+
+### 教程 9 · 多世界模型联邦、语义坍缩、双边主数据对齐与中国最小社会包
+
+完整集成原理见 [docs/integration_principles.md](integration_principles.md)。跨自治世界模型互联严格遵守**零共享库、零内部 UUID 泄露、零跨组织 2PC**与「连续/联结侧只召回起草 → 离散/符号侧坍缩落账」公理：
+
+#### 9.1 统一协议族（消除标准协议包与 REA 重叠）
+- **REA 经济价值交换标准协议族（`family="rea_exchange"`）**：`PROTO_EXCHANGE_V1`（双边承诺）、`PROTO_CUSTODY_V1`（实物交割事件）、`PROTO_CLEARING_V1`（资金清算与托管事件）、`PROTO_LABOR_V1`（劳务交付事件）、`PROTO_FISCAL_V1`（法定税费转移），统一受 `check_federation_physics(...)` 三条 L0 物理守恒律校验；
+- **非价值交换通用协作协议族（`family="general"`）**：`PROTO_ATTESTATION_V1`（主体资质与信用核验）与 `PROTO_ENTITY_ALIGNMENT_V1`（惰性 4 原语双边主数据对齐子协议）。
+
+#### 9.2 强类型 REA/A2A 协商与语义坍缩闸门（`collapse_rea_proposal`）
+```python
+from decimal import Decimal
+from openontology.federation import REACommitmentProposal, REAResourceTerm, collapse_rea_proposal
+from openontology.runtime import CounterpartyAdapter, CounterpartyResponse
+
+proposal = REACommitmentProposal(
+    proposal_ref="PROP-2026-001",
+    proposer_org="buyer_cn",
+    counterparty_org="seller_cn",
+    give=REAResourceTerm(resource_kind="money", asset_ref="cny:settlement", quantity=Decimal("11300.00"), unit="CNY"),
+    take=REAResourceTerm(resource_kind="goods", asset_ref="gtin:6901111222233", quantity=Decimal("100"), unit="BOX"),
+    natural_language_summary="按含税 11300 元采购 100 盒国标件",
+)
+# 强制经过语义坍缩闸门：阻断内部字段/主键锚点泄露、提示词注入与零数量伪对偶
+res = collapse_rea_proposal(proposal)
+assert res.collapsed is True
+
+cp_adapter = CounterpartyAdapter(
+    negotiator=lambda env: CounterpartyResponse(accepted=True, message="确认签认", counter_terms={}),
+    require_semantic_collapse=True,
+)
+cp_adapter.invoke_rea_negotiation("negotiate_terms", proposal)
+```
+
+#### 9.3 惰性 4 原语双边主数据对齐子协议（归一化向量召回 + 硬排异 + 双向 Echo-Check 写 `Crosswalk`）
+```python
+from openontology.federation import EntityAlignmentResponder, LocalMasterRecord, run_bilateral_alignment
+from openontology.runtime import SQLiteAdapterStateStore
+
+seller_agent = EntityAlignmentResponder(
+    org_id="seller_store",
+    records=[
+        LocalMasterRecord(
+            local_pk="SKU-XM15PRO-BLK",
+            entity_kind="product",
+            display_name="小米 15 Pro 智能手机",
+            public_attributes={"model": "15 Pro", "storage": "16+512G", "color": "黑色", "internal_cost": "4100"},
+            discriminating_keys=("model", "storage", "color"),
+            unit="台",
+            masked_keys=("internal_cost",),  # 物理剥离，绝不出境
+        ),
+    ],
+    state_store=SQLiteAdapterStateStore("data/seller_adapters.sqlite3"),
+)
+# Tier 1（权威编码/Crosswalk 0 轮直通）-> Tier 2（多候选绝不盲猜，有界多轮 CLARIFY）-> Tier 3（双向 Echo-Check 落本端 Crosswalk）
+```
+
+#### 9.4 官方 L2 中国最小虚拟社会默认包（`openontology_stdlib.cn_minimal_society`）
+- 严格位于 `openontology_stdlib/`（M2 内核 100% 法域无关），一键拉起 `cn_aic_registry`（GB 32100 18 位 USCC 校验）、`cn_clearing_bank`（CNY 担保清算 + `UNAUTHORIZED_PAYER_DEBIT` 越权扣划拦截）、`cn_tax_bureau`（法定增值税率 + 10 年电子归档红线 + 只读 `CN_PUBLIC_CODEBOOKS`）：
+```python
+from decimal import Decimal
+from openontology_stdlib.cn_minimal_society import (
+    CNRegisteredEnterprise, build_cn_minimal_society, compute_uscc_check_digit,
+)
+
+uscc_a = "91310115MA1K40011" + compute_uscc_check_digit("91310115MA1K40011")
+society = build_cn_minimal_society(
+    initial_enterprises=(
+        CNRegisteredEnterprise(org_id="buyer_cn", uscc=uscc_a, entity_name="星链上海生物科技有限公司", initial_cny_balance=Decimal("100000.00")),
+    )
+)
+# 仿真期通过 society.connect_enterprise_runtime("buyer_cn", buyer_rt) 即插即用；
+# 正式上线只需将 runtime 中的适配器替换为真实工商/数电票/银行 HttpOpenApiServiceAdapter，PIM 一行不改！
+assert society.verify_physics().ok is True
+society.close()
+```
 
 ---
 

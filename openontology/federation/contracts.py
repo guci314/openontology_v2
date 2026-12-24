@@ -18,13 +18,22 @@ from ..dsl import AgentInterface, Entity, Ontology, ServiceInterface, ServiceSpe
 
 @dataclass(frozen=True)
 class ProtocolPackSpec:
-    """Declarative specification of a versioned horizontal cross-industry Protocol Pack."""
+    """Declarative specification of a versioned horizontal cross-industry Protocol Pack.
+
+    Classified cleanly into two orthogonal families (per ``docs/integration_principles.md``):
+    * ``family="rea_exchange"`` -- Strongly-typed profiles of the REA value-exchange suite
+      (commitment, physical custody event, monetary clearing event, labor, statutory fiscal).
+    * ``family="general"``      -- Non-value-exchange collaborative protocols (identity/standing
+      attestation, lazy bilateral entity alignment, custom domain coordination).
+    """
 
     protocol_id: str
     version: str = "1.0.0"
     description: str = ""
     service_interfaces: tuple[type[ServiceInterface], ...] = ()
     agent_interfaces: tuple[type[AgentInterface], ...] = ()
+    family: Literal["rea_exchange", "general"] = "general"
+    rea_aspect: str = ""
 
     def required_service_ops(self) -> dict[str, dict[str, dict[str, Any]]]:
         """Extract declared ``@op`` and ``@webhook`` signatures per ``ServiceInterface``."""

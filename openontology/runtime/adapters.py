@@ -22,6 +22,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from ..dsl import Actor, AgentInterfaceSpec, ServiceInterfaceSpec, Value
 from ..errors import GovernanceViolationError, NotFoundError, SettlementError
+from ..protocols import REACommitmentProposal, SemanticCollapseResult, collapse_rea_proposal
 from .engine import OntologyRuntime
 from .security import (
     collect_masked_fields,
@@ -1170,6 +1171,8 @@ class CounterpartyEnvelope:
     skill: str
     proposal: str
     rea_payload: dict[str, Any]
+    structured_proposal: REACommitmentProposal | None = None
+    collapsed: bool = False
 
 
 @dataclass(frozen=True)
@@ -1180,7 +1183,14 @@ class CounterpartyResponse:
 
 
 class CounterpartyAdapter:
-    """Binds a zero-trust ``AgentInterface(trust='counterparty')`` (external org / supplier)."""
+    """Binds a zero-trust ``AgentInterface(trust='counterparty')`` (external org / supplier).
+
+    Upgraded per ``docs/integration_principles.md`` with an enforceable **Semantic Collapse Gate**:
+    * Backward compatible with plain ``rea_payload`` dict callers when ``require_semantic_collapse=False``.
+    * When ``require_semantic_collapse=True``, or when a payload carries ``rea_proposal`` /
+      ``REACommitmentProposal``, or via ``invoke_rea_negotiation(...)``, validates and freezes
+      untrusted negotiation terms through ``collapse_rea_proposal(...)`` before dispatching.
+    """
 
     trust = "counterparty"
     PROTOCOL = "open-ontology-rea-waist/v1"
@@ -1190,11 +1200,80 @@ class CounterpartyAdapter:
         negotiator: Callable[[CounterpartyEnvelope], CounterpartyResponse] | None = None,
         *,
         readonly_handler: Callable[..., Any] | None = None,
+        require_semantic_collapse: bool = False,
+        strict_injection_guard: bool = True,
     ) -> None:
         self._negotiator = negotiator
         self._readonly_handler = readonly_handler
+        self._require_semantic_collapse = bool(require_semantic_collapse)
+        self._strict_injection_guard = bool(strict_injection_guard)
         self.spec: AgentInterfaceSpec | None = None
         self.sent_envelopes: list[CounterpartyEnvelope] = []
+
+    def _collapse_if_required(
+        self,
+        raw_payload: Mapping[str, Any] | REACommitmentProposal,
+        *,
+        force: bool = False,
+    ) -> tuple[dict[str, Any], REACommitmentProposal | None, bool]:
+        if isinstance(raw_payload, REACommitmentProposal):
+            res: SemanticCollapseResult = collapse_rea_proposal(
+                raw_payload, strict_injection_guard=self._strict_injection_guard
+            )
+            if not res.collapsed or res.proposal is None:
+                raise GovernanceViolationError(
+                    f"REA Semantic Collapse Gate rejected proposal: {'; '.join(res.violations)}",
+                    code="SEMANTIC_COLLAPSE_FAILED",
+                )
+            return res.proposal.model_dump(mode="json"), res.proposal, True
+
+        has_nested = "rea_proposal" in raw_payload
+        should_collapse = force or self._require_semantic_collapse or has_nested
+        if should_collapse:
+            candidate = raw_payload["rea_proposal"] if has_nested else raw_payload
+            res = collapse_rea_proposal(candidate, strict_injection_guard=self._strict_injection_guard)
+            if not res.collapsed or res.proposal is None:
+                raise GovernanceViolationError(
+                    f"REA Semantic Collapse Gate rejected proposal: {'; '.join(res.violations)}",
+                    code="SEMANTIC_COLLAPSE_FAILED",
+                )
+            clean_dict = res.proposal.model_dump(mode="json")
+            return clean_dict, res.proposal, True
+
+        clean_rea = {
+            k: v
+            for k, v in raw_payload.items()
+            if not (str(k).startswith("_") or str(k).startswith("internal_"))
+        }
+        return clean_rea, None, False
+
+    def invoke_rea_negotiation(
+        self,
+        skill_name: str,
+        proposal: REACommitmentProposal | Mapping[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> CounterpartyResponse:
+        """Strictly typed REA/A2A negotiation passing through the Semantic Collapse Gate."""
+        if self._negotiator is None:
+            raise GovernanceViolationError(
+                f"CounterpartyAdapter has no sync negotiator for skill {skill_name!r}",
+                code="SYNC_NEGOTIATOR_MISSING",
+            )
+        clean_rea, structured, collapsed = self._collapse_if_required(proposal, force=True)
+        cp_name = self.spec.name if self.spec else "counterparty"
+        env = CounterpartyEnvelope(
+            protocol=self.spec.protocol if self.spec else self.PROTOCOL,
+            envelope_id=idempotency_key or f"rea:{cp_name}:{skill_name}:{structured.proposal_ref if structured else 'x'}",
+            counterparty=cp_name,
+            skill=skill_name,
+            proposal=str((structured.natural_language_summary if structured else "") or skill_name),
+            rea_payload=clean_rea,
+            structured_proposal=structured,
+            collapsed=collapsed,
+        )
+        self.sent_envelopes.append(env)
+        return self._negotiator(env)
 
     def invoke_readonly(self, skill_name: str, **kwargs: Any) -> Any:
         """Pure read-only consultation against an external counterparty (zero WorkItem)."""
@@ -1220,14 +1299,16 @@ class CounterpartyAdapter:
                 code="SYNC_NEGOTIATOR_MISSING",
             )
         cp_name = self.spec.name if self.spec else "counterparty"
-        clean_rea = {k: v for k, v in payload.items() if not (str(k).startswith("_") or str(k).startswith("internal_"))}
+        clean_rea, structured, collapsed = self._collapse_if_required(payload)
         env = CounterpartyEnvelope(
             protocol=self.spec.protocol if self.spec else self.PROTOCOL,
             envelope_id=idempotency_key or f"sync:{cp_name}:{skill_name}",
             counterparty=cp_name,
             skill=skill_name,
-            proposal=str(clean_rea.get("summary") or clean_rea.get("proposal") or skill_name),
+            proposal=str(clean_rea.get("summary") or clean_rea.get("proposal") or clean_rea.get("natural_language_summary") or skill_name),
             rea_payload=clean_rea,
+            structured_proposal=structured,
+            collapsed=collapsed,
         )
         self.sent_envelopes.append(env)
         return self._negotiator(env)
@@ -1243,9 +1324,8 @@ class CounterpartyAdapter:
     def handle_work_item(self, runtime: OntologyRuntime, work_item: dict[str, Any]) -> CounterpartyEnvelope:
         item_id = str(work_item["item_id"])
         cp_name = str(work_item["to_target"])
-        # Filter out any private/internal keys starting with '_' or 'internal_'
         raw_payload = dict(work_item.get("payload") or {})
-        clean_rea = {k: v for k, v in raw_payload.items() if not (k.startswith("_") or k.startswith("internal_"))}
+        clean_rea, structured, collapsed = self._collapse_if_required(raw_payload)
         env = CounterpartyEnvelope(
             protocol=self.spec.protocol if self.spec else self.PROTOCOL,
             envelope_id=item_id,
@@ -1253,6 +1333,8 @@ class CounterpartyAdapter:
             skill=str(work_item.get("operation") or ""),
             proposal=str(work_item.get("summary") or ""),
             rea_payload=clean_rea,
+            structured_proposal=structured,
+            collapsed=collapsed,
         )
         self.sent_envelopes.append(env)
 
@@ -1268,13 +1350,13 @@ class CounterpartyAdapter:
             sdk.work_items.complete(
                 item_id,
                 resolution=resp.message,
-                result_payload={"accepted": True, "terms": dict(resp.counter_terms)},
+                result_payload={"accepted": True, "terms": dict(resp.counter_terms), "collapsed": collapsed},
             )
         else:
             sdk.work_items.reject(
                 item_id,
                 reason=resp.message,
-                result_payload={"accepted": False, "counter_terms": dict(resp.counter_terms)},
+                result_payload={"accepted": False, "counter_terms": dict(resp.counter_terms), "collapsed": collapsed},
             )
         return env
 
