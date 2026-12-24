@@ -888,8 +888,6 @@ class OntologyRuntime:
             )
 
     def _enforce_registered_actor(self, actor: Actor) -> None:
-        if not self.require_registered_actors:
-            return
         if actor.role in RESERVED_SYSTEM_ROLES:
             return
         aid = str(actor.actor_id or "")
@@ -903,6 +901,8 @@ class OntologyRuntime:
             return
         rec = self._actor_directory.get(aid)
         if rec is None:
+            if not self.require_registered_actors:
+                return
             raise PermissionDeniedError(
                 f"Actor {aid!r} is not registered in ActorDirectory",
                 code="ACTOR_NOT_REGISTERED",
@@ -912,6 +912,8 @@ class OntologyRuntime:
                 f"Actor {aid!r} ({rec.display_name}) is disabled and cannot execute actions",
                 code="ACTOR_DISABLED",
             )
+        if not self.require_registered_actors:
+            return
         if rec.target_name != actor.role:
             raise PermissionDeniedError(
                 f"Actor {aid!r} belongs to role {rec.target_name!r}, not {actor.role!r}",

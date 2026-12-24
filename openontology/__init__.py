@@ -58,6 +58,15 @@ from .errors import (
     SettlementError,
     SideChannelViolationError,
 )
+from .objectives import (
+    IncentiveContract,
+    IncentivePayout,
+    OrgObjectiveKind,
+    OrgObjectiveSpec,
+    PersonObjectiveSpec,
+    SurvivalFloorSpec,
+    UtilityEvaluation,
+)
 from .primitives import (
     DateRange,
     ExternalIdentifier,
@@ -113,6 +122,14 @@ __all__ = [
     "InvariantSpec",
     "FieldSpec",
     "FieldMeta",
+    # Orthogonal Teleological Layer (RFC-0008)
+    "SurvivalFloorSpec",
+    "UtilityEvaluation",
+    "PersonObjectiveSpec",
+    "OrgObjectiveKind",
+    "OrgObjectiveSpec",
+    "IncentivePayout",
+    "IncentiveContract",
     # Standard Cross-Industry Value Primitives (RFC-0006)
     "Money",
     "Quantity",

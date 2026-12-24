@@ -27,6 +27,7 @@ from .l1 import (
     general_ledger,
     household_economy,
     inventory_ledger,
+    natural_person,
     order_to_cash,
     org_authority,
     party_catalog,
@@ -409,6 +410,19 @@ def default_stdlib_registry() -> StdlibRegistry:
             description="标准客户关系与商机管线（CRM/L2O）：客户分级档案、商机推进漏斗、关键故障工单阻断赢单与售后闭环",
             depends_on=("party_catalog",),
             tags=("crm", "l2o", "sales", "support", "enterprise"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="natural_person",
+            layer="L1",
+            version="1.0.0",
+            ontology=natural_person,
+            module_path=str(base_dir / "l1" / "natural_person.py"),
+            description="标准自然人世界模型（RFC-0008）：个人复式资产负债表、存款持股借贷、跨世界企业上岗绑定与有限理性效用台账",
+            depends_on=("party_catalog",),
+            tags=("person", "household", "macro", "balance_sheet", "labor"),
             stability="draft",
         )
     )
