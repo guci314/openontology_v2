@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from typing import Literal, Sequence
@@ -41,8 +42,9 @@ FIVE_LENSES_GUIDE = """
 class ContextStratifier:
     """Stage 0: Collapse industry superposition into a single clear archetype boundary."""
 
-    def __init__(self, router: DistillLLMRouter) -> None:
+    def __init__(self, router: DistillLLMRouter, *, max_workers: int = 4) -> None:
         self.router = router
+        self.max_workers = max(1, int(max_workers))
 
     def stratify(self, spec: IndustrySpec) -> StratificationPlan:
         system = (
@@ -74,8 +76,9 @@ class _ScenarioBatch(BaseModel):
 class FourChannelProber:
     """Stage 1: Orthogonal 4-channel scenario & rule probing with deterministic 70/30 train/holdout split."""
 
-    def __init__(self, router: DistillLLMRouter) -> None:
+    def __init__(self, router: DistillLLMRouter, *, max_workers: int = 4) -> None:
         self.router = router
+        self.max_workers = max(1, int(max_workers))
 
     def _probe_single_channel(
         self,
@@ -133,8 +136,9 @@ class FourChannelProber:
         plan: StratificationPlan,
         *,
         per_channel_count: int = 3,
+        max_workers: int | None = None,
     ) -> tuple[list[ProbedScenario], list[ProbedScenario], list[RuleCandidate]]:
-        """Run all 4 orthogonal channels and perform stratified 70/30 Train vs Dev tuning split.
+        """Run all 4 orthogonal channels concurrently and perform stratified 70/30 Train vs Dev split.
 
         NOTE: ``dev_scenarios`` are used for Stage 3 iterative tuning and are NOT the final exam.
         The final Gate 2 evaluation uses ``generate_sealed_exam()`` (physically isolated from all compilation).
@@ -163,19 +167,36 @@ class FourChannelProber:
             ),
         ]
 
+        eff_workers = self.max_workers if max_workers is None else int(max_workers)
+        workers = max(1, min(eff_workers, len(channel_specs)))
+        if workers <= 1:
+            batches = [
+                self._probe_single_channel(
+                    spec, plan, channel=ch, count=per_channel_count, instructions=instr, slot=slot
+                )
+                for ch, instr, slot in channel_specs
+            ]
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = [
+                    pool.submit(
+                        self._probe_single_channel,
+                        spec,
+                        plan,
+                        channel=ch,
+                        count=per_channel_count,
+                        instructions=instr,
+                        slot=slot,
+                    )
+                    for ch, instr, slot in channel_specs
+                ]
+                batches = [f.result() for f in futs]
+
         train_scenarios: list[ProbedScenario] = []
         dev_scenarios: list[ProbedScenario] = []
         all_rules: list[RuleCandidate] = []
 
-        for channel, instr, slot in channel_specs:
-            batch = self._probe_single_channel(
-                spec,
-                plan,
-                channel=channel,
-                count=per_channel_count,
-                instructions=instr,
-                slot=slot,
-            )
+        for batch in batches:
             all_rules.extend(batch.rule_candidates)
             # Stratified deterministic 70/30 Train vs Dev tuning split (at least 1 dev scenario when n >= 2)
             n = len(batch.scenarios)
@@ -261,8 +282,9 @@ class _ClassifiedBatch(BaseModel):
 class TriPartitionClassifier:
     """Stage 2A: Q0-Q3 Structured LLM Classifier with Layer Routing & Evidence Downgrade Guard."""
 
-    def __init__(self, router: DistillLLMRouter) -> None:
+    def __init__(self, router: DistillLLMRouter, *, max_workers: int = 4) -> None:
         self.router = router
+        self.max_workers = max(1, int(max_workers))
 
     def classify(
         self,

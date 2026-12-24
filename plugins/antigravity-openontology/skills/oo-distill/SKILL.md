@@ -45,11 +45,20 @@ description: "OpenOntology v4 行业母体库自动化蒸馏与黑盒验收流�
   }
   ```
   - 多行业并行扇出只需改传 `"industries": [{...}, {...}]` 数组，工作流会自动为每个行业分配独立本地端口与隔离数据库并行推进。
+  - **验收档位、并发限流与安全隔离参数（可按需覆盖）**：
+    - `uat_profile`（默认 `"release"`，可选 `"fast"`）：
+      - `"release"`（母体库正式签收默认）：黑盒客户使用 `customer_model="inherit"` 强推理模型执行全量多岗位深度对抗验收（8～10 张留证截图，超时 `1800s`），守住跨岗位/跨时区/隐蔽状态死锁抓虫力；
+      - `"fast"`（开发期快筛）：黑盒客户切换 `customer_model="flash"` + 15～30 步精干快筛（5～6 张截图，超时 `1200s`），`fde_model` / `fixer_model` / `auditor_model` 仍保留 `"inherit"`。
+    - `stage_a_workers` / `max_total_stage_a_workers`（总预算默认 `4`）：Stage A 内部多线程并发受路由器全局信号量硬封顶，多行业并行扇出时自动按总预算均分（例如单行业 `4`、双行业各 `2`、四行业各 `1`），防止嵌套线程池放大触发上游 429 限流；显式传 `stage_a_workers` 可覆盖。
+    - `browser_backend`（默认 `"auto"`，可选 `"ego-browser"` / `"playwright"`）与 `max_browser_concurrency`：
+      - 单行业或显式指定 `"ego-browser"` 时，强制串行 `max_browser_concurrency=1`（防止共享桌面浏览器抢焦点/串标签）；
+      - 多行业并行且并发 `>1` 时，`"auto"` 自动切为每行业独立无头 Playwright Chromium（`1440×900` 独立上下文），彻底物理隔离。
+    - `incremental_backfill`（默认 `true`）：每轮工作台先优雅停机刷盘关闭 SQLite 句柄后再执行 X 光核查与库快照；仅在客户 `PASS`（0 P0/P1）、X 光 `CORROBORATED` 且真实文件树 SHA-256 校验确认 Fixer 零代码改动时，下轮才继承实单库增量补测（凡有真实文件变更或 P0/P1 失败一律重置空库并重跑确定性门禁）。
   - **弱网/代理防卡死与自动重试参数（均自带安全默认值，可按需覆盖）**：
     - `agent_retries`（默认 `3`）、`stage_a_retries`（默认 `3`，重试自动附加 `--resume` 复用已落盘中间产物）；
     - `heartbeat_seconds`（默认 `90` 秒输出进度心跳，含截图数与 DB 增长量）；
-    - `customer_idle_timeout_seconds`（默认 `480` 秒无 DB 写入且无新截图自动判卡死、销毁脏沙箱并重启洁净空库重试；设为 `0` 关闭）；
-    - `fde_timeout_seconds`（`1200`）、`customer_timeout_seconds`（`2400`）、`auditor_timeout_seconds`（`600`）、`fixer_timeout_seconds`（`1200`）；
+    - `customer_idle_timeout_seconds`（`release` 默认 `420` 秒 / `fast` 默认 `300` 秒无 DB 写入且无新截图自动判卡死、销毁脏沙箱并重启重试；设为 `0` 关闭）；
+    - `fde_timeout_seconds`（`1200`）、`customer_timeout_seconds`（`release` `1800` / `fast` `1200`）、`auditor_timeout_seconds`（`600`）、`fixer_timeout_seconds`（`1200`）；
     - `resume: true`：跨进程/断网重跑时直接跳过已完成并落盘的 Stage A 与已过门禁的 Stage B。
 
 ### 第三步：处理终态并向客户交付中文验收报告

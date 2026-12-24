@@ -31,6 +31,7 @@ def main() -> None:
         help="Sealed final exam tier: 'quick' (fast experiment) or 'release' (full certification)",
     )
     parser.add_argument("--resume", action="store_true", help="Reuse cached Stage 0-2A artifacts if present")
+    parser.add_argument("--workers", type=int, default=4, help="Concurrent LLM evaluation workers (default: 4)")
     args = parser.parse_args()
 
     spec = IndustrySpec(
@@ -46,6 +47,7 @@ def main() -> None:
         per_channel_scenarios=args.per_channel,
         red_team_attacks_per_round=args.red_attacks,
         exam_profile=args.exam_profile,
+        max_workers=args.workers,
     )
     cert = pipeline.run(spec, Path(args.out), resume=bool(args.resume))
     print(json.dumps(cert.model_dump(), ensure_ascii=False, indent=2))

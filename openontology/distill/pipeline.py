@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -75,6 +76,7 @@ class OntologyDistillationPipeline:
         red_team_attacks_per_round: int = 4,
         exam_profile: Literal["release", "quick"] = "quick",
         max_tokens_budget: int = 1_500_000,
+        max_workers: int = 4,
         on_progress: Callable[[str], None] | None = None,
     ) -> None:
         self.router = router or DistillLLMRouter.from_env()
@@ -84,16 +86,26 @@ class OntologyDistillationPipeline:
         self.red_team_attacks_per_round = max(2, int(red_team_attacks_per_round))
         self.exam_profile: Literal["release", "quick"] = exam_profile
         self.max_tokens_budget = max(50_000, int(max_tokens_budget))
+        self.max_workers = max(1, min(int(max_workers), 8))
         self._log = on_progress or (lambda msg: print(f"[distill] {msg}", flush=True))
 
+        # Bound total in-flight LLM requests inside the router so nested pools (Stage 1A+1B / Stage 3A+3B / Stage 4A+4B)
+        # never multiply concurrency beyond `max_workers` and trigger provider 429 bursts.
+        if hasattr(self.router, "set_max_concurrency") and getattr(self.router, "max_concurrency", None) is None:
+            self.router.set_max_concurrency(self.max_workers)
+
+        # Split concurrent Stage 3A+3B / Stage 4A+4B worker budgets so holdout + red_team <= max_workers
+        split_holdout_workers = max(1, (self.max_workers + 1) // 2) if self.max_workers > 1 else 1
+        split_red_workers = max(1, self.max_workers // 2) if self.max_workers > 1 else 1
+
         self.stratifier = ContextStratifier(self.router)
-        self.prober = FourChannelProber(self.router)
+        self.prober = FourChannelProber(self.router, max_workers=self.max_workers)
         self.classifier = TriPartitionClassifier(self.router)
         self.compiler = PimCompiler(self.router)
-        self.holdout_runner = HoldoutScenarioRunner(self.router)
-        self.red_team_runner = RedTeamAttackerRunner(self.router)
+        self.holdout_runner = HoldoutScenarioRunner(self.router, max_workers=split_holdout_workers)
+        self.red_team_runner = RedTeamAttackerRunner(self.router, max_workers=split_red_workers)
         self.blind_judge = BlindDomainJudge(self.router)
-        self.ext_tester = ExtensibilityStressTester(self.router)
+        self.ext_tester = ExtensibilityStressTester(self.router, max_workers=min(3, self.max_workers))
 
     def run(self, spec: IndustrySpec, output_dir: str | Path, *, resume: bool = False) -> DistillationCertificate:
         out_root = Path(output_dir).resolve()
@@ -122,45 +134,59 @@ class OntologyDistillationPipeline:
 
         # ---------------------------------------------------------------
         # Stage 1: Three-Way Physical Isolation (Train / Dev / Sealed Exam)
+        # Stage 1A (4 orthogonal channels) & Stage 1B (independent Sealed Exam) run concurrently!
         # ---------------------------------------------------------------
         s1_path = telemetry_dir / "stage1_probes.json"
-        if resume and s1_path.is_file():
-            self._log(f"Stage 1 [resume]: 复用已缓存四通道探针（建模集 + 调优集） -> {s1_path.name}")
-            s1_raw = json.loads(s1_path.read_text(encoding="utf-8"))
-            train_scenarios = [ProbedScenario.model_validate(x) for x in s1_raw["train_scenarios"]]
-            raw_dev = s1_raw.get("dev_scenarios") or s1_raw.get("holdout_scenarios") or []
-            dev_scenarios = [
-                ProbedScenario.model_validate({**x, "split": "dev"}) for x in raw_dev
-            ]
-            raw_rules = [RuleCandidate.model_validate(x) for x in s1_raw["raw_rules"]]
-        else:
-            self._log("Stage 1A: 四通道正交探针采样（70/30 建模集 Train + 调优集 Dev）")
-            train_scenarios, dev_scenarios, raw_rules = self.prober.probe_all(
+        exam_path = telemetry_dir / "stage1_sealed_exam.json"
+        need_s1a = not (resume and s1_path.is_file())
+        need_s1b = not (resume and exam_path.is_file())
+
+        def _exec_s1a() -> tuple[list[ProbedScenario], list[ProbedScenario], list[RuleCandidate]]:
+            self._log(f"Stage 1A: 四通道并行正交探针采样（workers={self.max_workers}，70/30 建模集 + 调优集）")
+            tr, dv, rr = self.prober.probe_all(
                 spec, plan, per_channel_count=self.per_channel_scenarios
             )
             s1_path.write_text(
                 json.dumps(
                     {
-                        "train_scenarios": [s.model_dump() for s in train_scenarios],
-                        "dev_scenarios": [s.model_dump() for s in dev_scenarios],
-                        "raw_rules": [r.model_dump() for r in raw_rules],
+                        "train_scenarios": [s.model_dump() for s in tr],
+                        "dev_scenarios": [s.model_dump() for s in dv],
+                        "raw_rules": [r.model_dump() for r in rr],
                     },
                     ensure_ascii=False,
                     indent=2,
                 ),
                 encoding="utf-8",
             )
+            return tr, dv, rr
 
-        # Stage 1B: Independent Sealed Final Exam — generated & SHA-256 locked BEFORE compilation,
-        # NEVER passed to Stage 2 compiler or Stage 3 patcher!
-        exam_path = telemetry_dir / "stage1_sealed_exam.json"
-        if resume and exam_path.is_file():
-            sealed_exam = SealedExamManifest.model_validate_json(exam_path.read_text(encoding="utf-8"))
-            self._log(f"Stage 1B [resume]: 加载已封存考卷 ({sealed_exam.exam_id}, sha256={sealed_exam.exam_sha256[:12]})")
+        def _exec_s1b() -> SealedExamManifest:
+            self._log(f"Stage 1B: 由独立考官并行生成并哈希封存最终考卷 (profile={self.exam_profile})...")
+            ex = self.prober.generate_sealed_exam(spec, plan, exam_profile=self.exam_profile)
+            exam_path.write_text(ex.model_dump_json(indent=2), encoding="utf-8")
+            return ex
+
+        if need_s1a and need_s1b and self.max_workers > 1:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_a = pool.submit(_exec_s1a)
+                fut_b = pool.submit(_exec_s1b)
+                train_scenarios, dev_scenarios, raw_rules = fut_a.result()
+                sealed_exam = fut_b.result()
         else:
-            self._log(f"Stage 1B: 由独立考官生成并哈希封存最终考卷 (profile={self.exam_profile})...")
-            sealed_exam = self.prober.generate_sealed_exam(spec, plan, exam_profile=self.exam_profile)
-            exam_path.write_text(sealed_exam.model_dump_json(indent=2), encoding="utf-8")
+            if need_s1a:
+                train_scenarios, dev_scenarios, raw_rules = _exec_s1a()
+            else:
+                self._log(f"Stage 1 [resume]: 复用已缓存四通道探针（建模集 + 调优集） -> {s1_path.name}")
+                s1_raw = json.loads(s1_path.read_text(encoding="utf-8"))
+                train_scenarios = [ProbedScenario.model_validate(x) for x in s1_raw["train_scenarios"]]
+                raw_dev = s1_raw.get("dev_scenarios") or s1_raw.get("holdout_scenarios") or []
+                dev_scenarios = [ProbedScenario.model_validate({**x, "split": "dev"}) for x in raw_dev]
+                raw_rules = [RuleCandidate.model_validate(x) for x in s1_raw["raw_rules"]]
+            if need_s1b:
+                sealed_exam = _exec_s1b()
+            else:
+                sealed_exam = SealedExamManifest.model_validate_json(exam_path.read_text(encoding="utf-8"))
+                self._log(f"Stage 1B [resume]: 加载已封存考卷 ({sealed_exam.exam_id}, sha256={sealed_exam.exam_sha256[:12]})")
 
         # ---------------------------------------------------------------
         # Stage 2A + 2B: Q0-Q3 Classification + Initial PIM Compilation & Gate Healing
@@ -219,10 +245,26 @@ class OntologyDistillationPipeline:
             curr_sig = _structural_signature(domain_file)
             delta = _structural_delta(prev_sig, curr_sig)
 
-            # 3A: Dev tuning set execution (feedback allowed)
-            dev_res = self.holdout_runner.run(onto, dev_scenarios, max_scenarios=self.max_dev_eval)
-            # 3B: Tuning OSDK Red-Team (feedback allowed)
-            red_res = self.red_team_runner.run_attacks(onto, plan, count=self.red_team_attacks_per_round)
+            # 3A (Dev tuning set) & 3B (Tuning OSDK Red-Team) read the same frozen PIM — run in parallel!
+            if self.max_workers > 1:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fut_dev = pool.submit(
+                        self.holdout_runner.run,
+                        onto,
+                        dev_scenarios,
+                        max_scenarios=self.max_dev_eval,
+                    )
+                    fut_red = pool.submit(
+                        self.red_team_runner.run_attacks,
+                        onto,
+                        plan,
+                        count=self.red_team_attacks_per_round,
+                    )
+                    dev_res = fut_dev.result()
+                    red_res = fut_red.result()
+            else:
+                dev_res = self.holdout_runner.run(onto, dev_scenarios, max_scenarios=self.max_dev_eval)
+                red_res = self.red_team_runner.run_attacks(onto, plan, count=self.red_team_attacks_per_round)
             all_tuning_red_findings.extend(red_res)
             # 3C: Read-Only Blind Domain Judge (ZERO source code)
             verdict = self.blind_judge.review(
@@ -326,25 +368,42 @@ class OntologyDistillationPipeline:
         if recomputed_exam_sha != sealed_exam.exam_sha256:
             raise RuntimeError("Sealed exam integrity check failed: SHA-256 mismatch!")
 
-        self._log(f"Stage 4A: 执行一次性封存考卷（{len(sealed_exam.scenarios)} 题，永不回灌编译器）...")
-        sealed_exam_results = self.holdout_runner.run(
-            final_onto, sealed_exam.scenarios, max_scenarios=len(sealed_exam.scenarios)
+        self._log(
+            f"Stage 4A+4B: 并行执行一次性封存考卷（{len(sealed_exam.scenarios)} 题）与终考红队（workers={self.max_workers}，永不回灌编译器）..."
         )
+        if self.max_workers > 1:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_ex = pool.submit(
+                    self.holdout_runner.run,
+                    final_onto,
+                    sealed_exam.scenarios,
+                    max_scenarios=len(sealed_exam.scenarios),
+                )
+                fut_rd = pool.submit(
+                    self.red_team_runner.run_attacks,
+                    final_onto,
+                    plan,
+                    count=self.red_team_attacks_per_round,
+                )
+                sealed_exam_results = fut_ex.result()
+                sealed_red_results = fut_rd.result()
+        else:
+            sealed_exam_results = self.holdout_runner.run(
+                final_onto, sealed_exam.scenarios, max_scenarios=len(sealed_exam.scenarios)
+            )
+            sealed_red_results = self.red_team_runner.run_attacks(
+                final_onto, plan, count=self.red_team_attacks_per_round
+            )
         (telemetry_dir / "stage4_sealed_exam_results.json").write_text(
             json.dumps([r.model_dump() for r in sealed_exam_results], ensure_ascii=False, indent=2),
             encoding="utf-8",
-        )
-
-        self._log("Stage 4B: 执行一次性封存终考红队（独立攻击，永不回灌编译器）...")
-        sealed_red_results = self.red_team_runner.run_attacks(
-            final_onto, plan, count=self.red_team_attacks_per_round
         )
         (telemetry_dir / "stage4_sealed_red_team_results.json").write_text(
             json.dumps([r.model_dump() for r in sealed_red_results], ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
 
-        self._log("Stage 4C: 执行 Gate 5「三风格虚拟企业继承 + 真实 Policy 种子与验收剧本压测」...")
+        self._log("Stage 4C: 并行执行 Gate 5「三风格虚拟企业继承 + 真实 Policy 种子与验收剧本压测」...")
         ext_profiles, ext_results = self.ext_tester.run(
             base_domain_file=domain_file, spec=spec, plan=plan
         )

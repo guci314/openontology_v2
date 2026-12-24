@@ -9,6 +9,7 @@ and live in-memory ``OntologyRuntime`` instantiation & smoke actions.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import sys
@@ -39,8 +40,9 @@ def _sha256_file(path: Path) -> str:
 class ExtensibilityStressTester:
     """Synthesizes 3 contrasting enterprises extending base archetype without editing base source."""
 
-    def __init__(self, router: DistillLLMRouter) -> None:
+    def __init__(self, router: DistillLLMRouter, *, max_workers: int = 3) -> None:
         self.router = router
+        self.max_workers = max(1, int(max_workers))
 
     def synthesize_profiles(
         self,
@@ -79,6 +81,7 @@ class ExtensibilityStressTester:
         base_domain_file: Path,
         spec: IndustrySpec,
         plan: StratificationPlan,
+        max_workers: int | None = None,
     ) -> tuple[list[EnterpriseStyleProfile], list[ExtensibilityCheckResult]]:
         before_hash = _sha256_file(base_domain_file)
         base_mod = load_fresh_runtime_module(str(base_domain_file))
@@ -113,10 +116,13 @@ class ExtensibilityStressTester:
                 sys.path.insert(0, str(td_path))
                 added_paths.append(str(td_path))
             try:
-                for prof in profiles:
+                eff_workers = self.max_workers if max_workers is None else int(max_workers)
+                workers = max(1, min(eff_workers, len(profiles))) if profiles else 1
+
+                def _run_one(prof: EnterpriseStyleProfile) -> ExtensibilityCheckResult:
                     child_slug = f"{spec.slug}_{prof.style_id}".replace("-", "_")
                     child_file = td_path / f"{child_slug}_domain.py"
-                    res = self._test_single_child(
+                    return self._test_single_child(
                         child_file=child_file,
                         child_slug=child_slug,
                         base_import_module=base_import_module,
@@ -126,7 +132,13 @@ class ExtensibilityStressTester:
                         base_domain_file=base_domain_file,
                         before_hash=before_hash,
                     )
-                    results.append(res)
+
+                if workers <= 1:
+                    results = [_run_one(p) for p in profiles]
+                else:
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        futs = [pool.submit(_run_one, p) for p in profiles]
+                        results = [f.result() for f in futs]
             finally:
                 for p in added_paths:
                     if p in sys.path:

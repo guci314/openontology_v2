@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import hashlib
 import json
 import os
 import shutil
@@ -217,6 +218,9 @@ print(json.dumps({{
     "df_counterexamples": df.get("counterexamples", []),
     "df_outbox_failures": (df.get("coverage") or {{}}).get("outbox_failure_count", 0),
     "df_homomorphism_mismatches": (df.get("coverage") or {{}}).get("homomorphism_mismatch_count", 0),
+    "df_action_coverage_ratio": (df.get("coverage") or {{}}).get("action_coverage_ratio", 0),
+    "df_covered_actions": (df.get("coverage") or {{}}).get("covered_action_count", 0),
+    "df_declared_actions": (df.get("coverage") or {{}}).get("declared_action_count", 0),
     "df_adversarial_escapes": df.get("adversarial_escapes", 0),
 }}, ensure_ascii=False))
 """
@@ -551,18 +555,145 @@ def _default_business_goals(item: dict[str, Any]) -> list[str]:
         return [str(g).strip() for g in custom if str(g).strip()]
     name = str(item.get("industry_name") or item.get("slug") or "该行业")
     return [
-        f"从零空库开始，在「{name}」主负责岗位配置基础政策/规则，并故意试探突破法定下限或禁用开关，确认系统以通俗中文坚决拦截。",
-        "走通一条完整的主业务正路径：建档立项 → 关键审批/资金/台账登记 → 核心业务推进直至业务终态，所有步骤仅通过界面可见按钮完成。",
-        "亲自压测至少两类高敏异常/逆向路径（如：未满足前置条件强行推进、重复操作/超额资金拦截、跨角色越权或个人实名待办隔离、逆向退回/撤销/暂停后恢复）。",
-        "若工作台包含外部终端收件箱（如评审/审批/监管收件箱）与对外公开服务台，必须亲手在收件箱认领并办结正向与负向回执，并在公开台核对对外可见性与敏感信息零泄露。",
-        "切换至沙盘演练标签页并打开深色主题，执行至少一次沙盘操作，核对深色可读性、沙盘醒目标识以及正式库零污染。",
+        f"从零空库起步，在「{name}」主负责岗位配置 1 套核心政策/基础档案，并故意试探 1 次突破法定红线，确认系统以通俗中文坚决拦截。",
+        "走通 1 条完整的黄金主业务正路径（立项/建档 → 关键审批/资金/台账登记 → 推进至业务终态），全部仅通过界面可见按钮完成。",
+        "亲自压测 1 条高敏逆向/异常分支（如前置未满足强行推进、超额/重复拦截或撤销退回），确认界面反馈直观、数据无脏态。",
+        "若工作台包含外部终端收件箱或对外公开服务台，亲手在收件箱办结 1 正 1 负回执、核验同终端另一实名人员跨人隔离（0 待办），并在公开台核对对外可见性与敏感信息零泄露（含脱敏字段需展开「原始数据」留证）。",
+        "切换至沙盘演练页签并打开深色主题，执行 1 次沙盘操作，核对深色可读性、沙盘醒目标识及切回正式库零污染。",
     ]
+
+
+def _agent_model_kw(model_tier: str) -> dict[str, Any]:
+    """Return optional `model` kwarg for `run_workflow`'s `agent(...)` primitive."""
+    m = str(model_tier or "").strip()
+    if m and m != "inherit":
+        return {"model": m}
+    return {}
+
+
+def _resolve_uat_profile(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Resolve Stage C UAT profile ('release' default vs 'fast' smoke preset) with explicit overrides."""
+    profile = str(cfg.get("uat_profile") or "release").strip().lower()
+    if profile not in ("release", "fast"):
+        raise ValueError(f"Unsupported uat_profile={profile!r}; expected 'release' or 'fast'.")
+    presets: dict[str, dict[str, Any]] = {
+        "release": {
+            "customer_model": "inherit",
+            "customer_timeout_seconds": 1800,
+            "customer_idle_timeout_seconds": 420,
+            "screenshot_target": "8～10",
+        },
+        "fast": {
+            "customer_model": "flash",
+            "customer_timeout_seconds": 1200,
+            "customer_idle_timeout_seconds": 300,
+            "screenshot_target": "5～6",
+        },
+    }
+    base = presets[profile]
+    customer_model = str(cfg.get("customer_model") or base["customer_model"]).strip()
+    customer_timeout_seconds = max(
+        300,
+        int(cfg.get("customer_timeout_seconds") or base["customer_timeout_seconds"]),
+    )
+    if "customer_idle_timeout_seconds" in cfg and cfg.get("customer_idle_timeout_seconds") is not None:
+        customer_idle_timeout_seconds = max(0, int(cfg["customer_idle_timeout_seconds"]))
+    else:
+        customer_idle_timeout_seconds = int(base["customer_idle_timeout_seconds"])
+    return {
+        "uat_profile": profile,
+        "customer_model": customer_model,
+        "customer_timeout_seconds": customer_timeout_seconds,
+        "customer_idle_timeout_seconds": customer_idle_timeout_seconds,
+        "screenshot_target": str(base["screenshot_target"]),
+    }
+
+
+def _resolve_stage_a_workers(cfg: dict[str, Any], industry_count: int) -> int:
+    """Bound aggregate Stage A LLM concurrency across multi-industry fan-out to avoid 429 throttling."""
+    explicit = cfg.get("stage_a_workers")
+    if explicit is not None and str(explicit).strip() != "":
+        return max(1, min(int(explicit), 8))
+    total_budget = max(1, min(int(cfg.get("max_total_stage_a_workers") or 4), 16))
+    return max(1, min(total_budget // max(1, int(industry_count)), 4))
+
+
+def _resolve_browser_execution(cfg: dict[str, Any], industry_count: int) -> tuple[str, int]:
+    """Resolve safe browser backend & concurrency so single-window ego-browser is never raced concurrently.
+
+    Returns ``(browser_backend, max_browser_concurrency)`` where ``browser_backend`` is
+    ``'ego-browser'`` (strictly serialized, concurrency=1) or ``'playwright'`` (per-industry
+    isolated headless Chromium context, safe for concurrency > 1).
+    """
+    n_ind = max(1, int(industry_count))
+    requested_backend = str(cfg.get("browser_backend") or "auto").strip().lower()
+    if requested_backend not in ("auto", "ego-browser", "playwright"):
+        raise ValueError(
+            f"Unsupported browser_backend={requested_backend!r}; expected 'auto', 'ego-browser', or 'playwright'."
+        )
+    raw_conc = cfg.get("max_browser_concurrency")
+    default_conc = 1 if n_ind <= 1 else min(n_ind, 4)
+    requested_conc = max(1, min(int(raw_conc if raw_conc is not None else default_conc), 8))
+
+    if requested_backend == "ego-browser":
+        # Shared desktop Chromium instance MUST run strictly serialized!
+        return "ego-browser", 1
+    if requested_backend == "playwright":
+        return "playwright", min(requested_conc, n_ind)
+    # 'auto': single-industry / serialized uses ego-browser; parallel multi-industry uses isolated Playwright
+    if n_ind > 1 and requested_conc > 1:
+        return "playwright", min(requested_conc, n_ind)
+    return "ego-browser", 1
+
+
+def _snapshot_tree_hashes(output_dir: Path) -> dict[str, str]:
+    """Deterministically SHA-256 hash all tracked source/test files under domain/, runtime/, tests/."""
+    hashes: dict[str, str] = {}
+    ignored_dirs = {"__pycache__", ".pytest_cache"}
+    for sub in ("domain", "runtime", "tests"):
+        root = output_dir / sub
+        if not root.is_dir():
+            continue
+        for p in sorted(root.rglob("*")):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(output_dir)
+            if any(part in ignored_dirs for part in rel.parts) or p.suffix in (".pyc", ".pyo"):
+                continue
+            hashes[rel.as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return hashes
+
+
+def _diff_tree_hashes(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """Return sorted relative paths added, deleted, or modified between two tree hash snapshots."""
+    all_keys = set(before.keys()) | set(after.keys())
+    return sorted(k for k in all_keys if before.get(k) != after.get(k))
+
+
+def _browser_instruction_block(browser_backend: str, url: str) -> str:
+    if browser_backend == "playwright":
+        return (
+            f"3. 【并发物理隔离硬要求】本次为多行业并行浏览器验收，**严禁调用共享桌面 `ego-browser`**（避免抢焦点/串标签页）！\n"
+            f"   必须通过独立无头 Playwright Chromium（独立 `browser.new_context(viewport={{'width': 1440, 'height': 900}})`）"
+            f"打开 `{url}`，仅通过真实浏览器 DOM 点击、填表与整页截屏完成全部业务操作。"
+        )
+    return (
+        f"3. 请先阅读 `/Users/guci/.gemini/config/skills/ego-browser/SKILL.md` 并使用真实浏览器"
+        f"（优先 `ego-browser`，不可用则改用独立无头 Playwright Chromium）打开 `{url}`。"
+    )
 
 
 # =====================================================================
 # 2. Single-Industry Staged Pipeline (Stage A -> Stage B -> Stage C)
 # =====================================================================
-async def run_single_industry(item: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+async def run_single_industry(
+    item: dict[str, Any],
+    cfg: dict[str, Any],
+    *,
+    browser_sem: asyncio.Semaphore | None = None,
+    industry_count: int = 1,
+    browser_backend: str = "ego-browser",
+) -> dict[str, Any]:
     repo_root = _resolve_repo_root(cfg)
     python_bin = _resolve_python_bin(cfg)
     slug = str(item["slug"]).strip()
@@ -583,14 +714,25 @@ async def run_single_industry(item: dict[str, Any], cfg: dict[str, Any]) -> dict
     skip_stage_a = bool(cfg.get("skip_stage_a", False))
     resume_workflow = bool(cfg.get("resume", False))
 
+    # Performance, UAT rigor profile ('release' default vs 'fast'), & concurrency knobs
+    stage_a_workers = _resolve_stage_a_workers(cfg, industry_count)
+    incremental_backfill = bool(cfg.get("incremental_backfill", True))
+    uat_cfg = _resolve_uat_profile(cfg)
+    uat_profile = uat_cfg["uat_profile"]
+    customer_model = uat_cfg["customer_model"]
+    screenshot_target = uat_cfg["screenshot_target"]
+    auditor_model = str(cfg.get("auditor_model") or "inherit").strip()
+    fde_model = str(cfg.get("fde_model") or "inherit").strip()
+    fixer_model = str(cfg.get("fixer_model") or "inherit").strip()
+
     # Resilience knobs for unstable networks / proxies
     agent_retries = max(1, int(cfg.get("agent_retries") or 3))
     stage_a_retries = max(1, int(cfg.get("stage_a_retries") or 3))
     heartbeat_seconds = max(15, int(cfg.get("heartbeat_seconds") or 90))
     stage_a_timeout_seconds = max(120, int(cfg.get("stage_a_timeout_seconds") or 1200))
     fde_timeout_seconds = max(180, int(cfg.get("fde_timeout_seconds") or 1200))
-    customer_timeout_seconds = max(300, int(cfg.get("customer_timeout_seconds") or 2400))
-    customer_idle_timeout_seconds = max(0, int(cfg.get("customer_idle_timeout_seconds", 480)))
+    customer_timeout_seconds = uat_cfg["customer_timeout_seconds"]
+    customer_idle_timeout_seconds = uat_cfg["customer_idle_timeout_seconds"]
     auditor_timeout_seconds = max(120, int(cfg.get("auditor_timeout_seconds") or 600))
     fixer_timeout_seconds = max(180, int(cfg.get("fixer_timeout_seconds") or 1200))
     retry_backoff_seconds = max(5, int(cfg.get("retry_backoff_seconds") or 15))
@@ -634,6 +776,8 @@ async def run_single_industry(item: dict[str, Any], cfg: dict[str, Any]) -> dict
             str(distill_rounds),
             "--exam-profile",
             exam_profile,
+            "--workers",
+            str(stage_a_workers),
         ]
         if cfg.get("resume_distill") or resume_workflow:
             distill_argv.append("--resume")
@@ -713,6 +857,7 @@ async def run_single_industry(item: dict[str, Any], cfg: dict[str, Any]) -> dict
                 schema=FDE_SCHEMA,
                 role=f"AI-FDE 装配 · {slug}" + (f" (重试#{att})" if att > 1 else ""),
                 type_name="self",
+                **_agent_model_kw(fde_model),
             ),
             timeout_seconds=fde_timeout_seconds,
             max_attempts=agent_retries,
@@ -742,6 +887,7 @@ async def run_single_industry(item: dict[str, Any], cfg: dict[str, Any]) -> dict
                     schema=FDE_SCHEMA,
                     role=f"AI-FDE 补修 · {slug}" + (f" (重试#{att})" if att > 1 else ""),
                     type_name="self",
+                    **_agent_model_kw(fde_model),
                 ),
                 timeout_seconds=fde_timeout_seconds,
                 max_attempts=agent_retries,
@@ -771,6 +917,8 @@ async def run_single_industry(item: dict[str, Any], cfg: dict[str, Any]) -> dict
 
     # -----------------------------------------------------------------
     # Stage C: Real-Browser Black-Box Customer + Persisted X-Ray + Read-Only Meta-Auditor
+    # (Bounded by optional browser_sem; uses fast customer_model + Stage B/C responsibility split
+    #  + incremental DB carryover on zero-code-change VETO_BACKFILL!)
     # -----------------------------------------------------------------
     phase(f"Stage C · 黑盒客户浏览器验收与 Meta-Auditor 签字闭环 [{slug}]")
     base_goals = _default_business_goals(item)
@@ -783,42 +931,115 @@ async def run_single_industry(item: dict[str, Any], cfg: dict[str, Any]) -> dict
         except Exception:
             backfill_clues = []
     round_history: list[dict[str, Any]] = []
+    stage_b_digest = {
+        "pim_passed": bool(gate_rep.get("pim_passed")),
+        "wiring_ok": bool(gate_rep.get("wiring_ok")),
+        "df_verdict": gate_rep.get("df_verdict"),
+        "df_action_coverage_ratio": gate_rep.get("df_action_coverage_ratio"),
+        "df_covered_actions": gate_rep.get("df_covered_actions"),
+        "df_declared_actions": gate_rep.get("df_declared_actions"),
+        "df_adversarial_escapes": gate_rep.get("df_adversarial_escapes", 0),
+        "pytest_ok": bool(gate_rep.get("pytest_ok")),
+    }
 
-    for uat_round in range(1, max_uat_rounds + 1):
-        # --- C1 + C2: Clean-room Workbench + Black-Box Customer + Persisted X-Ray (with Clean-State Retry) ---
-        customer_rep: dict[str, Any] | None = None
-        xray: dict[str, Any] | None = None
-        last_c1_err: Exception | None = None
+    carryover_dir: Path | None = None
+    verified_prev_shots: list[str] = []
 
-        for c1_attempt in range(1, agent_retries + 1):
-            port = _alloc_free_port()
-            tmp_uat_dir = Path(tempfile.mkdtemp(prefix=f"oo_distill_uat_{slug}_r{uat_round}_a{c1_attempt}_"))
-            db_path = tmp_uat_dir / "brain.sqlite3"
-            wb_proc: asyncio.subprocess.Process | None = None
-            wb_drain: asyncio.Task[None] | None = None
+    try:
+        for uat_round in range(1, max_uat_rounds + 1):
+            is_incremental_round = bool(
+                incremental_backfill and carryover_dir is not None and carryover_dir.is_dir() and backfill_clues
+            )
 
-            try:
-                wb_proc, wb_drain, _wb_logs, ready_line = await _start_workbench(
-                    python_bin, repo_root, runtime_file, port, db_path
-                )
-                url = f"http://127.0.0.1:{port}/"
-                log(
-                    f"[{slug}] Round {uat_round} 工作台就绪（第 {c1_attempt}/{agent_retries} 次尝试）：{url}"
-                )
+            # --- C1 + C2: Workbench + Black-Box Customer + Persisted X-Ray ---
+            customer_rep: dict[str, Any] | None = None
+            xray: dict[str, Any] | None = None
+            round_snapshot_dir: Path | None = None
+            last_c1_err: Exception | None = None
 
-                goals_md = "\n".join(f"{i + 1}. {g}" for i, g in enumerate(base_goals))
-                clues_block = ""
-                if backfill_clues:
-                    clues_md = "\n".join(f"- {c}" for c in backfill_clues)
-                    clues_block = f"\n【本轮重点补充核验场景（务必全部亲手实操并留图）】\n{clues_md}\n"
+            async def _run_browser_slot() -> tuple[dict[str, Any] | None, dict[str, Any] | None, Path | None, Exception | None]:
+                nonlocal last_c1_err
+                c_rep: dict[str, Any] | None = None
+                xr: dict[str, Any] | None = None
+                snap_dir: Path | None = None
+                err_out: Exception | None = None
 
-                customer_prompt = f"""你是「{industry_name}」一线业务负责人与经办专员（所属法域：{jurisdiction}），第一周试用刚上线的业务工作台，负责站在真实业务客户视角执行黑盒实操验收。
+                for c1_attempt in range(1, agent_retries + 1):
+                    port = _alloc_free_port()
+                    tmp_uat_dir = Path(tempfile.mkdtemp(prefix=f"oo_distill_uat_{slug}_r{uat_round}_a{c1_attempt}_"))
+                    if is_incremental_round and carryover_dir is not None:
+                        # Seed fresh isolated temp dir from prior round's verified DB + adapter DB snapshot
+                        for f in carryover_dir.iterdir():
+                            if f.is_file():
+                                shutil.copy2(f, tmp_uat_dir / f.name)
+                    db_path = tmp_uat_dir / "brain.sqlite3"
+                    wb_proc: asyncio.subprocess.Process | None = None
+                    wb_drain: asyncio.Task[None] | None = None
+                    keep_for_snapshot = False
+
+                    try:
+                        wb_proc, wb_drain, _wb_logs, _ready_line = await _start_workbench(
+                            python_bin, repo_root, runtime_file, port, db_path
+                        )
+                        url = f"http://127.0.0.1:{port}/"
+                        mode_tag = "增量补测模式（已加载上轮实单库）" if is_incremental_round else "洁净空库模式"
+                        browser_rule = _browser_instruction_block(browser_backend, url)
+                        log(
+                            f"[{slug}] Round {uat_round} 工作台就绪（{mode_tag}，profile={uat_profile}，model={customer_model}，"
+                            f"browser={browser_backend}，第 {c1_attempt}/{agent_retries} 次尝试）：{url}"
+                        )
+
+                        if is_incremental_round:
+                            clues_md = "\n".join(f"{i + 1}. {c}" for i, c in enumerate(backfill_clues))
+                            customer_prompt = f"""你是「{industry_name}」一线业务负责人与经办专员（所属法域：{jurisdiction}），正在执行第 {uat_round} 轮**增量补测**。
+
+【重要提速说明】
+- 工作台 `{url}` **已完整保留上一轮验收通过的基础档案、政策与主链业务数据**，无需从零重建！
+- 请集中火力，直接针对下方 1～3 条补充核验场景在浏览器中快速实操验证并补拍 1～3 张高清截图（目标 2～4 分钟内收工）。
+
+【不可逾越的纪律】
+1. 严禁查看、搜索或读取任何代码文件、设计文档、测试脚本或数据库文件。
+2. 严禁通过命令行调用后端接口或改库；必须 100% 通过真实浏览器操作 `{url}` 页面上可见的按钮与表单。
+{browser_rule}
+4. 将本轮补测截图保存到 `{screenshot_dir}`（命名如 `uat_{slug}_r{uat_round}_bf_01.png` ...），并用 `read_file` 亲自目视核查每张新截图。
+
+【本轮必须亲手完成的增量补测线索】
+{clues_md}
+
+【返回要求】
+- `verdict`：仅在完全没有 P0 阻断与 P1 明显反常识/业务事故风险时给 `PASS`，否则给 `FAIL`。
+- 所有缺陷描述使用自然中文业务语言，写明所在页签、截图文件名和按常识为何不对劲。
+"""
+                        else:
+                            goals_md = "\n".join(f"{i + 1}. {g}" for i, g in enumerate(base_goals))
+                            clues_block = ""
+                            if backfill_clues:
+                                clues_md = "\n".join(f"- {c}" for c in backfill_clues)
+                                clues_block = f"\n【本轮重点补充核验场景（务必全部亲手实操并留图）】\n{clues_md}\n"
+
+                            if uat_profile == "fast":
+                                pace_guidance = (
+                                    "【快筛分工与效率指引（uat_profile=fast，请控制在 5～8 分钟、15～30 步精干操作内完成）】\n"
+                                    "- 后台细粒度边界/异常组合已由自动化测试覆盖；本轮作为快筛验收，重点验证界面可用性、中文化清晰度、黄金主链畅通性、至少 1 条核心红线拒单反馈、收件箱/公开台脱敏与深色沙盘视觉品质。\n"
+                                    f"- 专注高质量完成下方 5 项业务目标并保存 {screenshot_target} 张全窗口高清留证截图即可。"
+                                )
+                            else:
+                                pace_guidance = (
+                                    "【正式签收级深度黑盒验收指引（uat_profile=release）】\n"
+                                    "- 后台自动化单测已覆盖接口契约，但**无法替代人类在真实浏览器中的跨岗位串联、跨页签切换、时间/口径一致性与业务常识审查**。\n"
+                                    "- 请像挑剔的真实业务负责人一样充分实操：完整跑通黄金主链、故意多角度试探法定红线与逆向/退回/重复/越权分支、交叉核对详情页时间戳/口径与对外公开查验结果、逐一核验外部终端收件箱多角色隔离与敏感字段脱敏（含展开「原始数据」面板）以及深色沙盘零污染。\n"
+                                    f"- 请在关键业务节点保存 {screenshot_target} 张全窗口高清留证截图并逐张亲自目视审查，绝不放过反常识细节。"
+                                )
+
+                            customer_prompt = f"""你是「{industry_name}」一线业务负责人与经办专员（所属法域：{jurisdiction}），第一周试用刚上线的业务工作台，负责站在真实业务客户视角执行黑盒实操验收。
+
+{pace_guidance}
 
 【不可逾越的纪律】
 1. 严禁查看、搜索或读取任何代码文件、设计文档、测试脚本或数据库文件；你只是一名懂本行业务的普通客户。
-2. 严禁通过命令行调用后端接口或改库；必须 100% 通过真实浏览器操作 {url} 页面上肉眼可见的页签、按钮、下拉框与表单完成业务。
-3. 请先阅读 `/Users/guci/.gemini/config/skills/ego-browser/SKILL.md` 并使用真实浏览器（优先 `ego-browser`，不可用则改用可用真实浏览器）打开 `{url}`。
-4. 在关键业务节点保存 4～6 张全窗口高清截图到 `{screenshot_dir}`（命名如 `uat_{slug}_r{uat_round}_01.png` ...），并务必用 `read_file` 亲自逐张目视核查排版、时间准确性、中文化、无英文黑话、敏感信息脱敏（若含脱敏数据请点击展开「原始数据」面板留证）与深色主题可读性。
+2. 严禁通过命令行调用后端接口或改库；必须 100% 通过真实浏览器操作 `{url}` 页面上肉眼可见的页签、按钮、下拉框与表单完成业务。
+{browser_rule}
+4. 在关键业务节点保存 {screenshot_target} 张全窗口高清截图到 `{screenshot_dir}`（命名如 `uat_{slug}_r{uat_round}_01.png` ...），并务必用 `read_file` 亲自逐张目视核查排版、时间准确性、中文化、无英文黑话、敏感信息脱敏（若含脱敏数据请点击展开「原始数据」面板留证）与深色主题可读性。
 5. 若存在外部终端收件箱（如评审/审批/监管）或对外公开服务台，务必分别留存实景截屏（含跨人隔离 0 待办截屏与公开服务台截屏）。
 
 【从零空库开始必须亲手跑通的业务目标】
@@ -829,99 +1050,140 @@ async def run_single_industry(item: dict[str, Any], cfg: dict[str, Any]) -> dict
 - 所有缺陷描述使用自然中文业务语言，写明所在页签、截图文件名和按常识为何不对劲。
 """
 
-                def _shot_probe(sd: Path = screenshot_dir, dbp: Path = db_path) -> str:
-                    shots_n = len(list(sd.glob("*.png")))
-                    db_kb = (dbp.stat().st_size // 1024) if dbp.is_file() else 0
-                    return f"目录截图={shots_n} 张, DB={db_kb}KB"
+                        def _shot_probe(sd: Path = screenshot_dir, dbp: Path = db_path) -> str:
+                            shots_n = len(list(sd.glob("*.png")))
+                            db_kb = (dbp.stat().st_size // 1024) if dbp.is_file() else 0
+                            return f"目录截图={shots_n} 张, DB={db_kb}KB"
 
-                customer_rep = await _run_agent_with_retry(
-                    slug=slug,
-                    label=f"黑盒客户 R{uat_round}",
-                    build_agent_coro=lambda _inner_att, p=customer_prompt, att=c1_attempt: agent(
-                        p,
-                        schema=CUSTOMER_SCHEMA,
-                        role=f"黑盒客户 R{uat_round} · {slug}" + (f" (重试#{att})" if att > 1 else ""),
-                        type_name="self",
-                    ),
-                    timeout_seconds=customer_timeout_seconds,
-                    max_attempts=1,  # Outer loop restarts clean workbench + empty DB per retry!
-                    backoff_seconds=retry_backoff_seconds,
-                    heartbeat_seconds=heartbeat_seconds,
-                    idle_watch_paths=[tmp_uat_dir, screenshot_dir],
-                    idle_timeout_seconds=customer_idle_timeout_seconds,
-                    idle_grace_seconds=240,
-                    progress_probe=_shot_probe,
-                )
-                log(
-                    f"[{slug}] Round {uat_round} 黑盒客户裁决：{customer_rep['verdict']} "
-                    f"(P0={len(customer_rep['p0_defects'])}, P1={len(customer_rep['p1_defects'])}, P2={len(customer_rep['p2_defects'])})"
-                )
+                        c_rep = await _run_agent_with_retry(
+                            slug=slug,
+                            label=f"黑盒客户 R{uat_round}" + (" (增量补测)" if is_incremental_round else ""),
+                            build_agent_coro=lambda _inner_att, p=customer_prompt, att=c1_attempt: agent(
+                                p,
+                                schema=CUSTOMER_SCHEMA,
+                                role=f"黑盒客户 R{uat_round} · {slug}" + (f" (重试#{att})" if att > 1 else ""),
+                                type_name="self",
+                                **_agent_model_kw(customer_model),
+                            ),
+                            timeout_seconds=customer_timeout_seconds,
+                            max_attempts=1,  # Outer loop restarts clean workbench per retry!
+                            backoff_seconds=retry_backoff_seconds,
+                            heartbeat_seconds=heartbeat_seconds,
+                            idle_watch_paths=[tmp_uat_dir, screenshot_dir],
+                            idle_timeout_seconds=customer_idle_timeout_seconds,
+                            idle_grace_seconds=180,
+                            progress_probe=_shot_probe,
+                        )
+                        log(
+                            f"[{slug}] Round {uat_round} 黑盒客户裁决：{c_rep['verdict']} "
+                            f"(P0={len(c_rep['p0_defects'])}, P1={len(c_rep['p1_defects'])}, P2={len(c_rep['p2_defects'])})"
+                        )
 
-                xray = await _run_persisted_xray(python_bin, repo_root, runtime_file, db_path)
-                cov = xray.get("coverage") or {}
-                log(
-                    f"[{slug}] Round {uat_round} X-Ray：{xray.get('verdict')} "
-                    f"(动作覆盖={cov.get('covered_action_count', 0)}/{cov.get('declared_action_count', 0)}, "
-                    f"死信={cov.get('outbox_failure_count', 0)}, 对账差额={cov.get('homomorphism_mismatch_count', 0)})"
-                )
-                break
-            except Exception as exc:
-                last_c1_err = exc
-                log(
-                    f"[{slug}] ⚠️ Round {uat_round} 黑盒客户第 {c1_attempt}/{agent_retries} 次尝试中断（已销毁脏沙箱，准备重启洁净空库重试）：{exc}"
-                )
-                if c1_attempt < agent_retries:
-                    await asyncio.sleep(min(60, retry_backoff_seconds * c1_attempt))
-            finally:
-                await _stop_workbench(wb_proc, wb_drain)
-                shutil.rmtree(tmp_uat_dir, ignore_errors=True)
+                        # Stop workbench FIRST so SQLite WAL flushes & closes cleanly before X-Ray and DB snapshot copy!
+                        await _stop_workbench(wb_proc, wb_drain)
+                        wb_proc = None
+                        wb_drain = None
 
-        if customer_rep is None or xray is None:
-            return {
-                "slug": slug,
-                "industry_name": industry_name,
-                "status": "STAGE_C_CUSTOMER_RETRY_EXHAUSTED",
-                "round": uat_round,
-                "error": str(last_c1_err),
-                "round_history": round_history,
+                        xr = await _run_persisted_xray(python_bin, repo_root, runtime_file, db_path)
+                        cov_i = xr.get("coverage") or {}
+                        log(
+                            f"[{slug}] Round {uat_round} X-Ray：{xr.get('verdict')} "
+                            f"(动作覆盖={cov_i.get('covered_action_count', 0)}/{cov_i.get('declared_action_count', 0)}, "
+                            f"死信={cov_i.get('outbox_failure_count', 0)}, 对账差额={cov_i.get('homomorphism_mismatch_count', 0)})"
+                        )
+                        if incremental_backfill and c_rep["verdict"] == "PASS" and xr.get("verdict") == "CORROBORATED":
+                            snap_dir = Path(tempfile.mkdtemp(prefix=f"oo_distill_carry_{slug}_r{uat_round}_"))
+                            for f in tmp_uat_dir.iterdir():
+                                if f.is_file():
+                                    shutil.copy2(f, snap_dir / f.name)
+                            keep_for_snapshot = True
+                        break
+                    except Exception as exc:
+                        err_out = exc
+                        last_c1_err = exc
+                        log(
+                            f"[{slug}] ⚠️ Round {uat_round} 黑盒客户第 {c1_attempt}/{agent_retries} 次尝试中断（已销毁脏沙箱，准备重启重试）：{exc}"
+                        )
+                        if c1_attempt < agent_retries:
+                            await asyncio.sleep(min(60, retry_backoff_seconds * c1_attempt))
+                    finally:
+                        if wb_proc is not None or wb_drain is not None:
+                            await _stop_workbench(wb_proc, wb_drain)
+                        shutil.rmtree(tmp_uat_dir, ignore_errors=True)
+                        if not keep_for_snapshot and snap_dir is not None:
+                            shutil.rmtree(snap_dir, ignore_errors=True)
+                            snap_dir = None
+
+                return c_rep, xr, snap_dir, err_out
+
+            if browser_sem is not None:
+                async with browser_sem:
+                    customer_rep, xray, round_snapshot_dir, last_c1_err = await _run_browser_slot()
+            else:
+                customer_rep, xray, round_snapshot_dir, last_c1_err = await _run_browser_slot()
+
+            if customer_rep is None or xray is None:
+                if round_snapshot_dir is not None:
+                    shutil.rmtree(round_snapshot_dir, ignore_errors=True)
+                return {
+                    "slug": slug,
+                    "industry_name": industry_name,
+                    "status": "STAGE_C_CUSTOMER_RETRY_EXHAUSTED",
+                    "round": uat_round,
+                    "error": str(last_c1_err),
+                    "round_history": round_history,
+                }
+            cov = xray.get("coverage") or {}
+
+            # --- C3. Independent Read-Only Blind-Spot Meta-Auditor ---
+            round_shots = [str(p) for p in (customer_rep.get("screenshot_paths") or []) if str(p).strip()]
+            if is_incremental_round and verified_prev_shots:
+                shots = list(dict.fromkeys([*verified_prev_shots, *round_shots]))
+            else:
+                shots = round_shots
+            shots_md = "\n".join(f"{i + 1}. `{p}`" for i, p in enumerate(shots)) or "（客户未提供任何截图路径 — 视为感官证据缺失！）"
+            xray_digest = {
+                "verdict": xray.get("verdict"),
+                "passed": xray.get("passed"),
+                "incremental_backfill_round": is_incremental_round,
+                "action_coverage_ratio": cov.get("action_coverage_ratio"),
+                "covered_action_count": cov.get("covered_action_count"),
+                "declared_action_count": cov.get("declared_action_count"),
+                "transition_coverage_ratio": cov.get("transition_coverage_ratio"),
+                "outbox_failure_count": cov.get("outbox_failure_count"),
+                "homomorphism_mismatch_count": cov.get("homomorphism_mismatch_count"),
+                "work_item_branches": cov.get("work_item_branches"),
+                "dead_end_states": cov.get("dead_end_states"),
+                "business_gap_hints": (cov.get("business_gap_hints") or [])[:12],
             }
-        cov = xray.get("coverage") or {}
-
-        # --- C3. Independent Read-Only Blind-Spot Meta-Auditor ---
-        shots = [str(p) for p in (customer_rep.get("screenshot_paths") or []) if str(p).strip()]
-        shots_md = "\n".join(f"{i + 1}. `{p}`" for i, p in enumerate(shots)) or "（客户未提供任何截图路径 — 视为感官证据缺失！）"
-        xray_digest = {
-            "verdict": xray.get("verdict"),
-            "passed": xray.get("passed"),
-            "action_coverage_ratio": cov.get("action_coverage_ratio"),
-            "covered_action_count": cov.get("covered_action_count"),
-            "declared_action_count": cov.get("declared_action_count"),
-            "transition_coverage_ratio": cov.get("transition_coverage_ratio"),
-            "outbox_failure_count": cov.get("outbox_failure_count"),
-            "homomorphism_mismatch_count": cov.get("homomorphism_mismatch_count"),
-            "work_item_branches": cov.get("work_item_branches"),
-            "dead_end_states": cov.get("dead_end_states"),
-            "business_gap_hints": (cov.get("business_gap_hints") or [])[:12],
-        }
-        _save_workflow_state(
-            state_file,
-            {
-                "slug": slug,
-                "stage": f"STAGE_C_R{uat_round}_CUSTOMER_AND_XRAY_DONE",
-                "customer_report": customer_rep,
-                "xray_digest": xray_digest,
-                "screenshots": shots,
-                "round_history": round_history,
-            },
-        )
-        auditor_prompt = f"""你是独立只读的「盲区质询官（Blind-Spot Meta-Auditor）」，负责对「{industry_name}」第 {uat_round}/{max_uat_rounds} 轮真实浏览器黑盒验收执行客观终审。
+            _save_workflow_state(
+                state_file,
+                {
+                    "slug": slug,
+                    "stage": f"STAGE_C_R{uat_round}_CUSTOMER_AND_XRAY_DONE",
+                    "customer_report": customer_rep,
+                    "xray_digest": xray_digest,
+                    "screenshots": shots,
+                    "round_history": round_history,
+                },
+            )
+            auditor_prompt = f"""你是独立只读的「盲区质询官（Blind-Spot Meta-Auditor）」，负责对「{industry_name}」第 {uat_round}/{max_uat_rounds} 轮真实浏览器黑盒验收执行客观终审。
 
 【不可逾越的纪律】
-1. 严格只读：严禁查看或搜索任何业务源码文件，你只能审阅下方 X 光底片、黑盒客户报告与全部实景截图。
+1. 严格只读：严禁查看或搜索任何业务源码文件，你只能审阅下方 Stage B 机器验真摘要、Stage C 持久化账本 X 光底片、黑盒客户报告与全部实景截图。
 2. 必须亲自使用 `read_file` 逐张目视核验全部截图，严禁只看文字放水。
-3. 核查四问：① 覆盖面漏没漏（特别核对政策法定红线是否在决策环节真正强校验、跨人隔离与负向退回是否测透、双世界对账是否 0 差额）；② 感官对不对（排版、时区、英文黑话、脱敏与原始数据零泄露、公开台、深色模式）；③ 证据实不实（截图与 X 光和客户口头声明是否一一印证）；④ 若有盲区或硬伤必须给 `VETO_BACKFILL`，并将未覆高危场景翻译为 1～3 条纯中文业务线索（严禁含源码标识符）。
+3. **动静分工审理原则（防止无意义刷点击返工）**：
+   - 全量细粒度动作/状态/越权分支覆盖已由下方「Stage B 确定性 OSDK 单测 + 差分证伪 + BFS」完成机器证明；
+   - **严禁**仅仅因为浏览器实操未逐一点击全部 30~50 个细枝末节动作而 `VETO_BACKFILL`！
+   - 只要满足：① 黄金业务主链端到端通畅落账；② 法定红线与至少 1 条逆向/异常分支亲手实测有效拦截；③ 若存在外部收件箱/公开台，跨人隔离与脱敏零泄露均有实景图印证；④ 深色沙盘实景可读且正式库零污染；⑤ 持久化账本 X 光 `CORROBORATED`（外发 0 死信、双世界对账 0 差额）；⑥ 全部截图零 P0/P1 感官硬伤（无严重排版错乱、无关键英文黑话泄露、无敏感明文泄露）——请果断签发 **`SIGN_OFF`**！
+   - 反之，若发现任何真实 P0/P1 业务/安全/感官硬伤或上述 6 项核心实景证据缺失，必须坚决给 `VETO_BACKFILL`，并输出 1～3 条纯中文业务补测线索（严禁含源码标识符）。
 
-【一、持久化账本 X 光与双世界外部对账摘要】
+【〇、Stage B 确定性 OSDK 与全量自动化测试门禁证明】
+```json
+{json.dumps(stage_b_digest, ensure_ascii=False, indent=2)}
+```
+
+【一、Stage C 真实浏览器持久化账本 X 光与双世界外部对账摘要】
 ```json
 {json.dumps(xray_digest, ensure_ascii=False, indent=2)}
 ```
@@ -934,95 +1196,101 @@ async def run_single_industry(item: dict[str, Any], cfg: dict[str, Any]) -> dict
 【三、全部实景全窗口截图路径（必须逐张 read_file 查看）】
 {shots_md}
 """
-        auditor_rep = await _run_agent_with_retry(
-            slug=slug,
-            label=f"盲区质询官 R{uat_round}",
-            build_agent_coro=lambda att, p=auditor_prompt: agent(
-                p,
-                schema=AUDITOR_SCHEMA,
-                role=f"盲区质询官 R{uat_round} · {slug}" + (f" (重试#{att})" if att > 1 else ""),
-                type_name="research",
-            ),
-            timeout_seconds=auditor_timeout_seconds,
-            max_attempts=agent_retries,
-            backoff_seconds=retry_backoff_seconds,
-            heartbeat_seconds=heartbeat_seconds,
-        )
-        log(f"[{slug}] Round {uat_round} Meta-Auditor 裁决：{auditor_rep['verdict']}")
+            auditor_rep = await _run_agent_with_retry(
+                slug=slug,
+                label=f"盲区质询官 R{uat_round}",
+                build_agent_coro=lambda att, p=auditor_prompt: agent(
+                    p,
+                    schema=AUDITOR_SCHEMA,
+                    role=f"盲区质询官 R{uat_round} · {slug}" + (f" (重试#{att})" if att > 1 else ""),
+                    type_name="research",
+                    **_agent_model_kw(auditor_model),
+                ),
+                timeout_seconds=auditor_timeout_seconds,
+                max_attempts=agent_retries,
+                backoff_seconds=retry_backoff_seconds,
+                heartbeat_seconds=heartbeat_seconds,
+            )
+            log(f"[{slug}] Round {uat_round} Meta-Auditor 裁决：{auditor_rep['verdict']}")
 
-        round_rec = {
-            "round": uat_round,
-            "customer_verdict": customer_rep["verdict"],
-            "p0_count": len(customer_rep["p0_defects"]),
-            "p1_count": len(customer_rep["p1_defects"]),
-            "p2_count": len(customer_rep["p2_defects"]),
-            "xray_verdict": xray.get("verdict"),
-            "action_coverage": cov.get("action_coverage_ratio"),
-            "outbox_failures": cov.get("outbox_failure_count"),
-            "homomorphism_mismatches": cov.get("homomorphism_mismatch_count"),
-            "auditor_verdict": auditor_rep["verdict"],
-            "screenshots": shots,
-        }
-        round_history.append(round_rec)
-        _save_workflow_state(
-            state_file,
-            {
-                "slug": slug,
-                "stage": f"STAGE_C_R{uat_round}_AUDITED",
-                "round_history": round_history,
-                "last_auditor_verdict": auditor_rep["verdict"],
-                "backfill_clues": list(auditor_rep.get("backfill_clues") or []),
-            },
-        )
-
-        # Hard coded exit gate — zero self-approval possible!
-        all_green = (
-            auditor_rep["verdict"] == "SIGN_OFF"
-            and customer_rep["verdict"] == "PASS"
-            and len(customer_rep["p0_defects"]) == 0
-            and len(customer_rep["p1_defects"]) == 0
-            and xray.get("verdict") == "CORROBORATED"
-            and int(cov.get("outbox_failure_count") or 0) == 0
-            and int(cov.get("homomorphism_mismatch_count") or 0) == 0
-        )
-        if all_green:
-            return {
-                "slug": slug,
-                "industry_name": industry_name,
-                "status": "SIGN_OFF",
-                "rounds_used": uat_round,
-                "domain_file": str(domain_file),
-                "runtime_file": str(runtime_file),
-                "final_xray": xray_digest,
-                "final_customer_summary": customer_rep["willing_to_launch_summary"],
-                "remaining_p2": customer_rep["p2_defects"],
-                "ratchet_suggestions": auditor_rep["ratchet_suggestions"],
+            round_rec = {
+                "round": uat_round,
+                "incremental_backfill": is_incremental_round,
+                "customer_verdict": customer_rep["verdict"],
+                "p0_count": len(customer_rep["p0_defects"]),
+                "p1_count": len(customer_rep["p1_defects"]),
+                "p2_count": len(customer_rep["p2_defects"]),
+                "xray_verdict": xray.get("verdict"),
+                "action_coverage": cov.get("action_coverage_ratio"),
+                "outbox_failures": cov.get("outbox_failure_count"),
+                "homomorphism_mismatches": cov.get("homomorphism_mismatch_count"),
+                "auditor_verdict": auditor_rep["verdict"],
                 "screenshots": shots,
-                "round_history": round_history,
             }
+            round_history.append(round_rec)
+            _save_workflow_state(
+                state_file,
+                {
+                    "slug": slug,
+                    "stage": f"STAGE_C_R{uat_round}_AUDITED",
+                    "round_history": round_history,
+                    "last_auditor_verdict": auditor_rep["verdict"],
+                    "backfill_clues": list(auditor_rep.get("backfill_clues") or []),
+                },
+            )
 
-        if uat_round >= max_uat_rounds:
-            return {
-                "slug": slug,
-                "industry_name": industry_name,
-                "status": "MAX_ROUNDS_EXCEEDED",
-                "rounds_used": uat_round,
-                "domain_file": str(domain_file),
-                "runtime_file": str(runtime_file),
-                "last_customer_report": customer_rep,
-                "last_auditor_report": auditor_rep,
-                "last_xray": xray_digest,
-                "round_history": round_history,
-            }
+            # Hard coded exit gate — zero self-approval possible!
+            all_green = (
+                auditor_rep["verdict"] == "SIGN_OFF"
+                and customer_rep["verdict"] == "PASS"
+                and len(customer_rep["p0_defects"]) == 0
+                and len(customer_rep["p1_defects"]) == 0
+                and xray.get("verdict") == "CORROBORATED"
+                and int(cov.get("outbox_failure_count") or 0) == 0
+                and int(cov.get("homomorphism_mismatch_count") or 0) == 0
+            )
+            if all_green:
+                if round_snapshot_dir is not None:
+                    shutil.rmtree(round_snapshot_dir, ignore_errors=True)
+                return {
+                    "slug": slug,
+                    "industry_name": industry_name,
+                    "status": "SIGN_OFF",
+                    "rounds_used": uat_round,
+                    "domain_file": str(domain_file),
+                    "runtime_file": str(runtime_file),
+                    "final_xray": xray_digest,
+                    "final_customer_summary": customer_rep["willing_to_launch_summary"],
+                    "remaining_p2": customer_rep["p2_defects"],
+                    "ratchet_suggestions": auditor_rep["ratchet_suggestions"],
+                    "screenshots": shots,
+                    "round_history": round_history,
+                }
 
-        # --- C4. Scoped Repair & Double Meta-Ratchet Agent (Platform Fuse Active) ---
-        fixer_prompt = f"""你是 OpenOntology v4 缺陷修复与棘轮回归工程师，负责修复「{industry_name}」（slug={slug}）第 {uat_round} 轮真实浏览器黑盒验收与 Meta-Auditor 暴露的全部 P0/P1 问题与盲区。
+            if uat_round >= max_uat_rounds:
+                if round_snapshot_dir is not None:
+                    shutil.rmtree(round_snapshot_dir, ignore_errors=True)
+                return {
+                    "slug": slug,
+                    "industry_name": industry_name,
+                    "status": "MAX_ROUNDS_EXCEEDED",
+                    "rounds_used": uat_round,
+                    "domain_file": str(domain_file),
+                    "runtime_file": str(runtime_file),
+                    "last_customer_report": customer_rep,
+                    "last_auditor_report": auditor_rep,
+                    "last_xray": xray_digest,
+                    "round_history": round_history,
+                }
+
+            # --- C4. Scoped Repair & Double Meta-Ratchet Agent (Platform Fuse Active) ---
+            fixer_prompt = f"""你是 OpenOntology v4 缺陷修复与棘轮回归工程师，负责修复「{industry_name}」（slug={slug}）第 {uat_round} 轮真实浏览器黑盒验收与 Meta-Auditor 暴露的全部 P0/P1 问题与盲区。
 
 【不可逾越的防爆炸护栏】
 - 只允许修改 `{output_dir}` 下的 `domain/`、`runtime/` 与 `tests/` 文件；
 - **绝对禁止修改 `{repo_root / "openontology"}` 或 `{repo_root / "plugins"}` 任何平台底座文件**！如果你定位到根因位于平台底座（内核/MCP/前端卡片框架），请不要改动底座文件，直接返回 `escalated_platform_defect=true` 并详述根因位置与复现步骤。
 - 每修复 1 个真实缺陷，必须在 `{tests_dir}` 下补充至少 1 条永久确定性回归单测（Double Meta-Ratchet），并执行 `{python_bin} -m pytest -v {tests_dir} {repo_root / "tests/test_architecture_boundaries.py"}` 验证 100% 全绿。
-- 若本轮客户零 P0/P1 且核查确认业务模型/运行态并无代码缺陷、Meta-Auditor 否决仅源于浏览器验收覆盖面补测（未点到某分支或漏截图），请勿做无意义代码改动，可按需补全单测后直接返回 `fixed=true, files_modified=[]`，交由下一轮黑盒客户按补测线索重测。
+- 若本轮客户零 P0/P1 且核查确认业务模型/运行态并无代码缺陷、Meta-Auditor 否决仅源于浏览器验收覆盖面补测（未点到某分支或漏截图），请勿做无意义代码改动，直接返回 `fixed=true, files_modified=[]`——工作流将自动保留本轮业务数据库开启 2~3 分钟增量补测，无需重头点表单！
 
 【第 {uat_round} 轮黑盒客户报告】
 ```json
@@ -1039,75 +1307,119 @@ async def run_single_industry(item: dict[str, Any], cfg: dict[str, Any]) -> dict
 {json.dumps(xray_digest, ensure_ascii=False, indent=2)}
 ```
 """
-        fixer_rep = await _run_agent_with_retry(
-            slug=slug,
-            label=f"根因修复与棘轮 R{uat_round}",
-            build_agent_coro=lambda att, p=fixer_prompt: agent(
-                p,
-                schema=FIXER_SCHEMA,
-                role=f"根因修复与棘轮 R{uat_round} · {slug}" + (f" (重试#{att})" if att > 1 else ""),
-                type_name="self",
-            ),
-            timeout_seconds=fixer_timeout_seconds,
-            max_attempts=agent_retries,
-            backoff_seconds=retry_backoff_seconds,
-            heartbeat_seconds=heartbeat_seconds,
-        )
-        log(f"[{slug}] Round {uat_round} 修复完成：{fixer_rep.get('summary', '')}")
-        if fixer_rep.get("escalated_platform_defect"):
-            return {
-                "slug": slug,
-                "industry_name": industry_name,
-                "status": "PLATFORM_DEFECT_ESCALATION",
-                "round": uat_round,
-                "platform_defect_detail": fixer_rep.get("platform_defect_detail", ""),
-                "round_history": round_history,
-            }
-
-        post_fix_gate = await _run_deterministic_gate_check(python_bin, repo_root, domain_file, runtime_file, tests_dir)
-        if not post_fix_gate.get("ok"):
-            fixer_heal_prompt = (
-                f"修复后确定性门禁未通过，请仅在 `{output_dir}` 内修通以下门禁项并重跑 pytest 全绿：\n"
-                f"{json.dumps(post_fix_gate, ensure_ascii=False, indent=2)}"
-            )
-            fixer_heal = await _run_agent_with_retry(
+            before_tree_hashes = _snapshot_tree_hashes(output_dir)
+            fixer_rep = await _run_agent_with_retry(
                 slug=slug,
-                label=f"修复门禁补修 R{uat_round}",
-                build_agent_coro=lambda att, p=fixer_heal_prompt: agent(
+                label=f"根因修复与棘轮 R{uat_round}",
+                build_agent_coro=lambda att, p=fixer_prompt: agent(
                     p,
                     schema=FIXER_SCHEMA,
-                    role=f"修复补修 R{uat_round} · {slug}" + (f" (重试#{att})" if att > 1 else ""),
+                    role=f"根因修复与棘轮 R{uat_round} · {slug}" + (f" (重试#{att})" if att > 1 else ""),
                     type_name="self",
+                    **_agent_model_kw(fixer_model),
                 ),
                 timeout_seconds=fixer_timeout_seconds,
                 max_attempts=agent_retries,
                 backoff_seconds=retry_backoff_seconds,
                 heartbeat_seconds=heartbeat_seconds,
             )
-            if fixer_heal.get("escalated_platform_defect"):
+            after_tree_hashes = _snapshot_tree_hashes(output_dir)
+            actual_changed_files = _diff_tree_hashes(before_tree_hashes, after_tree_hashes)
+            log(f"[{slug}] Round {uat_round} 修复完成：{fixer_rep.get('summary', '')}")
+            if fixer_rep.get("escalated_platform_defect"):
+                if round_snapshot_dir is not None:
+                    shutil.rmtree(round_snapshot_dir, ignore_errors=True)
                 return {
                     "slug": slug,
                     "industry_name": industry_name,
                     "status": "PLATFORM_DEFECT_ESCALATION",
                     "round": uat_round,
-                    "platform_defect_detail": fixer_heal.get("platform_defect_detail", ""),
+                    "platform_defect_detail": fixer_rep.get("platform_defect_detail", ""),
                     "round_history": round_history,
                 }
-            post_fix_gate = await _run_deterministic_gate_check(
-                python_bin, repo_root, domain_file, runtime_file, tests_dir
-            )
-            if not post_fix_gate.get("ok"):
-                return {
-                    "slug": slug,
-                    "industry_name": industry_name,
-                    "status": "POST_FIX_GATE_FAILED",
-                    "round": uat_round,
-                    "gate_report": post_fix_gate,
-                    "round_history": round_history,
-                }
-        backfill_clues = list(auditor_rep.get("backfill_clues") or [])
 
-    return {"slug": slug, "status": "UNEXPECTED_EXIT", "round_history": round_history}
+            reported_modified = [str(f).strip() for f in (fixer_rep.get("files_modified") or []) if str(f).strip()]
+            if actual_changed_files and not reported_modified:
+                log(
+                    f"[{slug}] ⚠️ Round {uat_round} 检测到真实文件变更 {actual_changed_files}"
+                    "（Fixer 未在 files_modified 申报），强制禁用增量快照并重跑确定性门禁！"
+                )
+            modified_files = sorted(set(reported_modified) | set(actual_changed_files))
+            pure_backfill_no_code_change = (
+                incremental_backfill
+                and not actual_changed_files
+                and not modified_files
+                and customer_rep["verdict"] == "PASS"
+                and len(customer_rep["p0_defects"]) == 0
+                and len(customer_rep["p1_defects"]) == 0
+                and xray.get("verdict") == "CORROBORATED"
+                and round_snapshot_dir is not None
+            )
+
+            if pure_backfill_no_code_change:
+                # Zero code modifications: retain verified DB + screenshots for rapid incremental backfill next round!
+                if carryover_dir is not None:
+                    shutil.rmtree(carryover_dir, ignore_errors=True)
+                carryover_dir = round_snapshot_dir
+                verified_prev_shots = list(shots)
+                log(f"[{slug}] Round {uat_round} 零代码改动，已启用增量补测快照（下轮跳过重建直接补测盲区）！")
+            else:
+                # Any code fix or P0/P1 failure ALWAYS resets to 100% clean empty DB!
+                if round_snapshot_dir is not None:
+                    shutil.rmtree(round_snapshot_dir, ignore_errors=True)
+                if carryover_dir is not None:
+                    shutil.rmtree(carryover_dir, ignore_errors=True)
+                    carryover_dir = None
+                verified_prev_shots = []
+
+                post_fix_gate = await _run_deterministic_gate_check(python_bin, repo_root, domain_file, runtime_file, tests_dir)
+                if not post_fix_gate.get("ok"):
+                    fixer_heal_prompt = (
+                        f"修复后确定性门禁未通过，请仅在 `{output_dir}` 内修通以下门禁项并重跑 pytest 全绿：\n"
+                        f"{json.dumps(post_fix_gate, ensure_ascii=False, indent=2)}"
+                    )
+                    fixer_heal = await _run_agent_with_retry(
+                        slug=slug,
+                        label=f"修复门禁补修 R{uat_round}",
+                        build_agent_coro=lambda att, p=fixer_heal_prompt: agent(
+                            p,
+                            schema=FIXER_SCHEMA,
+                            role=f"修复补修 R{uat_round} · {slug}" + (f" (重试#{att})" if att > 1 else ""),
+                            type_name="self",
+                            **_agent_model_kw(fixer_model),
+                        ),
+                        timeout_seconds=fixer_timeout_seconds,
+                        max_attempts=agent_retries,
+                        backoff_seconds=retry_backoff_seconds,
+                        heartbeat_seconds=heartbeat_seconds,
+                    )
+                    if fixer_heal.get("escalated_platform_defect"):
+                        return {
+                            "slug": slug,
+                            "industry_name": industry_name,
+                            "status": "PLATFORM_DEFECT_ESCALATION",
+                            "round": uat_round,
+                            "platform_defect_detail": fixer_heal.get("platform_defect_detail", ""),
+                            "round_history": round_history,
+                        }
+                    post_fix_gate = await _run_deterministic_gate_check(
+                        python_bin, repo_root, domain_file, runtime_file, tests_dir
+                    )
+                    if not post_fix_gate.get("ok"):
+                        return {
+                            "slug": slug,
+                            "industry_name": industry_name,
+                            "status": "POST_FIX_GATE_FAILED",
+                            "round": uat_round,
+                            "gate_report": post_fix_gate,
+                            "round_history": round_history,
+                        }
+            backfill_clues = list(auditor_rep.get("backfill_clues") or [])
+
+        return {"slug": slug, "status": "UNEXPECTED_EXIT", "round_history": round_history}
+    finally:
+        if carryover_dir is not None:
+            shutil.rmtree(carryover_dir, ignore_errors=True)
 
 
 # =====================================================================
@@ -1131,11 +1443,37 @@ async def main() -> dict[str, Any]:
     else:
         raise ValueError("Args must provide either 'slug' (single industry) or non-empty 'industries' list.")
 
-    log(f"oo-distill workflow 启动：共 {len(items)} 个行业，mode={cfg.get('mode', 'full_uat')}")
+    browser_backend, max_browser_conc = _resolve_browser_execution(cfg, len(items))
+    effective_stage_a_workers = _resolve_stage_a_workers(cfg, len(items))
+    uat_cfg = _resolve_uat_profile(cfg)
+    browser_sem = asyncio.Semaphore(max_browser_conc)
+    log(
+        f"oo-distill workflow 启动：共 {len(items)} 个行业，mode={cfg.get('mode', 'full_uat')}，"
+        f"uat_profile={uat_cfg['uat_profile']}，stage_a_workers={effective_stage_a_workers}，"
+        f"customer_model={uat_cfg['customer_model']}，browser={browser_backend} (concurrency={max_browser_conc})，"
+        f"incremental_backfill={cfg.get('incremental_backfill', True)}"
+    )
     if len(items) == 1:
-        results = [await run_single_industry(items[0], cfg)]
+        results = [
+            await run_single_industry(
+                items[0],
+                cfg,
+                browser_sem=browser_sem,
+                industry_count=1,
+                browser_backend=browser_backend,
+            )
+        ]
     else:
-        results = await parallel(items, lambda it: run_single_industry(it, cfg))
+        results = await parallel(
+            items,
+            lambda it: run_single_industry(
+                it,
+                cfg,
+                browser_sem=browser_sem,
+                industry_count=len(items),
+                browser_backend=browser_backend,
+            ),
+        )
 
     summary = {
         "total_industries": len(results),

@@ -738,3 +738,356 @@ ACCEPTANCE_STEPS = [
     assert results[0].scenario_verified is True
     assert results[0].seed_steps_executed == 2
     assert results[0].policy_overrides_applied == {"min_limit": 5}
+
+
+def test_four_channel_prober_parallel_speedup_and_deterministic_order() -> None:
+    """Stage 1A parallel 4-channel probing delivers real wall-clock speedup and preserves channel order."""
+    import time
+
+    class _SlowRouter:
+        def complete_model(self, slot: str, schema: Any, **kwargs: Any) -> Any:
+            time.sleep(0.12)
+            return schema.model_validate(
+                {
+                    "scenarios": [
+                        {
+                            "scenario_id": f"s_{i}",
+                            "channel": "conservation",
+                            "title": f"S{i}",
+                            "persona": "Ops",
+                            "narrative": "Detail",
+                            "expected_outcome": "OK",
+                        }
+                        for i in range(3)
+                    ],
+                    "rule_candidates": [
+                        {"rule_id": "r_1", "statement": "Inv", "source_channel": "conservation"}
+                    ],
+                }
+            )
+
+    prober = FourChannelProber(_SlowRouter())  # type: ignore[arg-type]
+    spec = IndustrySpec(slug="speed_demo", industry_name="提速演示", description="测试")
+    plan = StratificationPlan(
+        slug="speed_demo",
+        collapsed_context="CN",
+        jurisdiction="CN",
+        operating_model="B2B",
+        primary_domain_focus="核心域",
+    )
+
+    t0 = time.perf_counter()
+    tr1, dv1, r1 = prober.probe_all(spec, plan, per_channel_count=3, max_workers=1)
+    dt_serial = time.perf_counter() - t0
+
+    t1 = time.perf_counter()
+    tr4, dv4, r4 = prober.probe_all(spec, plan, per_channel_count=3, max_workers=4)
+    dt_parallel = time.perf_counter() - t1
+
+    assert [s.channel for s in dv1] == ["conservation", "fraud_abuse", "temporal_partial", "regulatory_anchor"]
+    assert [s.channel for s in dv4] == [s.channel for s in dv1]
+    assert len(tr4) == len(tr1) == 8
+    assert len(r4) == len(r1) == 4
+    assert dt_parallel < dt_serial * 0.55, f"Expected >=1.8x speedup, got serial={dt_serial:.3f}s vs parallel={dt_parallel:.3f}s"
+
+
+def test_orm_compiler_and_runtime_thread_safety_under_parallel_init() -> None:
+    """Concurrent OntologyRuntime init across 8 threads must not race inside SQLAlchemy _RUNTIME_REGISTRY."""
+    from concurrent.futures import ThreadPoolExecutor
+    from openontology import Actor, Entity, Ontology, Role, Service, TxContext, field, op
+    from openontology.runtime.engine import OntologyRuntime
+
+    onto = Ontology("thread_safe_orm_demo")
+
+    @onto.entity(kind="document")
+    class OrderDoc(Entity):
+        order_id: str = field(primary_key=True, auto_generate=True, id_prefix="ORD-")
+        amount: int = field(default=10)
+
+    @onto.role
+    class Clerk(Role):
+        allowed_actions = ("OrderSvc.create",)
+
+    @onto.service
+    class OrderSvc(Service):
+        @op(readonly=False, roles=("Clerk", "admin"))
+        def create(self, tx: TxContext, *, amount: int) -> dict:
+            oid = tx.generate_id(OrderDoc)
+            tx.add(OrderDoc(order_id=oid, amount=amount))
+            return {"order_id": oid, "amount": amount}
+
+    def _worker(idx: int) -> int:
+        rt = OntologyRuntime(onto, db_url="sqlite:///:memory:", auto_dispatch=False)
+        try:
+            sdk = rt.osdk(Actor(actor_id=f"u:{idx}", role="Clerk"))
+            res = sdk.actions.invoke("OrderSvc.create", amount=idx + 1)
+            return int(res.return_value["amount"])
+        finally:
+            rt.close()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outs = list(pool.map(_worker, range(8)))
+    assert outs == [1, 2, 3, 4, 5, 6, 7, 8]
+
+
+def test_stage_a_pipeline_parallel_stages_speedup(tmp_path: Path) -> None:
+    """Pipeline max_workers=4 parallelizes Stage 1A+1B, Stage 3A+3B, and Stage 4A+4B cleanly."""
+    import time
+
+    valid_domain_code = '''from __future__ import annotations
+from typing import ClassVar
+from openontology import Entity, Ontology, Role, Service, TxContext, field, op, sop
+
+demo_fast = Ontology("demo_fast", description="并发测试域")
+
+@demo_fast.entity(kind="document")
+class Case(Entity):
+    case_id: str = field(primary_key=True, auto_generate=True, id_prefix="C-")
+    status: str = field(default="OPEN", choices=("OPEN", "DONE"), choice_labels={"OPEN": "待办", "DONE": "已结"})
+    __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {"OPEN": ("DONE",), "DONE": ()}
+    __state_labels__: ClassVar[dict[str, str]] = {"OPEN": "待办", "DONE": "已结"}
+
+@demo_fast.role
+class Officer(Role):
+    allowed_actions: ClassVar[tuple[str, ...]] = ("CaseSvc.open_case", "CaseSvc.finish_case")
+
+    @sop(trigger="受理并办结案件")
+    def guide(self) -> str:
+        """1. 核验材料后先立案登记；2. 完成实质审查后推进办结归档。"""
+        return "先立案后结案"
+
+@demo_fast.service
+class CaseSvc(Service):
+    @op(readonly=False, roles=("Officer", "admin"))
+    def open_case(self, tx: TxContext) -> dict:
+        cid = tx.generate_id(Case)
+        tx.add(Case(case_id=cid))
+        return {"case_id": cid}
+
+    @op(readonly=False, roles=("Officer", "admin"))
+    def finish_case(self, tx: TxContext, *, case_id: str) -> dict:
+        c = tx.require(Case, case_id)
+        c.status = "DONE"
+        return {"case_id": c.case_id, "status": c.status}
+'''
+
+    class _DummyRouter:
+        usage_totals = {"prompt_tokens": 100, "completion_tokens": 50, "calls": 1}
+        endpoints = {
+            "generator": type("E", (), {"model": "mock-fast"})(),
+            "simulator": type("E", (), {"model": "mock-fast"})(),
+            "red_team": type("E", (), {"model": "mock-pro"})(),
+            "blind_judge": type("E", (), {"model": "mock-pro"})(),
+        }
+
+        def model_summary(self) -> dict[str, str]:
+            return {k: v.model for k, v in self.endpoints.items()}
+
+    def _run_with_workers(workers: int, out_dir: Path) -> tuple[float, Any]:
+        pipe = OntologyDistillationPipeline(
+            router=_DummyRouter(),  # type: ignore[arg-type]
+            max_rounds=1,
+            max_workers=workers,
+            on_progress=lambda _: None,
+        )
+        plan = StratificationPlan(
+            slug="demo_fast", collapsed_context="CN", jurisdiction="CN",
+            operating_model="B2B", primary_domain_focus="core",
+        )
+        sc_dev = [ProbedScenario(scenario_id="d1", channel="conservation", split="dev", title="D1", persona="P", narrative="N", expected_outcome="O")]
+        sc_tr = [ProbedScenario(scenario_id="t1", channel="conservation", split="train", title="T1", persona="P", narrative="N", expected_outcome="O")]
+        sc_ex = [ProbedScenario(scenario_id="e1", channel="conservation", split="sealed_exam", title="E1", persona="P", narrative="N", expected_outcome="O")]
+        import hashlib, json as _json
+        sha = hashlib.sha256(_json.dumps([s.model_dump() for s in sc_ex], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+        pipe.stratifier.stratify = lambda spec: plan  # type: ignore[method-assign]
+        def _p_all(spec, pl, *, per_channel_count=3, max_workers=4):
+            time.sleep(0.10)
+            return sc_tr, sc_dev, [RuleCandidate(rule_id="R1", statement="s", source_channel="conservation")]
+        def _gen_ex(spec, pl, *, exam_profile="quick", exam_id="EXAM-01"):
+            time.sleep(0.10)
+            return SealedExamManifest(exam_id=exam_id, exam_profile=exam_profile, author_model="mock-pro", exam_sha256=sha, scenarios=sc_ex)
+        pipe.prober.probe_all = _p_all  # type: ignore[method-assign]
+        pipe.prober.generate_sealed_exam = _gen_ex  # type: ignore[method-assign]
+        pipe.classifier.classify = lambda pl, cands: [  # type: ignore[method-assign]
+            ClassifiedRule(
+                rule_id="R1",
+                statement="s",
+                q1_universal_conservation_or_law=True,
+                q2_parameter_only_variation=False,
+                q3_open_textured_discretion=False,
+                category="hard_symbolic",
+                target_primitive="invariant",
+                evidence_ref="law",
+            )
+        ]
+        def _comp(spec, pl, tr, cr, dom_file, max_heal_attempts=6):
+            dom_file.write_text(valid_domain_code, encoding="utf-8")
+            return evaluate_pim_gates(dom_file, strict_warnings=True, run_falsifier=False)
+        pipe.compiler.compile_initial = _comp  # type: ignore[method-assign]
+        def _hold(onto, scs, *, max_scenarios=4, max_workers=4):
+            time.sleep(0.10)
+            return [HoldoutExecutionResult(scenario_id=s.scenario_id, title=s.title, entry_role="Officer", completed_cleanly=True, status="passed", summary="ok") for s in scs]
+        def _red(onto, pl, *, count=4, max_steps_per_attack=5, max_workers=4):
+            time.sleep(0.10)
+            return [RedTeamFinding(attack_id="A1", title="A1", attacker_role="Officer", exploit_goal="g", exploited=False, severity="NONE", evidence="blocked")]
+        pipe.holdout_runner.run = _hold  # type: ignore[method-assign]
+        pipe.red_team_runner.run_attacks = _red  # type: ignore[method-assign]
+        pipe.blind_judge.review = lambda **kw: BlindJudgeVerdict(verdict="SIGN_OFF", rationale="ok", model_used="mock-pro")  # type: ignore[method-assign]
+        pipe.ext_tester.run = lambda **kw: (  # type: ignore[method-assign]
+            [EnterpriseStyleProfile(style_id="s1", name="n1", description="d1")],
+            [
+                __import__("openontology.distill.models", fromlist=["ExtensibilityCheckResult"]).ExtensibilityCheckResult(
+                    style_id="s1", name="n1", passed=True, child_pim_gates_ok=True, child_tests_ok=True, seed_steps_executed=2, scenario_verified=True, base_source_untouched=True
+                )
+            ],
+        )
+
+        t0 = time.perf_counter()
+        cert = pipe.run(IndustrySpec(slug="demo_fast", industry_name="快测", description="desc"), out_dir)
+        return time.perf_counter() - t0, cert
+
+    dt1, c1 = _run_with_workers(1, tmp_path / "w1")
+    dt4, c4 = _run_with_workers(4, tmp_path / "w4")
+    assert c1.overall_passed and c4.overall_passed
+    assert c1.sealed_exam_sha256 == c4.sealed_exam_sha256
+    assert dt4 < dt1 - 0.18, f"Expected parallel Stage 1/3/4 savings >=0.18s, got w1={dt1:.3f}s vs w4={dt4:.3f}s"
+
+
+def test_distill_router_max_concurrency_semaphore_caps_inflight_calls() -> None:
+    """DistillLLMRouter.max_concurrency hard-caps simultaneous in-flight LLM requests across worker threads."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time
+    from openontology.distill.llm import DistillLLMRouter, ModelEndpointConfig
+
+    ep = ModelEndpointConfig(model="mock-chat", base_url="https://mock.local/v1", api_key="sk-test")
+    router = DistillLLMRouter(
+        endpoints={"generator": ep, "simulator": ep, "red_team": ep, "blind_judge": ep},
+        max_concurrency=2,
+    )
+    active = 0
+    peak = 0
+    mu = threading.Lock()
+
+    class _FakeCompletions:
+        def create(self, **kwargs: Any) -> Any:
+            nonlocal active, peak
+            with mu:
+                active += 1
+                peak = max(peak, active)
+            try:
+                time.sleep(0.05)
+                msg = type("Msg", (), {"content": "ok"})()
+                choice = type("Choice", (), {"message": msg})()
+                usage = type("Usage", (), {"prompt_tokens": 10, "completion_tokens": 5})()
+                return type("Resp", (), {"choices": [choice], "usage": usage})()
+            finally:
+                with mu:
+                    active -= 1
+
+    fake_client = type("Client", (), {"chat": type("Chat", (), {"completions": _FakeCompletions()})()})()
+    router._sync_clients["generator"] = fake_client  # type: ignore[assignment]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outs = list(pool.map(lambda i: router.complete_text("generator", system="s", user=f"u{i}"), range(8)))
+
+    assert outs == ["ok"] * 8
+    assert peak <= 2, f"Expected peak in-flight <= 2, observed {peak}"
+    assert router.usage_totals["calls"] == 8
+    assert router.usage_totals["prompt_tokens"] == 80
+
+
+def test_pipeline_splits_nested_worker_budget_and_caps_router_concurrency() -> None:
+    """Nested Stage 3A+3B / 4A+4B pools must split max_workers rather than multiplying to 2*max_workers."""
+    from openontology.distill.llm import DistillLLMRouter, ModelEndpointConfig
+
+    ep = ModelEndpointConfig(model="mock-chat", base_url="https://mock.local/v1", api_key="sk-test")
+    router = DistillLLMRouter(endpoints={"generator": ep, "simulator": ep, "red_team": ep, "blind_judge": ep})
+    pipe = OntologyDistillationPipeline(router=router, max_workers=4, on_progress=lambda _: None)
+    assert router.max_concurrency == 4
+    assert pipe.holdout_runner.max_workers + pipe.red_team_runner.max_workers == 4
+
+    router1 = DistillLLMRouter(endpoints={"generator": ep, "simulator": ep, "red_team": ep, "blind_judge": ep})
+    pipe1 = OntologyDistillationPipeline(router=router1, max_workers=1, on_progress=lambda _: None)
+    assert router1.max_concurrency == 1
+    assert pipe1.holdout_runner.max_workers == 1
+    assert pipe1.red_team_runner.max_workers == 1
+
+
+def test_oo_distill_workflow_script_syntax_and_hardening_contracts(tmp_path: Path) -> None:
+    """Verify distill_and_accept.py parses cleanly and enforces all 5 concurrency/snapshot/profile invariants."""
+    import ast
+
+    script_path = Path("plugins/antigravity-openontology/skills/oo-distill/scripts/distill_and_accept.py")
+    src = script_path.read_text(encoding="utf-8")
+    # Wrap top-level `await main()` so Python's ast.parse validates the entire workflow script
+    wrapped = src.replace("\nawait main()", "\nasync def __top_level_entry__():\n    await main()\n")
+    ast.parse(wrapped, filename=str(script_path))
+
+    # Execute pure-Python definitions in an isolated namespace (without invoking top-level await main())
+    ns: dict[str, Any] = {"WORKSPACES": [], "args": {}}
+    exec(compile(wrapped, str(script_path), "exec"), ns)
+
+    # 1. Browser isolation: ego-browser NEVER runs concurrently; multi-industry auto-switches to isolated Playwright
+    assert ns["_resolve_browser_execution"]({}, 1) == ("ego-browser", 1)
+    assert ns["_resolve_browser_execution"]({}, 4) == ("playwright", 4)
+    assert ns["_resolve_browser_execution"]({"browser_backend": "ego-browser", "max_browser_concurrency": 4}, 4) == (
+        "ego-browser",
+        1,
+    )
+    assert ns["_resolve_browser_execution"]({"browser_backend": "playwright", "max_browser_concurrency": 2}, 4) == (
+        "playwright",
+        2,
+    )
+    pw_rule = ns["_browser_instruction_block"]("playwright", "http://127.0.0.1:9999/")
+    assert "严禁调用共享桌面 `ego-browser`" in pw_rule and "Playwright" in pw_rule
+
+    # 2. Multi-industry Stage A worker auto-scaling prevents 4x8=32 DeepSeek 429 burst
+    assert ns["_resolve_stage_a_workers"]({}, 1) == 4
+    assert ns["_resolve_stage_a_workers"]({}, 2) == 2
+    assert ns["_resolve_stage_a_workers"]({}, 4) == 1
+    assert ns["_resolve_stage_a_workers"]({"stage_a_workers": 3}, 4) == 3
+
+    # 3. UAT profile dual-mode: 'release' default uses inherit model, 'fast' uses flash, explicit override wins
+    rel = ns["_resolve_uat_profile"]({})
+    assert rel["uat_profile"] == "release"
+    assert rel["customer_model"] == "inherit"
+    assert rel["customer_timeout_seconds"] == 1800
+    assert rel["customer_idle_timeout_seconds"] == 420
+
+    fast = ns["_resolve_uat_profile"]({"uat_profile": "fast"})
+    assert fast["uat_profile"] == "fast"
+    assert fast["customer_model"] == "flash"
+    assert fast["customer_timeout_seconds"] == 1200
+    assert fast["customer_idle_timeout_seconds"] == 300
+
+    ovr = ns["_resolve_uat_profile"]({"uat_profile": "release", "customer_model": "flash"})
+    assert ovr["customer_model"] == "flash"
+
+    # 4. Deterministic tree hash detects real Fixer edits regardless of LLM self-report
+    proj = tmp_path / "demo_proj"
+    (proj / "domain").mkdir(parents=True)
+    (proj / "domain" / "__pycache__").mkdir(parents=True)
+    (proj / "runtime").mkdir(parents=True)
+    (proj / "tests").mkdir(parents=True)
+    (proj / "domain" / "d.py").write_text("x = 1\n", encoding="utf-8")
+    (proj / "domain" / "__pycache__" / "d.pyc").write_bytes(b"ignored")
+    h1 = ns["_snapshot_tree_hashes"](proj)
+    assert list(h1.keys()) == ["domain/d.py"]
+    (proj / "domain" / "d.py").write_text("x = 2\n", encoding="utf-8")
+    (proj / "tests" / "test_new.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+    h2 = ns["_snapshot_tree_hashes"](proj)
+    assert ns["_diff_tree_hashes"](h1, h2) == ["domain/d.py", "tests/test_new.py"]
+
+    # 5. Ordering invariant inside _run_browser_slot: stop workbench BEFORE X-Ray and BEFORE snapshot copy!
+    slot_start = src.index("async def _run_browser_slot()")
+    slot_end = src.index("if browser_sem is not None:", slot_start)
+    slot_src = src[slot_start:slot_end]
+    stop_pos = slot_src.index("await _stop_workbench(wb_proc, wb_drain)")
+    xray_pos = slot_src.index("xr = await _run_persisted_xray(")
+    copy_pos = slot_src.index("shutil.copy2(f, snap_dir / f.name)")
+    assert stop_pos < xray_pos < copy_pos, "Workbench MUST stop & flush SQLite before X-Ray and snapshot copy!"
+    assert "and not actual_changed_files" in src
+    assert '"--workers"' in src
+    assert "stage_b_digest" in src

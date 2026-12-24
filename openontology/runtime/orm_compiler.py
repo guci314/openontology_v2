@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
+import threading
 from typing import Any, Literal, get_args, get_origin
 
 from sqlalchemy import (
@@ -32,6 +33,7 @@ from ..dsl import _UNSET, Entity, FieldMeta, Ontology, Value
 # Runtime-internal SQLAlchemy mapper registry (never exposed to PIM layer)
 _RUNTIME_REGISTRY = sa_registry()
 _COMPILED_TABLES: dict[type[Entity], Table] = {}
+_ORM_COMPILE_LOCK = threading.RLock()
 
 
 class _ValueJSONType(TypeDecorator):
@@ -209,75 +211,77 @@ def _fresh_table(tablename: str, meta: Any, cols: list[Column[Any]]) -> Table:
 
 
 def compile_entity(cls: type[Entity]) -> Table:
-    """Imperatively map a pure PIM ``Entity`` subclass onto SQLAlchemy 2.0."""
-    if cls in _COMPILED_TABLES and _is_mapped(cls):
-        return _COMPILED_TABLES[cls]
+    """Imperatively map a pure PIM ``Entity`` subclass onto SQLAlchemy 2.0 (thread-safe)."""
+    with _ORM_COMPILE_LOCK:
+        if cls in _COMPILED_TABLES and _is_mapped(cls):
+            return _COMPILED_TABLES[cls]
 
-    parent: type[Entity] | None = cls.__oo_parent_entity__
-    meta = _RUNTIME_REGISTRY.metadata
+        parent: type[Entity] | None = cls.__oo_parent_entity__
+        meta = _RUNTIME_REGISTRY.metadata
 
-    if parent is None:
-        cols: list[Column[Any]] = []
-        pk_name = cls.__oo_pk__
-        for fname, fmeta in cls.__oo_own_fields__.items():
-            cols.append(_make_column(fmeta, is_pk=(fname == pk_name)))
-        discriminator = Column("_entity_type", String, nullable=False, index=True)
-        cols.append(discriminator)
-        tbl = _fresh_table(cls.__oo_tablename__, meta, cols)
+        if parent is None:
+            cols: list[Column[Any]] = []
+            pk_name = cls.__oo_pk__
+            for fname, fmeta in cls.__oo_own_fields__.items():
+                cols.append(_make_column(fmeta, is_pk=(fname == pk_name)))
+            discriminator = Column("_entity_type", String, nullable=False, index=True)
+            cols.append(discriminator)
+            tbl = _fresh_table(cls.__oo_tablename__, meta, cols)
+            _RUNTIME_REGISTRY.map_imperatively(
+                cls,
+                tbl,
+                polymorphic_on=tbl.c._entity_type,
+                polymorphic_identity=cls.__name__,
+            )
+            _COMPILED_TABLES[cls] = tbl
+            return tbl
+
+        # Ensure parent is compiled first (topological order)
+        parent_tbl = compile_entity(parent)
+
+        if cls.__oo_own_fields__:
+            # Joined-Table Inheritance
+            pk_name = cls.__oo_pk__
+            pk_meta = cls.__oo_fields__[pk_name]
+            pk_sa_type = _python_type_to_sa(pk_meta.base_type)
+            child_cols: list[Column[Any]] = [
+                Column(pk_name, pk_sa_type, ForeignKey(f"{parent_tbl.name}.{pk_name}"), primary_key=True)
+            ]
+            for fname, fmeta in cls.__oo_own_fields__.items():
+                if fname == pk_name:
+                    continue
+                child_cols.append(_make_column(fmeta, is_pk=False))
+            tbl = _fresh_table(cls.__oo_tablename__, meta, child_cols)
+            _RUNTIME_REGISTRY.map_imperatively(
+                cls,
+                tbl,
+                inherits=parent,
+                polymorphic_identity=cls.__name__,
+            )
+            _COMPILED_TABLES[cls] = tbl
+            return tbl
+
+        # Single-Table Inheritance (pure behavior/override subclass with no extra columns)
         _RUNTIME_REGISTRY.map_imperatively(
             cls,
-            tbl,
-            polymorphic_on=tbl.c._entity_type,
-            polymorphic_identity=cls.__name__,
-        )
-        _COMPILED_TABLES[cls] = tbl
-        return tbl
-
-    # Ensure parent is compiled first (topological order)
-    parent_tbl = compile_entity(parent)
-
-    if cls.__oo_own_fields__:
-        # Joined-Table Inheritance
-        pk_name = cls.__oo_pk__
-        pk_meta = cls.__oo_fields__[pk_name]
-        pk_sa_type = _python_type_to_sa(pk_meta.base_type)
-        child_cols: list[Column[Any]] = [
-            Column(pk_name, pk_sa_type, ForeignKey(f"{parent_tbl.name}.{pk_name}"), primary_key=True)
-        ]
-        for fname, fmeta in cls.__oo_own_fields__.items():
-            if fname == pk_name:
-                continue
-            child_cols.append(_make_column(fmeta, is_pk=False))
-        tbl = _fresh_table(cls.__oo_tablename__, meta, child_cols)
-        _RUNTIME_REGISTRY.map_imperatively(
-            cls,
-            tbl,
             inherits=parent,
             polymorphic_identity=cls.__name__,
         )
-        _COMPILED_TABLES[cls] = tbl
-        return tbl
-
-    # Single-Table Inheritance (pure behavior/override subclass with no extra columns)
-    _RUNTIME_REGISTRY.map_imperatively(
-        cls,
-        inherits=parent,
-        polymorphic_identity=cls.__name__,
-    )
-    _COMPILED_TABLES[cls] = parent_tbl
-    return parent_tbl
+        _COMPILED_TABLES[cls] = parent_tbl
+        return parent_tbl
 
 
 def compile_ontology_tables(ontology: Ontology) -> list[Table]:
     """Compile all registered PIM entities in ``ontology`` and return their unique SA tables."""
-    tables: list[Table] = []
-    seen: set[str] = set()
-    for cls in ontology.entities.values():
-        tbl = compile_entity(cls)
-        if tbl.name not in seen:
-            seen.add(tbl.name)
-            tables.append(tbl)
-    return tables
+    with _ORM_COMPILE_LOCK:
+        tables: list[Table] = []
+        seen: set[str] = set()
+        for cls in ontology.entities.values():
+            tbl = compile_entity(cls)
+            if tbl.name not in seen:
+                seen.add(tbl.name)
+                tables.append(tbl)
+        return tables
 
 
 def runtime_metadata():

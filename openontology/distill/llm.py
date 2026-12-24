@@ -13,13 +13,15 @@ Any role can be overridden independently via environment variables:
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, ContextManager, Literal, TypeVar
 
 from openai import AsyncOpenAI, OpenAI
 from pydantic import BaseModel
@@ -157,10 +159,34 @@ class DistillLLMRouter:
     endpoints: dict[RoleSlot, ModelEndpointConfig] = field(default_factory=dict)
     max_retries: int = 3
     timeout_seconds: float = 180.0
+    max_concurrency: int | None = None
     usage_totals: dict[str, int] = field(
         default_factory=lambda: {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
     )
     _sync_clients: dict[RoleSlot, OpenAI] = field(default_factory=dict, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _concurrency_sem: threading.BoundedSemaphore | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.max_concurrency is not None:
+            limit = max(1, int(self.max_concurrency))
+            self.max_concurrency = limit
+            self._concurrency_sem = threading.BoundedSemaphore(limit)
+
+    def set_max_concurrency(self, limit: int | None) -> None:
+        """Configure a process-wide in-flight LLM call semaphore (prevents nested-pool 429 bursts)."""
+        with self._lock:
+            if limit is None:
+                self.max_concurrency = None
+                self._concurrency_sem = None
+            else:
+                capped = max(1, int(limit))
+                self.max_concurrency = capped
+                self._concurrency_sem = threading.BoundedSemaphore(capped)
+
+    def _acquire_slot(self) -> ContextManager[Any]:
+        sem = self._concurrency_sem
+        return sem if sem is not None else nullcontext()
 
     @classmethod
     def from_env(
@@ -179,14 +205,15 @@ class DistillLLMRouter:
         return {slot: f"{cfg.model} @ {cfg.base_url}" for slot, cfg in self.endpoints.items()}
 
     def _client(self, slot: RoleSlot) -> OpenAI:
-        if slot not in self._sync_clients:
-            cfg = self.endpoints[slot]
-            self._sync_clients[slot] = OpenAI(
-                api_key=cfg.api_key,
-                base_url=cfg.base_url,
-                timeout=self.timeout_seconds,
-            )
-        return self._sync_clients[slot]
+        with self._lock:
+            if slot not in self._sync_clients:
+                cfg = self.endpoints[slot]
+                self._sync_clients[slot] = OpenAI(
+                    api_key=cfg.api_key,
+                    base_url=cfg.base_url,
+                    timeout=self.timeout_seconds,
+                )
+            return self._sync_clients[slot]
 
     def build_agents_model(self, slot: RoleSlot) -> Any:
         """Build an ``agents.OpenAIChatCompletionsModel`` bound to this role's endpoint."""
@@ -237,12 +264,14 @@ class DistillLLMRouter:
         last_err: Exception | None = None
         for attempt in range(self.max_retries + 1):
             try:
-                resp = client.chat.completions.create(**req)
+                with self._acquire_slot():
+                    resp = client.chat.completions.create(**req)
                 usage = getattr(resp, "usage", None)
-                if usage is not None:
-                    self.usage_totals["prompt_tokens"] += int(getattr(usage, "prompt_tokens", 0) or 0)
-                    self.usage_totals["completion_tokens"] += int(getattr(usage, "completion_tokens", 0) or 0)
-                self.usage_totals["calls"] += 1
+                with self._lock:
+                    if usage is not None:
+                        self.usage_totals["prompt_tokens"] += int(getattr(usage, "prompt_tokens", 0) or 0)
+                        self.usage_totals["completion_tokens"] += int(getattr(usage, "completion_tokens", 0) or 0)
+                    self.usage_totals["calls"] += 1
                 return str(resp.choices[0].message.content or "")
             except Exception as exc:
                 last_err = exc
