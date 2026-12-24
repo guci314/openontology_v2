@@ -3,10 +3,11 @@
 Follows a Civil-Law / STL architecture cleanly separated from the M2 kernel (``openontology``),
 scoped as a **Minimum Viable Value-Closing Society (MVCS)** capable of self-sustaining
 multi-period circular economic operation:
-* ``openontology_stdlib.l1`` -- 9 jurisdiction-agnostic L1 domain packs
+* ``openontology_stdlib.l1`` -- 15 jurisdiction-agnostic L1 domain packs
   (``party_catalog``, ``inventory_ledger``, ``order_to_cash``, ``procure_to_pay``,
   ``clearing_bank``, ``production_bom``, ``workforce_payroll``, ``household_economy``,
-  ``public_treasury``)
+  ``public_treasury``, ``capital_equity``, ``regulatory_audit``, ``service_dispatch``,
+  ``general_ledger``, ``org_authority``, ``crm_pipeline``)
 * ``openontology_stdlib.l2`` -- Orthogonal L2 jurisdiction/regulatory 1:1 companion overlays
   (``cn_vat_invoicing``, ``cn_e_archive``)
 * ``openontology_stdlib.registry`` -- Versioned catalog, diamond-safe ``compose_ontology``,
@@ -16,9 +17,12 @@ multi-period circular economic operation:
 from .l1 import (
     capital_equity,
     clearing_bank,
+    crm_pipeline,
+    general_ledger,
     household_economy,
     inventory_ledger,
     order_to_cash,
+    org_authority,
     party_catalog,
     procure_to_pay,
     production_bom,
@@ -55,6 +59,9 @@ __all__ = [
     "capital_equity",
     "regulatory_audit",
     "service_dispatch",
+    "general_ledger",
+    "org_authority",
+    "crm_pipeline",
     # L2 Overlays
     "cn_vat_invoicing",
     "cn_e_archive",

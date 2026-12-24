@@ -23,9 +23,12 @@ from openontology import Ontology
 from .l1 import (
     capital_equity,
     clearing_bank,
+    crm_pipeline,
+    general_ledger,
     household_economy,
     inventory_ledger,
     order_to_cash,
+    org_authority,
     party_catalog,
     procure_to_pay,
     production_bom,
@@ -367,6 +370,45 @@ def default_stdlib_registry() -> StdlibRegistry:
             description="标准服务派单与现场运维（Service Dispatch）：设备档案、报修工单、外勤派工改派与验收关单",
             depends_on=("party_catalog",),
             tags=("dispatch", "service", "field_ops", "ticket", "sla"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="general_ledger",
+            layer="L1",
+            version="1.0.0",
+            ontology=general_ledger,
+            module_path=str(base_dir / "l1" / "general_ledger.py"),
+            description="标准总账与财务报告（R2R）：多主体会计期间不可逆关账、五类复式记账、大额手工分录审批、红字冲销与试算平衡快照",
+            depends_on=("party_catalog",),
+            tags=("r2r", "gl", "accounting", "finance", "enterprise"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="org_authority",
+            layer="L1",
+            version="1.0.0",
+            ontology=org_authority,
+            module_path=str(base_dir / "l1" / "org_authority.py"),
+            description="标准组织人事与权限治理（H2R）：无环部门树、岗位权限上限、职责分离防自授与离职原子回收授权（零幽灵审批人）",
+            depends_on=("party_catalog",),
+            tags=("h2r", "org", "hr", "authority", "sod", "enterprise"),
+            stability="draft",
+        )
+    )
+    reg.register(
+        StdlibPackEntry(
+            pack_id="crm_pipeline",
+            layer="L1",
+            version="1.0.0",
+            ontology=crm_pipeline,
+            module_path=str(base_dir / "l1" / "crm_pipeline.py"),
+            description="标准客户关系与商机管线（CRM/L2O）：客户分级档案、商机推进漏斗、关键故障工单阻断赢单与售后闭环",
+            depends_on=("party_catalog",),
+            tags=("crm", "l2o", "sales", "support", "enterprise"),
             stability="draft",
         )
     )

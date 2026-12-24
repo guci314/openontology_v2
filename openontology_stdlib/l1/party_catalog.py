@@ -39,6 +39,27 @@ _PARTY_ROLES = ("customer", "supplier", "carrier", "both")
 
 
 @mod_catalog.entity(kind="master")
+class AccountingEntity(Entity):
+    """法人核算主体档案：界定集团多法人财务核算边界与本位币。"""
+
+    __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
+        "active": ("archived",),
+        "archived": (),
+    }
+
+    entity_id: str = field(primary_key=True, description="法人核算主体编号")
+    name: str = field(description="法人主体名称")
+    base_currency: str = field(default="CNY", description="本位币种")
+    status: str = field(default="active", index=True, description="主体状态")
+
+    @action(roles=("CatalogSteward", "admin"), description="归档停用法核算主体")
+    def archive(self) -> None:
+        if self.status != "active":
+            raise InvariantError(f"核算主体 {self.entity_id} 已归档", code="ACCOUNTING_ENTITY_ALREADY_ARCHIVED")
+        self.status = "archived"
+
+
+@mod_catalog.entity(kind="master")
 class BusinessParty(Entity):
     """往来主体档案：统一管理客户、供应商与第三方承运方基础资料。"""
 
@@ -218,7 +239,25 @@ def inv_catalog_price_order(ctx: ReadContext) -> None:
 
 @mod_catalog.service
 class CatalogAdminService(Service):
-    """主数据治理服务：统一登记往来单位、商品、仓库与资金账户。"""
+    """主数据治理服务：统一登记法人主体、往来单位、商品、仓库与资金账户。"""
+
+    @op(roles=("CatalogSteward", "admin"), description="登记法人核算主体档案")
+    def register_accounting_entity(
+        self,
+        tx: TxContext,
+        entity_id: str,
+        name: str,
+        base_currency: str = "CNY",
+    ) -> str:
+        tx.add(
+            AccountingEntity(
+                entity_id=entity_id,
+                name=name,
+                base_currency=base_currency.upper(),
+                status="active",
+            )
+        )
+        return entity_id
 
     @op(roles=("CatalogSteward", "admin"), description="登记往来主体基础档案")
     def register_party(
@@ -305,10 +344,12 @@ class CatalogSteward(Role):
     """主数据管理员：负责企业往来主体、商品价格、仓库与结算账户档案治理。"""
 
     allowed_actions = (
+        CatalogAdminService.register_accounting_entity,
         CatalogAdminService.register_party,
         CatalogAdminService.register_item,
         CatalogAdminService.register_site,
         CatalogAdminService.open_cash_account,
+        AccountingEntity.archive,
         BusinessParty.suspend,
         BusinessParty.reactivate,
         BusinessParty.archive,
@@ -333,6 +374,7 @@ class CatalogSteward(Role):
 
 __all__ = [
     "party_catalog",
+    "AccountingEntity",
     "BusinessParty",
     "CatalogItem",
     "StorageSite",
