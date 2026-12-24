@@ -63,6 +63,7 @@ from openontology.runtime import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 USER_MANUAL_PATH = REPO_ROOT / "docs" / "user_manual.md"
+ENGINEERING_MANUAL_PATH = REPO_ROOT / "docs" / "agent_engineering_manual.md"
 
 
 def _write_tutorial_park_project(root: Path, *, include_public_readonly: bool = True) -> tuple[Path, Path]:
@@ -547,8 +548,14 @@ def _write_tutorial_park_project(root: Path, *, include_public_readonly: bool = 
 
 
 def test_user_manual_completeness_and_zero_self_contradictions() -> None:
-    """Verify docs/user_manual.md includes all 7 Tutorials and removed legacy contradictions."""
-    text = USER_MANUAL_PATH.read_text(encoding="utf-8")
+    """Verify dual-manual split:
+    1. docs/user_manual.md: 100% zero-code pure Chinese business manual covering all 7 Tutorials + Antigravity & DSH.
+    2. docs/agent_engineering_manual.md: complete precision Python/Agent manual covering all 7 Tutorials + zero contradictions.
+    """
+    biz_text = USER_MANUAL_PATH.read_text(encoding="utf-8")
+    eng_text = ENGINEERING_MANUAL_PATH.read_text(encoding="utf-8")
+
+    # ---- 1. Business User Manual: STRICT ZERO-CODE & ZERO-JARGON PURITY GATE ----
     for heading in (
         "### 教程 1",
         "### 教程 2",
@@ -558,23 +565,57 @@ def test_user_manual_completeness_and_zero_self_contradictions() -> None:
         "### 教程 6",
         "### 教程 7",
     ):
-        assert heading in text, f"Missing {heading} in docs/user_manual.md"
+        assert heading in biz_text, f"Missing {heading} in docs/user_manual.md"
+        assert heading in eng_text, f"Missing {heading} in docs/agent_engineering_manual.md"
 
-    # Must document intuitive @onto.role(public=True), digital employee onboarding, and external service integration
-    assert "@onto.role(public=True)" in text
-    assert 'actor_type="agent"' in text
-    assert "rt.bind_role(" in text
-    assert "rt.bind_human_role(" in text
-    assert "rt.bind_sync_rule(" in text
-    assert "BidirectionalSyncAdapter(" in text
-    assert 'surface="public"' in text
-    assert 'surface="mailbox"' in text
+    assert "```python" not in biz_text, "docs/user_manual.md MUST contain ZERO Python code blocks!"
+    assert "def " not in biz_text and "class " not in biz_text, "docs/user_manual.md MUST NOT contain Python definitions!"
+    for forbidden_jargon in (
+        "PIM",
+        "PSM",
+        "OSDK",
+        "Crosswalk",
+        "SQLAlchemy",
+        "Outbox",
+        "Webhook",
+        "MCP",
+        "RFC-",
+        "ProvidedPort",
+        "RequiredPort",
+        "ActorDirectory",
+        "SyncRule",
+        "RuntimeGateway",
+        "WorkItem",
+    ):
+        assert forbidden_jargon not in biz_text, f"Business manual leaked technical jargon: {forbidden_jargon!r}"
+    # Must cover both official user interfaces (Antigravity & DSH) + public counter + digital employees
+    assert "Antigravity" in biz_text
+    assert "DSH" in biz_text
+    assert "外部接待岗" in biz_text
+    assert "数字员工" in biz_text
+    assert "沙盘模式" in biz_text
 
-    # Must NOT retain the old self-contradictory troubleshooting advice telling FDE to grant wildcard "*"
-    assert '为总部岗位配置 `{"plant_code": "*"}`' not in text
-    # Must NOT leak deprecated archaeology terms into human manual
-    assert "ProvidedPort" not in text
-    assert "RequiredPort" not in text
+    # ---- 2. Agent Engineering Manual: Precision API & Gate Completeness ----
+    for required_api in (
+        "@onto.role(public=True)",
+        'actor_type="agent"',
+        "rt.bind_role(",
+        "rt.bind_human_role(",
+        "rt.bind_sync_rule(",
+        "BidirectionalSyncAdapter(",
+        "build_reconciliation_probe",
+        "Gate_Mermaid_Topology",
+        "Gate_Public_Ref_Reachability_Advisory",
+        'surface="public"',
+        'surface="mailbox"',
+        "dsh-openontology-m0",
+    ):
+        assert required_api in eng_text, f"Missing {required_api!r} in docs/agent_engineering_manual.md"
+
+    # Must NOT retain legacy self-contradictions or deprecated archaeology
+    assert '为总部岗位配置 `{"plant_code": "*"}`' not in eng_text
+    assert "ProvidedPort" not in eng_text
+    assert "RequiredPort" not in eng_text
 
 
 def test_tutorials_1_through_7_end_to_end_executable_journey(tmp_path: Path) -> None:

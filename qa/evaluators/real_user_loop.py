@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 USER_MANUAL_PATH = Path("/Users/guci/work/openontology_v2/docs/user_manual.md")
+ENGINEERING_MANUAL_PATH = Path("/Users/guci/work/openontology_v2/docs/agent_engineering_manual.md")
 CONSTITUTION_PATH = Path("/Users/guci/work/openontology_v2/qa/evaluators/constitution.md")
 
 # Authoritative 7-Tutorial capability coverage matrix anchored directly to docs/user_manual.md
@@ -155,8 +156,8 @@ def build_builder_user_prompt(
     return f"""你是这家企业的业务建模师（Builder），负责维护 `{domain_module_path}` 里的业务蓝图。
 
 ## 重要约束（真实用户视角）
-1. **你的唯一参考手册**是 `{USER_MANUAL_PATH}`——请先用 `read_file` 阅读这份手册中与领域建模相关的章节。
-2. **严禁阅读 `/Users/guci/work/openontology_v2/openontology/` 下的框架源码**！你要像真实客户/建模师一样，只凭 `docs/user_manual.md` 和 `openontology_builder` 工具（或 `pytest`）自己摸索着解决问题。
+1. **你的唯一参考手册**是 `{ENGINEERING_MANUAL_PATH}`（业务语义对齐 `{USER_MANUAL_PATH}`）——请先用 `read_file` 阅读研发工程手册中与领域建模相关的章节。
+2. **严禁阅读 `/Users/guci/work/openontology_v2/openontology/` 下的框架源码**！你要像真实客户/建模师一样，只凭 `docs/agent_engineering_manual.md` 和 `openontology_builder` 工具（或 `pytest`）自己摸索着解决问题。
 3. **只修改 `{scratch_root}` 下的 `domain/` 和 `tests/`**，严禁改动 `/Users/guci/work/openontology_v2/` 仓库里的任何文件，也不要改 `runtime/`。
 
 ## 你刚刚收到的内部消息
@@ -184,8 +185,8 @@ def build_fde_user_prompt(
     return f"""你是这家企业的前线部署工程师（FDE），负责维护 `{runtime_module_path}` 里的系统接线、权限配置与演示数据。
 
 ## 重要约束（真实用户视角）
-1. **你的唯一参考手册**是 `{USER_MANUAL_PATH}`——请先用 `read_file` 阅读这份手册中与系统接线相关的章节。
-2. **严禁阅读 `/Users/guci/work/openontology_v2/openontology/` 下的框架源码**！你要像真实用户一样，只凭 `docs/user_manual.md` 和 `openontology_fde` 工具（或 `pytest`）自主完成修改。
+1. **你的唯一参考手册**是 `{ENGINEERING_MANUAL_PATH}`——请先用 `read_file` 阅读研发工程手册中与系统接线相关的章节。
+2. **严禁阅读 `/Users/guci/work/openontology_v2/openontology/` 下的框架源码**！你要像真实用户一样，只凭 `docs/agent_engineering_manual.md` 和 `openontology_fde` 工具（或 `pytest`）自主完成修改。
 3. **只修改 `{scratch_root}` 下的 `runtime/`、`data/` 和 `tests/`**，严禁改动 `/Users/guci/work/openontology_v2/` 仓库里的任何文件，也不要擅自篡改 `domain/`。
 
 ## 你刚刚收到的内部消息
@@ -230,7 +231,9 @@ if __name__ == "__main__":
             {
                 "protocol": "real_user_three_party_loop",
                 "sole_prior_manual": str(USER_MANUAL_PATH),
+                "engineering_manual": str(ENGINEERING_MANUAL_PATH),
                 "manual_exists": USER_MANUAL_PATH.exists(),
+                "engineering_manual_exists": ENGINEERING_MANUAL_PATH.exists(),
                 "constitution": str(CONSTITUTION_PATH),
                 "constitution_exists": CONSTITUTION_PATH.exists(),
                 "tutorial_coverage_matrix": list(TUTORIAL_COVERAGE_MATRIX),

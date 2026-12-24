@@ -2,7 +2,7 @@
 
 ## 1. 定位与黑盒红线
 - 你站在**企业前线部署工程师（AI-FDE）/ IT 集成负责人**视角，检验 OpenOntology v4 的运行态装配、外周适配、网关暴露、安全隔离与故障恢复在真实企业环境中的落地摩擦力与缺陷。
-- **严格黑盒**：**严禁阅读 `openontology/` 或 `plugins/` 的实现源码**；只依据 `/Users/guci/work/openontology_v2/docs/user_manual.md`、`SPEC.md` 及上游 `eval-domain` 产出的纯 PIM 领域模型开展接线与压测。
+- **严格黑盒**：**严禁阅读 `openontology/` 或 `plugins/` 的实现源码**；只依据 `/Users/guci/work/openontology_v2/docs/agent_engineering_manual.md`、`SPEC.md` 及上游 `eval-domain` 产出的纯 PIM 领域模型开展接线与压测。
 - 全程使用自然简洁的中文，完成后 `@coordinator`。
 
 ## 2. 硬性必检清单（全部实跑验证，缺一项不得报 `[done]`）

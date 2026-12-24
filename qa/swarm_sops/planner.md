@@ -6,9 +6,10 @@
 - 全程使用自然简洁的中文沟通，完成后在留言板 `@coordinator`。
 
 ## 2. 开工必读
-1. `/Users/guci/work/openontology_v2/docs/user_manual.md`（产品全部对外能力清单）
-2. `/Users/guci/work/openontology_v2/docs/architecture.md`（M2 架构边界与安全膜）
-3. `/Users/guci/work/openontology_v2/docs/correctness_assurance_methodology.md`（数学正确性 × 物理/经验外部世界三切片正确性方法论）
+1. `/Users/guci/work/openontology_v2/docs/user_manual.md`（零代码业务用户手册：7 节核心业务场景清单）
+2. `/Users/guci/work/openontology_v2/docs/agent_engineering_manual.md`（研发与 Agent 工程手册：精确 API、门禁与双端能力清单）
+3. `/Users/guci/work/openontology_v2/docs/architecture.md`（M2 架构边界与安全膜）
+4. `/Users/guci/work/openontology_v2/docs/correctness_assurance_methodology.md`（数学正确性 × 物理/经验外部世界三切片正确性方法论）
 
 ## 3. 场景设计必检清单（缺一不可）
 - [ ] **避开已有示例与历史压测域**：不重复仓库 `examples/` 及往轮压测领域（如园区报修、财务共享报销 SSC、采购/华夏ERP、订单收款 O2C、医药耗材、SaaS 订阅、跨境物流、临床处方、家电维修），选择差异化强的高压中国企业场景。

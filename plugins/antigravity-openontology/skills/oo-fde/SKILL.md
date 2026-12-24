@@ -17,7 +17,7 @@ description: "OpenOntology v4 前线部署工程师（AI-FDE · Antigravity 版�
   * 无参调用 `build_runtime()` 保持默认 `sqlite:///:memory:`，确保离线测试与 `openontology_fde` 证伪零污染；
   * 传入 `db_url` 时透传给 `OntologyRuntime(onto, db_url=db_url or "sqlite:///:memory:")`；
   * 传入 `adapter_state_dir` 时，将 `SQLiteAdapterStateStore(Path(adapter_state_dir) / "adapters.sqlite3")` 注入 `BidirectionalSyncAdapter(..., state_store=...)`，确保 Crosswalk / LastSyncedShadow 持久化在独立适配器库中，零污染大脑库。
-* 不要把企业业务 Runtime 写进框架仓 `/Users/guci/work/openontology_v2/examples/`；架构参考见 `/Users/guci/work/openontology_v2/docs/architecture.md`。
+* 不要把企业业务 Runtime 写进框架仓 `/Users/guci/work/openontology_v2/examples/`；精确接线与对账探针参考见 `/Users/guci/work/openontology_v2/docs/agent_engineering_manual.md` 与 `/Users/guci/work/openontology_v2/docs/architecture.md`。
 * 调用 `openontology_fde` 工具时，**一律传入绝对路径**。
 
 ## 硬性红线
