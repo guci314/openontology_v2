@@ -29,10 +29,14 @@ import pytest
 from openontology import (
     IncentiveContract,
     InvariantError,
+    Ontology,
     PermissionDeniedError,
     PersonObjectiveSpec,
+    Role,
     SurvivalFloorSpec,
+    objective,
 )
+from openontology.dsl_mermaid import render_ontology_mermaid
 from openontology.mcp.builder_tools import check_pim_gates
 from openontology.runtime import OntologyRuntime
 from openontology_stdlib import compose_ontology, default_stdlib_registry
@@ -48,6 +52,7 @@ from openontology_stdlib.l1.party_catalog import CatalogItem, StorageSite
 from openontology_stdlib.l1.inventory_ledger import SiteStockBalance
 from openontology_stdlib.person_pool import (
     BoundedRationalityPersonBrain,
+    DeepSeekOSDKPersonBrain,
     PersonWorldPool,
 )
 
@@ -297,3 +302,193 @@ def test_person_world_pool_rls_equity_dual_osdk_clockin_incentive_and_100_person
     finally:
         pool.close()
         emp_rt.close()
+
+
+def test_role_objective_dsl_and_mermaid_blueprint() -> None:
+    """@objective is a first-class Role declaration projected into describe() and Mermaid blueprints."""
+    role_spec = natural_person.roles["NaturalPersonRole"]
+    assert len(role_spec.objectives) == 1
+    obj_spec = role_spec.objectives[0]
+    assert obj_spec.mode == "utility"
+    assert obj_spec.metric == "cumulative_utility"
+    assert "效用" in obj_spec.goal
+
+    desc = natural_person.describe()
+    role_desc = desc["roles"]["NaturalPersonRole"]
+    assert len(role_desc["objectives"]) == 1
+    assert role_desc["objectives"][0]["metric"] == "cumulative_utility"
+
+    mermaid_sb = render_ontology_mermaid(natural_person)["service_boundary"]
+    assert "1 项意志目标" in mermaid_sb
+
+    # Custom Role with KPI @objective compiles cleanly
+    custom_onto = Ontology("teleology_demo")
+
+    @custom_onto.role(label="首席财务官")
+    class DemoCFO(Role):
+        @objective(goal="最大化企业净资产回报率 ROE 同时守住现金流红线", metric="roe", mode="kpi")
+        def roe_mandate(self) -> str:
+            return "严禁负现金流盲目扩产，在资本回报率高于贷款利率时才扩张。"
+
+    assert len(custom_onto.roles["DemoCFO"].objectives) == 1
+    assert custom_onto.roles["DemoCFO"].objectives[0].mode == "kpi"
+    assert "1 项意志目标" in render_ontology_mermaid(custom_onto)["service_boundary"]
+
+
+def test_deepseek_osdk_person_brain_real_osdk_actions_and_zero_drift(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DeepSeekOSDKPersonBrain compiles @sop+@objective and commits real OSDK actions with 0.00 drift."""
+    import json
+    from types import SimpleNamespace
+
+    brain = DeepSeekOSDKPersonBrain(api_key="test-mock-key")
+    try:
+        assert "【岗位操作指引（@sop）】" in brain.role_system_prompt
+        assert "【意志律目标函数（@objective）】" in brain.role_system_prompt
+        assert "cumulative_utility" in brain.role_system_prompt
+
+        p_stub = SimpleNamespace(
+            person_id="person:P-000",
+            tier="mid",
+            survival_floor=Decimal("1.50"),
+            crra_gamma=Decimal("1.50"),
+            leisure_weight=Decimal("0.65"),
+            wealth_weight=Decimal("0.35"),
+            loss_aversion=Decimal("2.00"),
+            max_hours=Decimal("120.00"),
+            employer_id="FIRM-1",
+            skill_wage_mult=Decimal("1.00"),
+        )
+        firm_stub = SimpleNamespace(firm_id="FIRM-1", wage_rate=Decimal("6.00"))
+        brain.sync_world_init([p_stub], {"person:P-000": Decimal("500.00")}, {"FIRM-1": firm_stub})
+
+        responses = iter(
+            [
+                [
+                    {
+                        "function": {
+                            "name": "commit_life_decision",
+                            "arguments": json.dumps(
+                                {
+                                    "updated_inflation_expectation": -0.08,
+                                    "labor_hours": 48.0,
+                                    "consumption_spend": 120.0,
+                                    "equity_stance": "buy",
+                                    "resign_job": False,
+                                    "rationale_zh": "物价走弱但资产性价比高，先干满 48 小时并适度加仓。",
+                                }
+                            ),
+                        }
+                    }
+                ],
+                [
+                    {
+                        "function": {
+                            "name": "commit_life_decision",
+                            "arguments": json.dumps(
+                                {
+                                    "updated_inflation_expectation": -0.02,
+                                    "labor_hours": 0.0,
+                                    "consumption_spend": 60.0,
+                                    "equity_stance": "sell",
+                                    "resign_job": True,
+                                    "rationale_zh": "税后时薪过低且有充足现金安全垫，主动辞职享受闲暇并减仓避险。",
+                                }
+                            ),
+                        }
+                    }
+                ],
+            ]
+        )
+        monkeypatch.setattr(brain, "_call_deepseek_tools", lambda _prompt: next(responses))
+
+        obj = PersonObjectiveSpec(survival_floor=SurvivalFloorSpec(min_consumption_qty=Decimal("1.50")))
+        np1 = NaturalPerson(person_id="person:P-000", full_name="测试公民", inflation_expectation=Decimal("0.0000"))
+        bs1 = PersonBalanceSheet(person_id="person:P-000", deposit_balance=Decimal("500.00"), net_worth=Decimal("500.00"))
+        link1 = PersonEmploymentLink(
+            link_id="L-1",
+            person_id="person:P-000",
+            employer_org="FIRM-1",
+            bound_role="Worker",
+            wage_rate=Decimal("5.00"),
+            contracted_hours=Decimal("60.00"),
+            status="active",
+        )
+
+        # Period 1: inflation expectation update + buy signal + OSDK settlement
+        d1 = brain.decide_period(
+            person=np1,
+            balance_sheet=bs1,
+            objective=obj,
+            active_employment=link1,
+            goods_price=Decimal("20.00"),
+            macro_headline="测试平稳快讯",
+            period=1,
+        )
+        assert d1.chosen_labor_hours == Decimal("48.00")
+        assert d1.chosen_consumption_spend == Decimal("120.00")
+        assert d1.equity_stance == "buy"
+        assert d1.wants_to_resign is False
+        assert d1.updated_inflation_expectation == Decimal("-0.0800")
+        assert "NaturalPerson.update_inflation_expectation" in d1.osdk_tools_called
+
+        brain.sync_period_settlement(
+            person_id="person:P-000",
+            period=1,
+            target_deposit=Decimal("620.00"),
+            labor_hours=Decimal("48.00"),
+            consumption_qty=Decimal("6.00"),
+            consumption_spend=Decimal("120.00"),
+            goods_price=Decimal("20.00"),
+            perceived_unemployment_rate=Decimal("0.05"),
+            employer_org="FIRM-1",
+            wage_rate=Decimal("6.00"),
+        )
+        assert brain.verify_balance_sheet_drift({"person:P-000": Decimal("620.00")}) == Decimal("0.00")
+
+        # Period 2: voluntary resignation + inflation update + sell signal
+        np2 = NaturalPerson(person_id="person:P-000", full_name="测试公民", inflation_expectation=Decimal("-0.0800"))
+        bs2 = PersonBalanceSheet(person_id="person:P-000", deposit_balance=Decimal("620.00"), net_worth=Decimal("620.00"))
+        d2 = brain.decide_period(
+            person=np2,
+            balance_sheet=bs2,
+            objective=obj,
+            active_employment=link1,
+            goods_price=Decimal("20.00"),
+            macro_headline="测试高税高福利快讯",
+            period=2,
+        )
+        assert d2.wants_to_resign is True
+        assert d2.chosen_labor_hours == Decimal("0.00")
+        assert d2.equity_stance == "sell"
+        assert "PersonEmploymentLink.resign" in d2.osdk_tools_called
+        assert "NaturalPerson.update_inflation_expectation" in d2.osdk_tools_called
+
+        brain.sync_period_settlement(
+            person_id="person:P-000",
+            period=2,
+            target_deposit=Decimal("560.00"),
+            labor_hours=Decimal("0.00"),
+            consumption_qty=Decimal("3.00"),
+            consumption_spend=Decimal("60.00"),
+            goods_price=Decimal("20.00"),
+            perceived_unemployment_rate=Decimal("0.10"),
+            employer_org=None,
+            wage_rate=Decimal("0.00"),
+        )
+
+        # Verify SQLite state & telemetry counters
+        assert brain.llm_calls == 2
+        assert brain.llm_fallbacks == 0
+        assert brain.osdk_rejections_caught == 0
+        assert brain.expectation_updates == 2
+        assert brain.voluntary_resignations == 1
+        assert brain.equity_buy_signals == 1
+        assert brain.equity_sell_signals == 1
+        assert brain.verify_balance_sheet_drift({"person:P-000": Decimal("560.00")}) == Decimal("0.00")
+
+        live_np = brain._pool.person_osdk("person:P-000").objects(NaturalPerson).get("person:P-000")
+        assert live_np.inflation_expectation == Decimal("-0.0200")
+        live_links = brain._pool.person_osdk("person:P-000").objects(PersonEmploymentLink).all()
+        assert len(live_links) == 1 and live_links[0].status == "resigned"
+    finally:
+        brain.close()

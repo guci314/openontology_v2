@@ -13,9 +13,11 @@ Pure PIM (ZERO SQLAlchemy / ZERO Runtime imports):
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+import inspect
 import math
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Literal, Mapping
+from typing import Any, Callable, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -262,6 +264,79 @@ class IncentiveContract(BaseModel):
         )
 
 
+ObjectiveMode = Literal["utility", "incentive", "mandate"]
+
+
+@dataclass(frozen=True)
+class ObjectiveSpec:
+    """First-class declarative Teleology / Will binding declared on a ``Role`` via ``@objective``."""
+
+    name: str
+    role_name: str
+    goal: str
+    metric: str = ""
+    mode: ObjectiveMode = "utility"
+    instructions: str = ""
+
+
+def objective(
+    _fn: Callable[..., Any] | None = None,
+    *,
+    goal: str = "",
+    metric: str = "",
+    mode: ObjectiveMode = "utility",
+) -> Any:
+    """Declare a first-class Teleology / Will objective on a ``Role`` method (pure PIM).
+
+    Makes explicit *what desires / utility / incentives* drive a connectionist Role (e.g.
+    DeepSeek operating ``NaturalPersonRole`` via OSDK), orthogonal to causal ``@invariant`` rules.
+    """
+
+    def _decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
+        doc = inspect.cleandoc(inspect.getdoc(fn) or "")
+        first_line = doc.splitlines()[0] if doc else ""
+        setattr(
+            fn,
+            "__oo_objective_meta__",
+            {
+                "name": fn.__name__,
+                "goal": goal or first_line or fn.__name__,
+                "metric": metric,
+                "mode": mode,
+                "instructions": doc,
+            },
+        )
+        return fn
+
+    if _fn is not None and callable(_fn):
+        return _decorate(_fn)
+    return _decorate
+
+
+def collect_role_objectives(cls: type[Any]) -> tuple[ObjectiveSpec, ...]:
+    """Harvest all ``@objective`` declarations along a ``Role`` MRO (pure PIM helper)."""
+    objs: list[ObjectiveSpec] = []
+    seen: set[str] = set()
+    for base in cls.__mro__:
+        if base is object:
+            continue
+        for attr_name, val in base.__dict__.items():
+            meta = getattr(val, "__oo_objective_meta__", None)
+            if meta and attr_name not in seen:
+                seen.add(attr_name)
+                objs.append(
+                    ObjectiveSpec(
+                        name=str(meta["name"]),
+                        role_name=cls.__name__,
+                        goal=str(meta.get("goal") or meta["name"]),
+                        metric=str(meta.get("metric") or ""),
+                        mode=meta.get("mode", "utility"),
+                        instructions=str(meta.get("instructions") or ""),
+                    )
+                )
+    return tuple(objs)
+
+
 __all__ = [
     "SurvivalFloorSpec",
     "UtilityEvaluation",
@@ -270,4 +345,8 @@ __all__ = [
     "OrgObjectiveSpec",
     "IncentivePayout",
     "IncentiveContract",
+    "ObjectiveMode",
+    "ObjectiveSpec",
+    "objective",
+    "collect_role_objectives",
 ]

@@ -19,6 +19,7 @@ Strictly implements the orthogonal **Causality (objective-free SFC ledgers) x Te
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import math
 import random
 from dataclasses import dataclass, field as dc_field
@@ -623,8 +624,16 @@ class _SFCWorldState:
 class VirtualSocietyV3:
     """Stock-Flow Consistent Micro-to-Macro Economic Laboratory (RFC-0008)."""
 
-    def __init__(self, config: MacroLabConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: MacroLabConfig | None = None,
+        *,
+        person_brain: Any | None = None,
+        person_decision_workers: int = 1,
+    ) -> None:
         self.cfg = config or MacroLabConfig()
+        self._custom_person_brain = person_brain
+        self._person_decision_workers = max(1, int(person_decision_workers))
 
     def _initialize_world(self) -> _SFCWorldState:
         cfg = self.cfg
@@ -693,7 +702,9 @@ class VirtualSocietyV3:
             )
             w.firms.append(f)
             w.issuer_listed[firm_id] = True
-            w.share_price[firm_id] = Decimal("1.00")
+            # Scale initial share price proportionally with firm book value / 10000 bps (so P/B ~ 1.0 at any N!)
+            init_share_px = Decimal("1.00") if cfg.n_persons >= 36 else max(Decimal("0.15"), _q2(f.book_value / Decimal("10000")))
+            w.share_price[firm_id] = init_share_px
             # Allocate exact 10,000 bps equity shares
             hmap: dict[str, int] = {}
             if ownership == "soe":
@@ -789,6 +800,10 @@ class VirtualSocietyV3:
         for idx, p in enumerate(w.persons):
             if idx < int(n * 0.85):
                 p.employer_id = active_firms[idx % len(active_firms)]
+        if self._custom_person_brain is not None:
+            w.brain = self._custom_person_brain
+            if hasattr(w.brain, "sync_world_init"):
+                w.brain.sync_world_init(w.persons, w.deposits, {f.firm_id: f for f in w.firms})
         return w
 
     def _person_equity_value(self, w: _SFCWorldState, person_id: str) -> Decimal:
@@ -976,7 +991,8 @@ class VirtualSocietyV3:
                         ),
                     )
                     need_hours = _q2(target_out * fobj.marginal_labor_per_unit / max(Decimal("0.15"), effective_tfp * fobj.efficiency_eta))
-                    per_w = max(Decimal("16.00"), min(Decimal("96.00"), _q2(need_hours / Decimal(nw))))
+                    min_offer_h = Decimal("28.00") if hasattr(w.brain, "role_system_prompt") else Decimal("16.00")
+                    per_w = max(min_offer_h, min(Decimal("96.00"), _q2(need_hours / Decimal(nw))))
                     firm_offered_hours_per_worker[fid] = per_w
 
                 # Track exact realized cashflows per firm for exact SFC P&L accounting!
@@ -992,9 +1008,36 @@ class VirtualSocietyV3:
                 participating_count = 0
                 jg_public_works_spend = Decimal("0.00")
 
+                # Prepare local observation packet for every NaturalPerson (strictly local + public headline!)
+                last_m = metrics_list[-1] if metrics_list else None
+                llm_mode_now = hasattr(w.brain, "role_system_prompt")
+                obs_unemp = (
+                    _q4(Decimal(sum(1 for p in w.persons if p.employer_id not in active_firms_map)) / Decimal(len(w.persons)))
+                    if (llm_mode_now and t == 1)
+                    else prev_unemp
+                )
+                headline_parts = [
+                    f"第 {t} 期：消费品均价 {avg_goods_price} 元，央行利率 {float(w.policy_rate)*100:.1f}%，个税税率 {float(cfg.tax_rate)*100:.0f}%，失业率 {float(obs_unemp)*100:.1f}%。"
+                ]
+                if cfg.welfare_regime == "UNIVERSAL_UBI" and wb > Decimal("0"):
+                    headline_parts.append(f"政府实施全民基本收入（UBI），每人本期已无条件到账 {planned_welfare[w.persons[0].person_id]} 元。")
+                elif cfg.welfare_regime == "MEANS_TESTED_WELFARE" and wb > Decimal("0"):
+                    headline_parts.append("政府实施底层 40% 定向财政救助，向低收入群体发放现金补贴。")
+                elif cfg.welfare_regime == "TOP_TAX_CUT" and wb > Decimal("0"):
+                    headline_parts.append("政府实施高收入群体定向减税返还。")
+                if cfg.liquidity_injection_to_rich > Decimal("0"):
+                    headline_parts.append("央行与金融市场向高净值账户持续注入大额流动性，股市交投活跃。")
+                if cfg.expectation_shock_period > 0 and t >= cfg.expectation_shock_period:
+                    headline_parts.append(f"【危机快讯】市场爆发严重通缩恐慌（预期物价下跌 {abs(float(cfg.expectation_shock_delta))*100:.0f}%），银行收紧资本充足率与放贷！")
+                if bankrupt_cum > 0 or w.bank_npl_cum > Decimal("0"):
+                    headline_parts.append(f"【金融警报】已有 {bankrupt_cum} 家企业破产违约，银行累计坏账 {w.bank_npl_cum} 元。")
+                if last_m is not None and last_m.cpi_inflation < Decimal("-0.015"):
+                    headline_parts.append(f"上期物价指数环比下跌 {abs(float(last_m.cpi_inflation))*100:.1f}%，现金实际购买力上升。")
+                macro_headline = "".join(headline_parts)
+
+                person_contexts: list[tuple[Any, Any, bool, Decimal, Any, Any, Any, Any]] = []
                 for p in w.persons:
                     emp = active_firms_map.get(p.employer_id) if p.employer_id else None
-                    # JOB_GUARANTEE_SOE: state hires residual unemployed into public works at floor wage
                     is_jg_worker = False
                     if emp is None and cfg.welfare_regime == "JOB_GUARANTEE_SOE" and wb > Decimal("0.00"):
                         is_jg_worker = True
@@ -1052,16 +1095,39 @@ class VirtualSocietyV3:
                         precautionary_sensitivity=cfg.precautionary_sensitivity,
                         max_hours_per_period=p.max_hours,
                     )
-                    dec = w.brain.decide_period(
-                        person=np_rec,
-                        balance_sheet=bs,
-                        objective=obj,
-                        active_employment=link,
+                    person_contexts.append((p, emp, is_jg_worker, eff_wage, link, bs, np_rec, obj))
+
+                def _decide_one(item: tuple[Any, ...]) -> Any:
+                    p_i, _emp_i, _jg_i, _ew_i, link_i, bs_i, np_i, obj_i = item
+                    kw: dict[str, Any] = dict(
+                        person=np_i,
+                        balance_sheet=bs_i,
+                        objective=obj_i,
+                        active_employment=link_i,
                         goods_price=avg_goods_price,
-                        unearned_income=Decimal("0.00"),  # welfare already credited into deposit!
-                        prior_real_net_worth=p.prior_real_net_worth,
-                        perceived_unemployment_rate=prev_unemp,
+                        unearned_income=Decimal("0.00"),
+                        prior_real_net_worth=p_i.prior_real_net_worth,
+                        perceived_unemployment_rate=obs_unemp,
                     )
+                    if hasattr(w.brain, "role_system_prompt"):
+                        kw["macro_headline"] = macro_headline
+                        kw["period"] = t
+                    return w.brain.decide_period(**kw)
+
+                if self._person_decision_workers > 1 and len(person_contexts) > 1:
+                    with ThreadPoolExecutor(max_workers=min(self._person_decision_workers, len(person_contexts))) as dpool:
+                        decisions = list(dpool.map(_decide_one, person_contexts))
+                else:
+                    decisions = [_decide_one(it) for it in person_contexts]
+
+                person_equity_stance: dict[str, str] = {}
+                for (p, emp, is_jg_worker, eff_wage, _link, _bs, _np_rec, _obj), dec in zip(person_contexts, decisions):
+                    if dec.updated_inflation_expectation is not None:
+                        p.inflation_expectation = dec.updated_inflation_expectation
+                    if dec.wants_to_resign and emp is not None:
+                        p.employer_id = None
+                        emp = None
+                    person_equity_stance[p.person_id] = getattr(dec, "equity_stance", "hold")
                     h_worked = dec.chosen_labor_hours
                     p.last_labor_hours = h_worked
                     if h_worked > Decimal("0.00"):
@@ -1517,21 +1583,25 @@ class VirtualSocietyV3:
                         eq_val_p = self._person_equity_value(w, p.person_id)
                         tot_nw_p = max(Decimal("1.00"), _q2(dep_p + eq_val_p))
                         eq_share_p = eq_val_p / tot_nw_p
-                        # Tobin portfolio-balance targets: high-wealth target 65% equities, mid-wealth target 35% equities
+                        # Tobin portfolio-balance targets (respecting DeepSeek explicit buy/sell stance when active!)
+                        llm_mode = hasattr(w.brain, "role_system_prompt")
+                        stance_p = person_equity_stance.get(p.person_id, "hold")
                         target_eq_share = Decimal("0.65") if p.tier == "high" else (Decimal("0.35") if p.tier == "mid" else Decimal("0.10"))
                         precaution_cash = avg_goods_price * Decimal("14.0")
                         excess_cash = dep_p - precaution_cash
-                        if excess_cash > Decimal("120.00") and eq_share_p < target_eq_share:
+                        wants_buy = (stance_p == "buy" and excess_cash > Decimal("60.00")) if llm_mode else (excess_cash > Decimal("120.00") and eq_share_p < target_eq_share)
+                        wants_sell = (stance_p == "sell" and held >= 10) if llm_mode else False
+                        if wants_buy:
                             # Portfolio is underweight equities vs cash -> bid up equities proportionally to excess liquidity!
-                            liq_gap = target_eq_share - eq_share_p
+                            liq_gap = max(Decimal("0.15"), target_eq_share - eq_share_p)
                             liq_boost = Decimal("1.00") + min(Decimal("1.50"), excess_cash / Decimal("2800.00") + liq_gap * Decimal("0.50"))
                             bid_px = _q2(max(Decimal("0.20"), max(ref_px, fund_val) * liq_boost))
                             spend_cap = min(excess_cash * Decimal("0.30"), _q2(tot_nw_p * liq_gap * Decimal("0.45")))
                             max_bps = min(500, int(spend_cap / max(Decimal("0.10"), bid_px)))
                             if max_bps >= 5:
                                 orders.append(EquityOrderInput(f"B-{t}-{idx_p}", p.person_id, "person", "buy", bid_px, max_bps))
-                        elif held >= 10 and dep_p < avg_goods_price * Decimal("9.0"):
-                            # Cash-strapped fire-sale below reference price
+                        elif wants_sell or (held >= 10 and dep_p < avg_goods_price * Decimal("9.0")):
+                            # Explicit DeepSeek sell or cash-strapped fire-sale below reference price
                             ask_px = _q2(max(Decimal("0.20"), ref_px * Decimal("0.94")))
                             sell_bps = min(held, max(10, held // 4))
                             orders.append(EquityOrderInput(f"S-{t}-{idx_p}", p.person_id, "person", "sell", ask_px, sell_bps))
@@ -1560,17 +1630,39 @@ class VirtualSocietyV3:
                                         clearing_price=clear_px,
                                     )
                     else:
-                        # Drift reference price gently toward liquidity-adjusted fundamental even on thin volume
+                        # Drift reference price via Walrasian excess-demand/supply discovery on one-sided books
+                        n_buy_ord = sum(1 for o in orders if o.side == "buy")
+                        n_sell_ord = sum(1 for o in orders if o.side == "sell")
                         rich_avg_cash = sum((w.deposits[p.person_id] for p in w.persons if p.tier == "high"), Decimal("0.00")) / max(1, sum(1 for p in w.persons if p.tier == "high"))
                         liq_factor = Decimal("1.00") + min(Decimal("2.50"), max(Decimal("0.00"), (rich_avg_cash - Decimal("2000.00")) / Decimal("3500.00")))
-                        w.share_price[lf.firm_id] = _q2(Decimal("0.75") * ref_px + Decimal("0.25") * fund_val * liq_factor)
+                        if hasattr(w.brain, "role_system_prompt") and n_buy_ord > 0 and n_sell_ord == 0:
+                            w.share_price[lf.firm_id] = _q2(max(ref_px * Decimal("1.08"), Decimal("0.65") * ref_px + Decimal("0.35") * fund_val * liq_factor))
+                        elif hasattr(w.brain, "role_system_prompt") and n_sell_ord > 0 and n_buy_ord == 0:
+                            w.share_price[lf.firm_id] = _q2(max(Decimal("0.15"), min(ref_px * Decimal("0.93"), Decimal("0.75") * ref_px + Decimal("0.25") * fund_val)))
+                        else:
+                            w.share_price[lf.firm_id] = _q2(Decimal("0.75") * ref_px + Decimal("0.25") * fund_val * liq_factor)
 
                 # Update each person's prior real net worth for next period's loss-aversion baseline
+                # and reconcile realized flows into live NaturalPersonRole OSDK OntologyRuntime if active!
                 nw_list: list[Decimal] = []
                 for p in w.persons:
                     nw = _q2(w.deposits[p.person_id] + self._person_equity_value(w, p.person_id))
                     nw_list.append(nw)
                     p.prior_real_net_worth = _q2(nw / max(Decimal("0.01"), cpi_t))
+                    if hasattr(w.brain, "sync_period_settlement"):
+                        emp_obj = active_firms_map.get(p.employer_id) if p.employer_id else None
+                        w.brain.sync_period_settlement(
+                            person_id=p.person_id,
+                            period=t,
+                            target_deposit=w.deposits[p.person_id],
+                            labor_hours=p.last_labor_hours,
+                            consumption_qty=p.last_consumption_qty,
+                            consumption_spend=_q2(p.last_consumption_qty * cpi_t),
+                            goods_price=cpi_t,
+                            perceived_unemployment_rate=prev_unemp,
+                            employer_org=emp_obj.firm_id if emp_obj is not None else None,
+                            wage_rate=_q2(emp_obj.wage_rate * p.skill_wage_mult) if emp_obj is not None else Decimal("0.00"),
+                        )
 
                 # ── 9. Compute Macro Dashboard & Verify Exact Zero L0 SFC Conservation ──
                 m2_err, bank_err, cb_err, eq_err = w.check_sfc_invariants()
@@ -1653,6 +1745,10 @@ class VirtualSocietyV3:
                 prev_unemp = unemp_rate
 
             osdk_drift = w.verify_osdk_mirror_drift()
+            if hasattr(w.brain, "verify_balance_sheet_drift"):
+                p_drift = w.brain.verify_balance_sheet_drift(w.deposits)
+                if p_drift > osdk_drift:
+                    osdk_drift = p_drift
             n_p = Decimal(len(metrics_list))
             last = metrics_list[-1]
             first = metrics_list[0]

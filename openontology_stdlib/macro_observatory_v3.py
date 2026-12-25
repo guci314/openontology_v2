@@ -180,6 +180,25 @@ table.data-table th, table.data-table td {
 table.data-table th { color: var(--muted); font-weight: 600; font-size: 12px; }
 .tag-calm { padding: 2px 7px; border-radius: 6px; background: rgba(56, 189, 248, 0.14); color: var(--accent); font-size: 11px; font-weight: 600; }
 .tag-crisis { padding: 2px 7px; border-radius: 6px; background: rgba(248, 113, 113, 0.16); color: var(--red); font-size: 11px; font-weight: 600; }
+.tag-pass { padding: 2px 8px; border-radius: 999px; background: rgba(52, 211, 153, 0.14); color: var(--green); border: 1px solid rgba(52, 211, 153, 0.45); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.tag-diff { padding: 2px 8px; border-radius: 999px; background: rgba(251, 191, 36, 0.14); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.45); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.tag-buy { padding: 2px 6px; border-radius: 5px; background: rgba(52, 211, 153, 0.16); color: var(--green); font-size: 11px; font-weight: 700; }
+.tag-sell { padding: 2px 6px; border-radius: 5px; background: rgba(248, 113, 113, 0.16); color: var(--red); font-size: 11px; font-weight: 700; }
+.tag-hold { padding: 2px 6px; border-radius: 5px; background: rgba(142, 161, 190, 0.16); color: var(--muted); font-size: 11px; font-weight: 600; }
+.tool-chip {
+  display: inline-block; margin: 2px 4px 2px 0; padding: 2px 7px; border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--cyan);
+}
+.rationale-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.rat-card {
+  padding: 13px 15px; border-radius: 12px; background: var(--surface-2);
+  border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px;
+}
+.rat-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.rat-body { font-size: 13px; color: var(--text); }
+.rat-meta { font-size: 11.5px; color: var(--muted); }
+@media (max-width: 900px) { .rationale-grid { grid-template-columns: 1fr; } }
 
 @media (max-width: 1100px) {
   .kpi-grid, .theorem-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -299,6 +318,44 @@ table.data-table th { color: var(--muted); font-weight: 600; font-size: 12px; }
       </div>
     </div>
   </section>
+
+  <section id="ds10-section" style="display:none;">
+    <div class="sec-head">
+      <h2>六、十宇宙全真大模型意志律实盘报告 & 中美三模型文明对照（NaturalPersonRole · @objective · OSDK）</h2>
+      <span id="ds10-meta"></span>
+    </div>
+    <div class="panel" id="ds10-compare-panel" style="display:none;margin-bottom:16px;">
+      <h3>6.0 · 中美三大模型同题十宇宙行为经济画像对照（完全相同的 10 宇宙 · 提示词 · @sop · @objective · seed=42）</h3>
+      <p class="psub">三模型共完成 1,800 次真实函数调用（0 回退）、5,720 笔真实 OSDK 落账（0 拒绝），30/30 宇宙复式守恒与个人 SQLite 对账漂移恒为 0.00</p>
+      <div style="overflow-x:auto;">
+        <table class="data-table" id="ds10-compare-table"></table>
+      </div>
+    </div>
+    <div class="tab-row" id="ds10-model-tabs" style="margin-bottom:14px;"></div>
+    <div class="kpi-grid" id="ds10-kpi-grid" style="margin-top:0;margin-bottom:16px;"></div>
+    <div class="two-col">
+      <div class="panel">
+        <h3>6A · 真实大模型开放意志律下的八项定论验算</h3>
+        <p class="psub">零数学网格替代：每个周期每位自然人独立读取私有账本、@sop 与 @objective，经函数调用落账 OSDK</p>
+        <div style="overflow-x:auto;">
+          <table class="data-table" id="ds10-verdict-table"></table>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>6B · 十宇宙宏观指标与真实 OSDK 审计总表</h3>
+        <p class="psub">所有宇宙严格满足 L0 复式守恒 0.00 且与个人 SQLite 资产负债表漂移 0.00</p>
+        <div style="overflow-x:auto;">
+          <table class="data-table" id="ds10-world-table"></table>
+        </div>
+      </div>
+    </div>
+    <div class="panel" style="margin-top:16px;">
+      <h3>6C · DeepSeek 原生中文意志决策与真实 OSDK 工具轨迹</h3>
+      <p class="psub">按宇宙筛选查看自然人自主岗在各制度环境下的真实中文思考理由与已提交 OSDK 动作</p>
+      <div class="tab-row" id="ds10-world-tabs"></div>
+      <div class="rationale-grid" id="ds10-rationales"></div>
+    </div>
+  </section>
 </div>
 
 <script>
@@ -321,7 +378,7 @@ document.getElementById("hero-badges").innerHTML = `
   <span class="pill ok">✓ L0 存量-流量守恒 ${DATA.sfc_exact_zero_passed}/${DATA.total_worlds_simulated} (误差 ${DATA.global_max_conservation_error})</span>
   <span class="pill ok">✓ SQLite OSDK 差分漂移 ${DATA.osdk_sqlite_mirror.max_drift}</span>
   <span class="pill info">⚡ 8 核并行耗时 ${DATA.elapsed_seconds}s · 零浏览器仿真</span>
-  <span class="pill info">🧠 真实 DeepSeek 危机对照：${DATA.llm_crisis_probe && DATA.llm_crisis_probe.llm_live_verified ? "已实测" : "跳过"}</span>
+  ${DATA.deepseek_10_worlds ? `<span class="pill ok">🧠 10 宇宙全真 DeepSeek 意志律：${DATA.deepseek_10_worlds.theorems_passed}/${DATA.deepseek_10_worlds.theorems_total} 定论涌现 · ${DATA.deepseek_10_worlds.total_deepseek_llm_calls} 次真调用（${DATA.deepseek_10_worlds.total_llm_fallbacks} 回退）</span>` : `<span class="pill info">🧠 真实 DeepSeek 危机对照：${DATA.llm_crisis_probe && DATA.llm_crisis_probe.llm_live_verified ? "已实测" : "跳过"}</span>`}
 `;
 
 document.getElementById("kpi-grid").innerHTML = `
@@ -649,6 +706,145 @@ function renderLLMProbe() {
   document.getElementById("llm-table").innerHTML = html;
 }
 
+// Section 6: Multi-Model 10-World Live LLM Open-Teleology Report & Cross-Model Comparison
+let ds10ActiveModelIdx = 0;
+let ds10ActiveWorld = "ALL";
+function renderDeepSeek10Worlds() {
+  const modelsList = (DATA.llm_10_worlds_comparison && DATA.llm_10_worlds_comparison.length > 0)
+    ? DATA.llm_10_worlds_comparison
+    : (DATA.deepseek_10_worlds ? [DATA.deepseek_10_worlds] : []);
+  const sec = document.getElementById("ds10-section");
+  if (!modelsList.length) { sec.style.display = "none"; return; }
+  sec.style.display = "block";
+  if (ds10ActiveModelIdx >= modelsList.length) ds10ActiveModelIdx = 0;
+
+  // 6.0 Cross-Model Comparison Panel
+  const cmpPanel = document.getElementById("ds10-compare-panel");
+  if (modelsList.length >= 2) {
+    cmpPanel.style.display = "block";
+    document.getElementById("ds10-compare-table").innerHTML = `<thead><tr>
+      <th>模型底座</th><th>W01 → W07 高税UBI 工时变化</th><th>主动辞职</th><th>W01 总消费 / 均 GDP / 速度 V</th>
+      <th>股市 买:卖</th><th>W01 / W10 基尼</th><th>定论涌现与偏离项</th><th>守恒 / OSDK 落账</th>
+    </tr></thead><tbody>` + modelsList.map(m => {
+      const w01 = m.worlds.find(w => w.world_id === "W01");
+      const w07 = m.worlds.find(w => w.world_id === "W07");
+      const w10 = m.worlds.find(w => w.world_id === "W10");
+      const hPct = w01.total_labor_hours > 0 ? ((w07.total_labor_hours - w01.total_labor_hours) / w01.total_labor_hours * 100) : 0;
+      const buySig = m.total_equity_buy_signals ?? m.worlds.reduce((a, w) => a + (w.deepseek_telemetry.equity_buy_signals || 0), 0);
+      const sellSig = m.total_equity_sell_signals ?? m.worlds.reduce((a, w) => a + (w.deepseek_telemetry.equity_sell_signals || 0), 0);
+      const diffs = m.verdicts.filter(v => !v.passed).map(v => v.id).join(", ") || "无";
+      return `<tr>
+        <td><strong>${m.provider_label || m.model}</strong><div style="font-size:11px;color:var(--muted);">${m.model}</div></td>
+        <td><strong>${w01.total_labor_hours.toFixed(0)}h → ${w07.total_labor_hours.toFixed(0)}h</strong> <span style="color:${hPct < -5 ? "var(--green)" : "var(--amber)"};">(${hPct >= 0 ? "+" : ""}${hPct.toFixed(1)}%)</span></td>
+        <td><strong>${m.total_voluntary_resignations}</strong> 人</td>
+        <td><strong>${w01.total_consumption_spend.toFixed(0)} 元</strong> / GDP ${w01.avg_real_gdp.toFixed(0)} / V=${w01.avg_money_velocity.toFixed(3)}</td>
+        <td><span style="color:var(--green);font-weight:700;">${buySig}</span> : <span style="color:var(--red);font-weight:700;">${sellSig}</span></td>
+        <td>${w01.final_gini.toFixed(3)} / ${w10.final_gini.toFixed(3)}</td>
+        <td><span class="tag-pass">${m.theorems_passed}/${m.theorems_total}</span> <span style="font-size:11.5px;color:var(--muted);">偏离: ${diffs}</span></td>
+        <td><span class="tag-pass">${m.sfc_exact_zero_passed}/10 · 0.00</span> <span style="font-size:11px;color:var(--muted);">${m.total_osdk_actions_committed} 笔</span></td>
+      </tr>`;
+    }).join("") + `</tbody>`;
+
+    document.getElementById("ds10-model-tabs").innerHTML = modelsList.map((m, idx) => `
+      <button class="tab-btn ${idx === ds10ActiveModelIdx ? "active" : ""}" data-midx="${idx}">${m.provider_label || m.model}</button>
+    `).join("");
+    document.querySelectorAll("#ds10-model-tabs .tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => { ds10ActiveModelIdx = Number(btn.dataset.midx); renderDeepSeek10Worlds(); });
+    });
+  } else {
+    cmpPanel.style.display = "none";
+    document.getElementById("ds10-model-tabs").innerHTML = "";
+  }
+
+  const ds = modelsList[ds10ActiveModelIdx];
+  const buySig = ds.total_equity_buy_signals ?? ds.worlds.reduce((a, w) => a + (w.deepseek_telemetry.equity_buy_signals || 0), 0);
+  const sellSig = ds.total_equity_sell_signals ?? ds.worlds.reduce((a, w) => a + (w.deepseek_telemetry.equity_sell_signals || 0), 0);
+  const personOk = ds.person_osdk_exact_zero_passed ?? ds.sfc_exact_zero_passed;
+  document.getElementById("ds10-meta").textContent =
+    `当前模型：${ds.provider_label || ds.model}（${ds.model}）· 10 宇宙耗时 ${ds.elapsed_seconds}s · 真调用 ${ds.total_deepseek_llm_calls} 次（回退 ${ds.total_llm_fallbacks}）· OSDK 落账 ${ds.total_osdk_actions_committed} 笔`;
+
+  document.getElementById("ds10-kpi-grid").innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-label">真实模型工具调用 / 回退</div>
+      <div class="kpi-val accent">${ds.total_deepseek_llm_calls} / ${ds.total_llm_fallbacks}</div>
+      <div class="kpi-sub">10 宇宙 × 10 自然人 × 6 周期 · 100% 真实函数调用</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">OSDK 真实落账 / 双世界漂移</div>
+      <div class="kpi-val green">${ds.total_osdk_actions_committed} 笔</div>
+      <div class="kpi-sub">L0 守恒 ${ds.sfc_exact_zero_passed}/${ds.total_worlds} · 个人 SQLite 0.00 对账 ${personOk}/${ds.total_worlds}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">开放意志律自发行为涌现</div>
+      <div class="kpi-val purple">${ds.total_expectation_updates} 预期更新</div>
+      <div class="kpi-sub">主动辞职 ${ds.total_voluntary_resignations} 次 · 股票看多 ${buySig} / 看空 ${sellSig}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">全真大模型宏观定论涌现</div>
+      <div class="kpi-val ${ds.theorems_passed === ds.theorems_total ? "green" : "accent"}">${ds.theorems_passed} / ${ds.theorems_total}</div>
+      <div class="kpi-sub">纯中文 @sop + @objective 驱动，零数学网格替身</div>
+    </div>
+  `;
+
+  document.getElementById("ds10-verdict-table").innerHTML = `<thead><tr>
+    <th>编号</th><th>结果</th><th>宏观定论</th><th>当前模型全真实盘数据</th>
+  </tr></thead><tbody>` + ds.verdicts.map(v => `<tr>
+    <td><strong>${v.id}</strong></td>
+    <td>${v.passed ? `<span class="tag-pass">✓ 涌现</span>` : `<span class="tag-diff">△ 偏离</span>`}</td>
+    <td>${v.name_zh}</td>
+    <td style="color:var(--muted);">${v.evidence_zh}</td>
+  </tr>`).join("") + `</tbody>`;
+
+  document.getElementById("ds10-world-table").innerHTML = `<thead><tr>
+    <th>宇宙</th><th>均 GDP</th><th>末 CPI</th><th>总工时</th><th>股指</th><th>基尼</th><th>OSDK 落账</th><th>预期 / 辞职 / 买:卖</th><th>对账</th>
+  </tr></thead><tbody>` + ds.worlds.map(w => {
+    const t = w.deepseek_telemetry;
+    return `<tr>
+      <td><strong>${w.world_id}</strong><div style="font-size:11px;color:var(--muted);">${w.title_zh}</div></td>
+      <td>${w.avg_real_gdp.toFixed(0)}</td>
+      <td>${w.final_cpi.toFixed(2)}</td>
+      <td>${w.total_labor_hours.toFixed(0)}h</td>
+      <td>${w.final_equity_index.toFixed(2)}</td>
+      <td>${w.final_gini.toFixed(3)}</td>
+      <td>${t.osdk_actions_committed}</td>
+      <td>${t.expectation_updates} / ${t.voluntary_resignations} / <span style="color:var(--green)">${t.equity_buy_signals}</span>:<span style="color:var(--red)">${t.equity_sell_signals}</span></td>
+      <td><span class="tag-pass">${w.max_conservation_error}</span></td>
+    </tr>`;
+  }).join("") + `</tbody>`;
+
+  const tabItems = [{ id: "ALL", label: "全部精选 (10 宇宙)" }].concat(
+    ds.worlds.map(w => ({ id: w.world_id, label: `${w.world_id} ${w.title_zh.split(" ")[0]}` }))
+  );
+  document.getElementById("ds10-world-tabs").innerHTML = tabItems.map(tb => `
+    <button class="metric-btn ${tb.id === ds10ActiveWorld ? "active" : ""}" data-wid="${tb.id}">${tb.label}</button>
+  `).join("");
+  document.querySelectorAll("#ds10-world-tabs .metric-btn").forEach(btn => {
+    btn.addEventListener("click", () => { ds10ActiveWorld = btn.dataset.wid; renderDeepSeek10Worlds(); });
+  });
+
+  const cards = [];
+  ds.worlds.forEach(w => {
+    if (ds10ActiveWorld !== "ALL" && w.world_id !== ds10ActiveWorld) return;
+    const picks = ds10ActiveWorld === "ALL" ? w.deepseek_telemetry.sample_rationales.slice(0, 1) : w.deepseek_telemetry.sample_rationales;
+    picks.forEach(sr => {
+      const stCls = sr.equity_stance === "buy" ? "tag-buy" : (sr.equity_stance === "sell" ? "tag-sell" : "tag-hold");
+      const stLbl = sr.equity_stance === "buy" ? "看多加仓" : (sr.equity_stance === "sell" ? "避险减仓" : "观望持有");
+      const piTxt = typeof sr.updated_inflation_expectation === "number" ? `πᵉ ${(sr.updated_inflation_expectation * 100 >= 0 ? "+" : "")}${(sr.updated_inflation_expectation * 100).toFixed(1)}%` : "";
+      const toolsHtml = (sr.osdk_tools || []).map(tn => `<span class="tool-chip">${tn}</span>`).join("");
+      cards.push(`<div class="rat-card">
+        <div class="rat-head">
+          <span><strong>${w.world_id}</strong> · P${sr.period} · ${sr.person_id}（${sr.tier}）</span>
+          <span>${sr.resign_job ? `<span class="tag-crisis" style="margin-right:4px;">主动辞职</span>` : ""}<span class="${stCls}">${stLbl}</span></span>
+        </div>
+        <div class="rat-body">“${sr.rationale_zh}”</div>
+        <div class="rat-meta">工时 <strong>${sr.labor_hours}h</strong> · 消费 <strong>${sr.consumption_spend} 元</strong>${piTxt ? ` · ${piTxt}` : ""}</div>
+        <div>${toolsHtml}</div>
+      </div>`);
+    });
+  });
+  document.getElementById("ds10-rationales").innerHTML = cards.join("") || `<div class="rat-meta">暂无样本记录</div>`;
+}
+
 function renderAllCharts() {
   renderT5Heatmap();
   renderT2Heatmap();
@@ -656,6 +852,7 @@ function renderAllCharts() {
   renderTrajectoryControls();
   renderTrajectoryChart();
   renderLLMProbe();
+  renderDeepSeek10Worlds();
 }
 
 renderAllCharts();

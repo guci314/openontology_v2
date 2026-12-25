@@ -30,6 +30,7 @@ from openontology import (
     TxContext,
     action,
     field,
+    objective,
     op,
     sop,
 )
@@ -621,6 +622,15 @@ class NaturalPersonRole(Role):
         """1. 优先保障当期生存底线消费与到期贷款还本付息；
         2. 依据个人风险厌恶、边际效用递减与通胀/失业预期权衡消费、存款与股票配置；
         3. 若在雇主企业上岗，须同时严格遵守雇主岗位 @sop 并在不满意时决定继续在岗或主动辞职。"""
+
+    @objective(
+        goal="跨期效用最大化（保障刚性生存底线，权衡实物消费、闲暇与实际净财富并规避资产回撤与破产）",
+        metric="cumulative_utility",
+        mode="utility",
+    )
+    def personal_life_objective(self) -> str:
+        """意志律目标函数：在个人存款与在岗工时约束内最大化 U(消费, 闲暇, 实际净财富) - 损失厌恶惩罚 - 生存/破产惩罚；
+        低净值时消费边际效用最高，高净值或通缩/失业危机时预防性现金储蓄与闲暇偏好显著抬升。"""
 
 
 @mod_np.role(label="人口与主权档案管理员")

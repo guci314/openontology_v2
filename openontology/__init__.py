@@ -61,11 +61,14 @@ from .errors import (
 from .objectives import (
     IncentiveContract,
     IncentivePayout,
+    ObjectiveMode,
+    ObjectiveSpec,
     OrgObjectiveKind,
     OrgObjectiveSpec,
     PersonObjectiveSpec,
     SurvivalFloorSpec,
     UtilityEvaluation,
+    objective,
 )
 from .primitives import (
     DateRange,
@@ -106,6 +109,7 @@ __all__ = [
     "action",
     "op",
     "sop",
+    "objective",
     "skill",
     "readonly",
     "webhook",
@@ -115,6 +119,8 @@ __all__ = [
     "ServiceMethodSpec",
     "RoleSpec",
     "SopSpec",
+    "ObjectiveMode",
+    "ObjectiveSpec",
     "ServiceInterfaceSpec",
     "ServiceOperationSpec",
     "AgentInterfaceSpec",

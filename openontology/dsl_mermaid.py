@@ -434,7 +434,8 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
         for rname, rspec in pub_roles.items():
             r_disp = _short_title_cjk(onto, rspec.description, fallback=rname, max_cols=22)
             sop_cnt = f" · {len(rspec.sops)} 条指引" if rspec.sops else ""
-            sb.append(f'        PUB_R_{rname}["{_sb_node_text("💬", r_disp, f"柜台岗位{sop_cnt}")}"]')
+            obj_cnt = f" · {len(rspec.objectives)} 项意志目标" if getattr(rspec, "objectives", ()) else ""
+            sb.append(f'        PUB_R_{rname}["{_sb_node_text("💬", r_disp, f"柜台岗位{sop_cnt}{obj_cnt}")}"]')
         sb.append("    end")
 
     has_core = bool(priv_services or priv_roles or domain_entities)
@@ -461,7 +462,8 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
                 continue
             r_disp = _short_title_cjk(onto, rspec.description, fallback=rname, max_cols=20)
             sop_cnt = f" · {len(rspec.sops)} 条指引" if rspec.sops else ""
-            sb.append(f'        INT_R_{rname}["{_sb_node_text("👤", r_disp, f"内部岗位{sop_cnt}")}"]')
+            obj_cnt = f" · {len(rspec.objectives)} 项意志目标" if getattr(rspec, "objectives", ()) else ""
+            sb.append(f'        INT_R_{rname}["{_sb_node_text("👤", r_disp, f"内部岗位{sop_cnt}{obj_cnt}")}"]')
         if collapsed_priv_roles:
             gr_names = " · ".join(
                 _short_title_cjk(onto, priv_roles[rn].description, fallback=rn, max_cols=12)
