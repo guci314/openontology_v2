@@ -41,7 +41,7 @@ var __export = (target, all) => {
     });
 };
 
-// src/client.js
+// plugins/dsh-openontology-m0/src/client.js
 var exports_client = {};
 __export(exports_client, {
   submitPromptToDshComposer: () => submitPromptToDshComposer,
@@ -58,7 +58,7 @@ __export(exports_client, {
 });
 module.exports = __toCommonJS(exports_client);
 
-// ../antigravity-openontology/ui/src/focus_sync.js
+// plugins/antigravity-openontology/ui/src/focus_sync.js
 function buildModelFocusContext(card) {
   if (!card || typeof card !== "object")
     return { signature: "", text: "" };
@@ -422,7 +422,7 @@ function formatSandboxSyncDisplay(cardMode, fieldName, rawValue, entityStatus = 
   return null;
 }
 
-// ../antigravity-openontology/ui/src/switcher.js
+// plugins/antigravity-openontology/ui/src/switcher.js
 var RECENT_STORAGE_KEY = "oo_m0_recent_identities_v1";
 var MAX_RECENT = 4;
 var AUTO_COLLAPSE_THRESHOLD = 5;
@@ -928,7 +928,7 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
         ui.selectedWorldId = "";
         paintPopover();
         if (switcherMode === "directory" && typeof onLoadDirectory === "function") {
-          const nextPeer = sessions.find((s) => (s.ontology || "") === ui.selectedOnto && s.surface !== "mailbox") || sessions.find((s) => (s.ontology || "") === ui.selectedOnto);
+          const nextPeer = sessions.find((s) => (s.ontology || "") === ui.selectedOnto && (!s.surface || s.surface === "role")) || sessions.find((s) => (s.ontology || "") === ui.selectedOnto);
           if (nextPeer) {
             const nextWid = nextPeer.world_id || (nextPeer.mode === "sandbox" ? `sb_${String(nextPeer.session_id || "").slice(-6)}` : "live");
             onLoadDirectory(nextWid, nextPeer.session_id);
@@ -1016,7 +1016,8 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
       ui.activeRowIdx = -1;
       paintPopover();
       if (switcherMode === "directory" && typeof onLoadDirectory === "function") {
-        onLoadDirectory(activeWorldId, active ? active.session_id : undefined);
+        const dirRolePeer = active && (!active.surface || active.surface === "role") && active || sessions.find((s) => (!s.surface || s.surface === "role") && (s.ontology || "") === activeOnto && (s.world_id || (s.mode === "sandbox" ? `sb_${String(s.session_id || "").slice(-6)}` : "live")) === activeWorldId) || sessions.find((s) => (!s.surface || s.surface === "role") && (s.ontology || "") === activeOnto) || sessions.find((s) => !s.surface || s.surface === "role") || active;
+        onLoadDirectory(activeWorldId, dirRolePeer ? dirRolePeer.session_id : undefined);
       }
     }
   });
@@ -1067,7 +1068,17 @@ function createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServ
       }
     },
     onLoadDirectory: async (targetWorldId, targetSessionId) => {
-      const sid = targetSessionId || state.activeSessionId;
+      const allSess = Array.isArray(state.sessions) ? state.sessions : [];
+      const rawSid = targetSessionId || state.activeSessionId;
+      const rawObj = allSess.find((s) => s.session_id === rawSid) || null;
+      let sid = rawSid;
+      if (rawObj && rawObj.surface && rawObj.surface !== "role") {
+        const rawOnto = rawObj.ontology || "";
+        const rawWid = targetWorldId || rawObj.world_id || (rawObj.mode === "sandbox" ? `sb_${String(rawObj.session_id || "").slice(-6)}` : "live");
+        const rolePeer = allSess.find((s) => (!s.surface || s.surface === "role") && (s.ontology || "") === rawOnto && (s.world_id || (s.mode === "sandbox" ? `sb_${String(s.session_id || "").slice(-6)}` : "live")) === rawWid) || allSess.find((s) => (!s.surface || s.surface === "role") && (s.ontology || "") === rawOnto) || allSess.find((s) => !s.surface || s.surface === "role");
+        if (rolePeer)
+          sid = rolePeer.session_id;
+      }
       if (!sid || !bridge || typeof bridge.callServerTool !== "function")
         return;
       state._switcherLoading = true;
@@ -1082,7 +1093,7 @@ function createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServ
           state._switcherError = "当前仅显示已打开会话；未能拉取完整岗位与人员名录，请重启或重连工作台服务后重试。";
         } else {
           const d = dres.data || {};
-          if (Array.isArray(d.sessions) && (!targetSessionId || targetSessionId === state.activeSessionId)) {
+          if (Array.isArray(d.sessions) && (!targetSessionId || targetSessionId === state.activeSessionId || sid === state.activeSessionId)) {
             state.sessions = d.sessions;
           }
           if (d.switcher_mode)
@@ -1103,7 +1114,7 @@ function createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServ
   };
 }
 
-// ../antigravity-openontology/ui/src/formatters.js
+// plugins/antigravity-openontology/ui/src/formatters.js
 var CARD_SCHEMA = "oo.card/v1";
 var CARD_TYPE_LABELS = {
   role: "岗位工作台",
@@ -1780,7 +1791,7 @@ function groupEntitiesForRoleNav(entities, entityKinds, entityModules, moduleLab
   return { grouped: false, groups: [], flat: sorted };
 }
 
-// ../antigravity-openontology/ui/src/renderer.js
+// plugins/antigravity-openontology/ui/src/renderer.js
 function createM0CardController({ root, doc, bridge }) {
   const documentRef = doc || root.ownerDocument || globalThis.document;
   const state = {
@@ -4393,7 +4404,7 @@ function createM0CardController({ root, doc, bridge }) {
   };
 }
 
-// src/client.js
+// plugins/dsh-openontology-m0/src/client.js
 var VERSION = "0.2.0";
 var name = "openontology-m0-cards";
 var WORKBENCH_TAB_ID = "dsh-openontology-m0-workbench";

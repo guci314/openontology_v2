@@ -300,6 +300,24 @@ class M0SessionWorker:
             for k in self.actor.rls_tags:
                 if k in flat_fl and flat_fl[k]:
                     rls_labels[k] = flat_fl[k]
+                    continue
+                # Majority vote over entities declaring k as an RLS tag (fallback: any field named k),
+                # so minor Chinese description wording differences across composed ontologies never leak raw English keys.
+                counts: dict[str, int] = {}
+                for pass_rls_only in (True, False):
+                    for ecls in self.runtime.ontology.entities.values():
+                        if pass_rls_only and k not in getattr(ecls, "__oo_rls__", ()):
+                            continue
+                        fmeta = getattr(ecls, "__oo_fields__", {}).get(k)
+                        if fmeta is None:
+                            continue
+                        desc = str(getattr(fmeta, "description", "") or "").strip()
+                        if desc and desc != k:
+                            counts[desc] = counts.get(desc, 0) + 1
+                    if counts:
+                        break
+                if counts:
+                    rls_labels[k] = max(counts.items(), key=lambda kv: kv[1])[0]
         return CardActor(
             actor_id=self.actor.actor_id,
             role=self.actor.role,
@@ -1008,11 +1026,35 @@ class M0SessionWorker:
                     init_states = [next(iter(transitions))]
                 st_field = ecls.__oo_status_field__
                 st_lbl_map = getattr(ecls, "__oo_state_labels__", {}) or {}
+                _steady_non_pending = frozenset(
+                    {
+                        "active",
+                        "normal",
+                        "enabled",
+                        "effective",
+                        "approved",
+                        "published",
+                        "good_standing",
+                        "posted",
+                        "cleared",
+                        "settled",
+                        "issued",
+                        "released",
+                        "fully_received",
+                        "pgi_posted",
+                        "bom_active",
+                        "mat_active",
+                        "mo_settled",
+                        "cst_posted",
+                        "lot_released",
+                        "signed",
+                        "paid",
+                    }
+                )
                 cand_states = [
                     s
                     for s in transitions
-                    if transitions.get(s)
-                    and str(s).lower() not in ("active", "normal", "enabled", "effective", "approved", "published", "good_standing")
+                    if transitions.get(s) and str(s).lower() not in _steady_non_pending
                 ]
                 picked = [s for s in init_states if s in cand_states] + [s for s in cand_states if s not in init_states]
                 for wf_st in picked:

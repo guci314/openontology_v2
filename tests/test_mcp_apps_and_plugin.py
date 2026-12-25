@@ -816,3 +816,101 @@ def test_cn_authorities_m0_platform_ratchets(tmp_path: Path) -> None:
         state_labels={"0": "0%", "0.00": "0%", "A": "A级优秀", "B": "B级良好", "SUSPENDED": "已暂停"},
     )
     assert "0.00 元" in msg and "0%" in msg and "0%%" not in msg and "0.17" in msg and "A/B 级" in msg and "已暂停" in msg
+
+
+def test_rls_labels_majority_vote_and_steady_states_excluded_from_pending_summary(tmp_path: Path) -> None:
+    """Platform ratchets from erp_s4_unified R1 escalation:
+    1. RLS tag labels use majority-vote over entity RLS field descriptions instead of leaking raw English keys
+       when composed ontologies have minor description wording differences.
+    2. Completed steady states (POSTED/CLEARED/MO_SETTLED) do not clutter Role pending_summary yellow alerts.
+    """
+    mod_file = tmp_path / "rls_steady_demo.py"
+    mod_file.write_text(
+        '''from __future__ import annotations
+from typing import ClassVar
+from openontology import Actor, Entity, Ontology, Role, Service, TxContext, field, op, sop
+from openontology.runtime import OntologyRuntime
+
+onto = Ontology("rls_steady_demo", description="多实体RLS中文标签与稳态待办测试")
+
+@onto.entity(kind="document")
+class VoucherA(Entity):
+    __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
+        "DRAFT": ("POSTED",),
+        "POSTED": ("REVERSED",),
+        "REVERSED": (),
+    }
+    __state_labels__: ClassVar[dict[str, str]] = {"DRAFT": "草稿", "POSTED": "已过账", "REVERSED": "已冲销"}
+    id: str = field(primary_key=True, auto_generate=True, id_prefix="VA-")
+    ssc_group: str = field(default="SSC-HQ", rls_tag=True, description="所属共享财务中心")
+    status: str = field(default="DRAFT")
+
+@onto.entity(kind="document")
+class VoucherB(Entity):
+    __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
+        "OPEN": ("CLEARED",),
+        "CLEARED": ("CLOSED",),
+        "CLOSED": (),
+    }
+    __state_labels__: ClassVar[dict[str, str]] = {"OPEN": "待核销", "CLEARED": "已清账", "CLOSED": "已关单"}
+    id: str = field(primary_key=True, auto_generate=True, id_prefix="VB-")
+    ssc_group: str = field(default="SSC-HQ", rls_tag=True, description="所属共享财务中心")
+    status: str = field(default="OPEN")
+
+@onto.entity(kind="document")
+class VoucherC(Entity):
+    id: str = field(primary_key=True, auto_generate=True, id_prefix="VC-")
+    ssc_group: str = field(default="SSC-HQ", rls_tag=True, description="共享中心")
+
+@onto.service
+class DemoSvc(Service):
+    @op(readonly=False, roles=("AccountantRole", "admin"))
+    def seed(self, tx: TxContext) -> dict:
+        tx.add(VoucherA(id=tx.generate_id(VoucherA), ssc_group="SSC-HQ", status="POSTED"))
+        tx.add(VoucherB(id=tx.generate_id(VoucherB), ssc_group="SSC-HQ", status="CLEARED"))
+        tx.add(VoucherB(id=tx.generate_id(VoucherB), ssc_group="SSC-HQ", status="OPEN"))
+        tx.add(VoucherC(id=tx.generate_id(VoucherC), ssc_group="SSC-HQ"))
+        return {"ok": True}
+
+@onto.role
+class AccountantRole(Role):
+    allowed_actions: ClassVar[tuple[str, ...]] = ("DemoSvc.seed",)
+    @sop(trigger="财务经办操作指引")
+    def guide(self) -> str:
+        """核对过账凭证并及时处理待核销单据。"""
+        return "处理财务单据"
+
+def build_runtime(brain_db_url: str = "sqlite:///:memory:", *, db_url: str | None = None, **_kw):
+    rt = OntologyRuntime(onto, db_url=db_url or brain_db_url, auto_dispatch=False)
+    rt.bind_human_role(AccountantRole)
+    rt.osdk(Actor(actor_id="seed", role="admin", unmasked=True)).services.invoke(DemoSvc, "seed")
+    return rt
+''',
+        encoding="utf-8",
+    )
+    srv = create_m0_mcp_server(allow_admin=False, switcher_mode="directory")
+    try:
+        opened = srv.call_tool(
+            "open_session",
+            {
+                "runtime_module": str(mod_file),
+                "role": "AccountantRole",
+                "actor_id": "human:acc_1",
+                "rls_tags": {"ssc_group": "SSC-HQ"},
+                "mode": "live",
+                "db_path": str(tmp_path / "brain.sqlite3"),
+            },
+        )
+        assert opened["ok"] is True, opened
+        sid = opened["data"]["session_id"]
+        hb = srv.call_tool("get_role_handbook", {"session_id": sid})
+        assert hb["ok"] is True, hb
+        card = hb["data"]["card"]
+        assert card["actor"]["rls_labels"].get("ssc_group") == "所属共享财务中心"
+        pending = card["payload"].get("pending_summary") or []
+        statuses = {(p["entity"], p["status"]) for p in pending}
+        assert ("VoucherB", "OPEN") in statuses
+        assert ("VoucherA", "POSTED") not in statuses
+        assert ("VoucherB", "CLEARED") not in statuses
+    finally:
+        srv.session_manager.close_all()

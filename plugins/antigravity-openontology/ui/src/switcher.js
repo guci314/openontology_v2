@@ -596,7 +596,7 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
         paintPopover();
         if (switcherMode === "directory" && typeof onLoadDirectory === "function") {
           const nextPeer =
-            sessions.find((s) => (s.ontology || "") === ui.selectedOnto && s.surface !== "mailbox") ||
+            sessions.find((s) => (s.ontology || "") === ui.selectedOnto && (!s.surface || s.surface === "role")) ||
             sessions.find((s) => (s.ontology || "") === ui.selectedOnto);
           if (nextPeer) {
             const nextWid = nextPeer.world_id || (nextPeer.mode === "sandbox" ? `sb_${String(nextPeer.session_id || "").slice(-6)}` : "live");
@@ -687,7 +687,13 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
       ui.activeRowIdx = -1;
       paintPopover();
       if (switcherMode === "directory" && typeof onLoadDirectory === "function") {
-        onLoadDirectory(activeWorldId, active ? active.session_id : undefined);
+        const dirRolePeer =
+          (active && (!active.surface || active.surface === "role") && active) ||
+          sessions.find((s) => (!s.surface || s.surface === "role") && (s.ontology || "") === activeOnto && (s.world_id || (s.mode === "sandbox" ? `sb_${String(s.session_id || "").slice(-6)}` : "live")) === activeWorldId) ||
+          sessions.find((s) => (!s.surface || s.surface === "role") && (s.ontology || "") === activeOnto) ||
+          sessions.find((s) => !s.surface || s.surface === "role") ||
+          active;
+        onLoadDirectory(activeWorldId, dirRolePeer ? dirRolePeer.session_id : undefined);
       }
     }
   });
@@ -736,7 +742,19 @@ export function createSwitcherCallbacks({ state, bridge, extractToolPayload, inv
       }
     },
     onLoadDirectory: async (targetWorldId, targetSessionId) => {
-      const sid = targetSessionId || state.activeSessionId;
+      const allSess = Array.isArray(state.sessions) ? state.sessions : [];
+      const rawSid = targetSessionId || state.activeSessionId;
+      const rawObj = allSess.find((s) => s.session_id === rawSid) || null;
+      let sid = rawSid;
+      if (rawObj && rawObj.surface && rawObj.surface !== "role") {
+        const rawOnto = rawObj.ontology || "";
+        const rawWid = targetWorldId || rawObj.world_id || (rawObj.mode === "sandbox" ? `sb_${String(rawObj.session_id || "").slice(-6)}` : "live");
+        const rolePeer =
+          allSess.find((s) => (!s.surface || s.surface === "role") && (s.ontology || "") === rawOnto && (s.world_id || (s.mode === "sandbox" ? `sb_${String(s.session_id || "").slice(-6)}` : "live")) === rawWid) ||
+          allSess.find((s) => (!s.surface || s.surface === "role") && (s.ontology || "") === rawOnto) ||
+          allSess.find((s) => !s.surface || s.surface === "role");
+        if (rolePeer) sid = rolePeer.session_id;
+      }
       if (!sid || !bridge || typeof bridge.callServerTool !== "function") return;
       state._switcherLoading = true;
       state._switcherError = "";
@@ -751,7 +769,7 @@ export function createSwitcherCallbacks({ state, bridge, extractToolPayload, inv
           state._switcherError = "当前仅显示已打开会话；未能拉取完整岗位与人员名录，请重启或重连工作台服务后重试。";
         } else {
           const d = dres.data || {};
-          if (Array.isArray(d.sessions) && (!targetSessionId || targetSessionId === state.activeSessionId)) {
+          if (Array.isArray(d.sessions) && (!targetSessionId || targetSessionId === state.activeSessionId || sid === state.activeSessionId)) {
             state.sessions = d.sessions;
           }
           if (d.switcher_mode) state.switcherMode = d.switcher_mode;
