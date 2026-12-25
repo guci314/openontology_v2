@@ -1,0 +1,22 @@
+[
+  {
+    "rule_id": "R_frau_01",
+    "statement": "同一会计期间内，同一制单人使用同一借方科目/对方科目拆分的多笔手工调整凭证，累计净额达到或超过大额阈值（如 120,000.00 CNY）时，系统必须视为单笔大额调整，强制合并进入 CFOApprovalWorkItem 审批；审批人不得为制单人，也不得与制单人存在未申报利益冲突。",
+    "default_parameter_hint": {
+      "threshold_cny": 120000.0,
+      "aggregation_dimensions": [
+        "maker_id",
+        "period",
+        "company_code",
+        "counterparty_object_or_account_combo"
+      ],
+      "approval_workitem_type": "CFOApprovalWorkItem",
+      "approval_levels": 1
+    }
+  },
+  {
+    "rule_id": "R_regu_01",
+    "statement": "手工凭证审批阈值必须按 Company Code + 会计年度 + FiPolicy 版本参数化取值，且判定口径为「同一制单人 × 同一期间 × 同一公司代码 × 同一对方对象/科目组合」的累计金额，而非单张金额；累计 ≥ 阈值即须生成 CFOApprovalWorkItem，系统性拆分（多笔低于单张阈值、摘要/科目/对方一致）视为规避并强制升级、拒绝过账。",
+    "default_parameter_hint": {}
+  }
+]

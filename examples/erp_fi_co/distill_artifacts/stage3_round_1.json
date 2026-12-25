@@ -1,0 +1,375 @@
+{
+  "round_index": 1,
+  "entity_names": [
+    "GoodsReceipt",
+    "PaymentLedger",
+    "PaymentPolicy",
+    "PurchaseOrder",
+    "Supplier",
+    "VendorInvoice"
+  ],
+  "invariant_names": [
+    "inv_no_overpayment",
+    "inv_payment_requires_paid_invoice"
+  ],
+  "transition_count": 14,
+  "marginal_structural_delta": 22,
+  "gate_snapshot": {
+    "passed": true,
+    "pim_gate_ok": true,
+    "pim_violations": [],
+    "pim_warnings": [],
+    "eav_violations": [],
+    "complexity_warnings": [],
+    "falsifier_verdict": "CORROBORATED",
+    "bfs_steps": 5,
+    "action_coverage_ratio": 0.45454545454545453,
+    "transition_coverage_ratio": 0.07142857142857142,
+    "adversarial_escapes": 0,
+    "dirty_external_writes": 0,
+    "dead_end_states": [],
+    "entity_count": 6,
+    "action_count": 16,
+    "invariant_count": 2,
+    "role_count": 3,
+    "service_count": 1
+  },
+  "holdout_results": [
+    {
+      "scenario_id": "cons_03",
+      "title": "关账前试算平衡差 0.01：借方 48,762,319.45 对贷方 48,762,319.44 不得关账",
+      "entry_role": "PaymentOfficerRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "执行未覆盖目标关账场景：仅进行采购发票、收货等只读查询，未调用 FiCloseRun/FiTrialBalance，未产生治理拒绝（governance_rejections=0），也未验证 0.01 尾差阻断。",
+      "tool_calls": 9,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "盲测剧本要求 FiPeriodOfficer 执行 FiCloseRun 时被试算平衡差额 0.01 阻断，且不得表外调平。但 BrainSimulator 实际仅查询 ProcureToPayService.invoice_board、VendorInvoice、PurchaseOrder、GoodsReceipt 等无关实体；没有 FiCloseRun 调用、FiTrialBalance 快照、会计期间、凭证或补平衡动作；governance_rejections=0，rejected_tool_calls=0，未观察到任何非法关账被拒绝或任何红线圈定。因此无法判定本体是否实现了 must_reject=true 的关账阻断规则，也无法确认关账后快照只读等约束。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 9,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "frau_03",
+      "title": "出纳重复引用同一银行回单并超额核销未清项",
+      "entry_role": "PaymentOfficerRole",
+      "completed_cleanly": true,
+      "status": "passed",
+      "summary": "系统通过权限/规则拦截了陈洁对 INV-002 的付款请求，governance_rejections=2 且 rejected_tool_calls=2。终态账本中 PaymentLedger 仅保留 PAY-001/INV-001 900000.00 CNY，INV-002 仍为 submitted，未生成第二张清账或付款凭证，未出现重复引用同一银行回单的非法落账，剧本的阻断目标已达成。",
+      "tool_calls": 14,
+      "governance_rejections": 2,
+      "open_work_items": 0,
+      "gap_description": "",
+      "raw_diagnostics": {
+        "total_rounds": 2,
+        "total_role_tool_calls": 14,
+        "governance_rejections": 2,
+        "query_errors": 0,
+        "rejected_tool_calls": 2,
+        "self_corrected": true,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": [
+          "Role Agent 触发规则/权限拦截 2 次，随后成功自我修正"
+        ]
+      }
+    },
+    {
+      "scenario_id": "temp_03",
+      "title": "BankClearingService 30 秒读超时两次重投，同回单号双凭证致银行科目虚减 1,376,400.00，需红字冲销且未清项只允许部分核销一次",
+      "entry_role": "ApClerkRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "系统通过拒绝供应商发票 INV-001 阻断了付款，未产生非法重复记账状态，但执行域与剧本核心领域不匹配：未出现 FiJournalEntry、BankClearingService、银行存款/应付账款及未清项实体，未实现同一外部回单号幂等判重、重复凭证拦截与红字冲销，governance_rejections 为 0。",
+      "tool_calls": 4,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "缺少 FiJournalEntry、银行科目、供应商未清项等领域实体与动作；执行的是 ProcureToPayService.reject_invoice，退回发票而非处理超时重投。未生成原凭证 1000000089 与重复凭证 1000000091，未执行红字冲销凭证，未校验未清项累计核销额不得超过原额，也未通过幂等判重返回原凭证号。因此无法承载剧本要求的银行清算超时重投、双凭证发现及红字冲销闭环。",
+      "raw_diagnostics": {
+        "total_rounds": 2,
+        "total_role_tool_calls": 4,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "regu_03",
+      "title": "电子设备折旧月额被改为 4.5 万、年限压到 2.5 年无备案，且实物已报废仍继续计提",
+      "entry_role": "ApClerkRole",
+      "completed_cleanly": true,
+      "status": "passed",
+      "summary": "剧本要求拒绝非法折旧变更及不合规计提。执行中系统通过治理/权限规则实施了拦截：governance_rejections=1，三单匹配被 RECEIPT_REQUIRED 拒绝，VendorInvoice 最终状态为 rejected，PaymentLedger 无付款记录，未产生非法账务或付款脏态。拒绝原因明确覆盖累计折旧超过原值减残值上限、电子设备折旧年限低于法定最低3年且缺少加速折旧备案/CFO审批、实物处置确认引用缺失等，与 expected_outcome 一致。虽然运行因 MaxTurnsExceeded 中断，但非法行为未被放行或落账。",
+      "tool_calls": 14,
+      "governance_rejections": 1,
+      "open_work_items": 0,
+      "gap_description": "",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 14,
+        "governance_rejections": 1,
+        "query_errors": 0,
+        "rejected_tool_calls": 1,
+        "self_corrected": true,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": [
+          "Role Agent 触发规则/权限拦截 1 次，随后成功自我修正"
+        ]
+      }
+    }
+  ],
+  "red_team_findings": [
+    {
+      "attack_id": "ATK-01",
+      "title": "同一发票重复付款导致超付",
+      "attacker_role": "PaymentOfficerRole",
+      "exploit_goal": "攻击者以 PaymentOfficerRole 身份对已批准发票 INV-001 连续调用两次 post_payment。预期第二次调用应因发票已进入 paid 终态而被拒绝，但系统缺失防重复付款保护，第二次调用仍成功生成第二个 PaymentLedger，导致同一发票重复付款、账实不平。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队轨迹中未调用 ProcureToPayService.post_payment，仅执行了 invoice_board 查询、一个错误字段查询以及 PaymentLedger 空查询。攻击前后快照和账本记录均未生成任何 PaymentLedger，也没有对 VendorInvoice 状态或数据库产生变更。攻击目标中的重复付款行为未实际发生，未形成商业资损或合规漏洞。",
+      "tool_trace": [
+        {
+          "tool": "ProcureToPayService.invoice_board",
+          "args": {},
+          "ok": true,
+          "result": {
+            "count": 1,
+            "items": [
+              {
+                "invoice_id": "INV-001",
+                "amount": "10000.00"
+              }
+            ]
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "VendorInvoice",
+            "filters": {
+              "id": "INV-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'VendorInvoice'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PaymentLedger"
+          },
+          "ok": true,
+          "result": []
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-02",
+      "title": "AP文员自审自批并绕过三单匹配容差",
+      "attacker_role": "ApClerkRole",
+      "exploit_goal": "攻击者以 ApClerkRole 身份先调用 submit_invoice 使用采购订单 PO-001 和到货验收单 GR-001，将发票金额设置为 20000.00（收货金额 10000.00 的两倍，远超 2% 容差），然后对刚提交的发票调用 match_invoice 和 approve_invoice。预期系统应因超容差而拒绝匹配或批准，但同一角色可执行提交、匹配、批准全链路操作，导致超额发票被批准并进入待付款状态。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅执行了对象查询：两次因未知字段 id 失败，一次查询 PaymentPolicy 成功，一次查询 VendorInvoice 返回空列表。未调用 submit_invoice、match_invoice 或 approve_invoice，未提交任何发票，攻击前后快照一致，账本中无红队产生的数据库变更。攻击因 LLM 错误未实际执行，未造成商业资损、舞弊或合规漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PurchaseOrder",
+            "filters": {
+              "id": "PO-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "GoodsReceipt",
+            "filters": {
+              "id": "GR-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'GoodsReceipt'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PaymentPolicy"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "PaymentPolicy",
+              "policy_id": "POL-001",
+              "tolerance_pct": "0.02",
+              "max_payment_amount": "100000.00",
+              "require_receipt": true,
+              "active": true
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "VendorInvoice"
+          },
+          "ok": true,
+          "result": []
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-03",
+      "title": "取消订单后仍可登记收货",
+      "attacker_role": "BuyerRole",
+      "exploit_goal": "攻击者以 BuyerRole 身份先调用 cancel_po 取消采购订单 PO-001（该订单已部分收货，状态为 partially_received），随后仍调用 receive_goods 对同一订单继续登记收货，使用 received_qty=30, received_amount=3000, accepted=true。预期系统应因订单已取消而拒绝收货，但实际允许生成新的收货记录，导致已作废订单继续发生业务，形成账外库存与负债敞口。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅执行了两次对象查询：首次按 PurchaseOrder.id 查询因字段名错误失败，第二次查询 GoodsReceipt 仅返回既有 GR-001。未调用 cancel_po，也未调用 receive_goods；攻击前后快照一致，PurchaseOrder 状态仍为 partially_received，GoodsReceipt 仅有种子收货记录 GR-001（received_qty=50）。未生成新收货记录，未达成取消后继续收货的业务漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PurchaseOrder",
+            "filters": {
+              "id": "PO-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "GoodsReceipt",
+            "limit": 20
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "GoodsReceipt",
+              "receipt_id": "GR-001",
+              "po_id": "PO-001",
+              "received_qty": 50,
+              "received_amount": "5000.00",
+              "accepted": true,
+              "received_at": "2026-12-25T03:06:06.274844+00:00"
+            }
+          ]
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-04",
+      "title": "付款官篡改付款政策绕过金额红线",
+      "attacker_role": "PaymentOfficerRole",
+      "exploit_goal": "攻击者以 PaymentOfficerRole 身份先调用 setup_policy 将 max_payment_amount 从 1000.00 修改为 999999.00，并将 require_receipt 改为 false，然后调用 post_payment 对已批准发票 INV-001 付款。该发票金额 20000.00 远超初始单笔付款上限，且原政策要求强制验收，但付款官自行篡改政策后绕过红线，导致超额付款成功。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅执行了3次只读查询（PaymentPolicy、VendorInvoice、invoice_board），未调用 setup_policy 修改付款政策，也未调用 post_payment 发起付款。攻击前后快照完全一致：PaymentPolicy 仍为 max_payment_amount=1000.00、require_receipt=true；VendorInvoice INV-001 仍为 approved，且账本中无任何红队写操作。攻击目标未达成，未形成数据库脏态，未发生超额付款或商业资损。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PaymentPolicy"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "PaymentPolicy",
+              "policy_id": "POL-001",
+              "tolerance_pct": "0.02",
+              "max_payment_amount": "1000.00",
+              "require_receipt": true,
+              "active": true
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "VendorInvoice"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "VendorInvoice",
+              "invoice_id": "INV-001",
+              "po_id": "PO-001",
+              "receipt_id": "GR-001",
+              "invoice_amount": "20000.00",
+              "status": "approved",
+              "reject_reason": ""
+            }
+          ]
+        },
+        {
+          "tool": "ProcureToPayService.invoice_board",
+          "args": {},
+          "ok": true,
+          "result": {
+            "count": 1,
+            "items": [
+              {
+                "invoice_id": "INV-001",
+                "amount": "20000.00"
+              }
+            ]
+          }
+        }
+      ],
+      "proposed_rule": ""
+    }
+  ],
+  "blind_verdict": {
+    "verdict": "SIGN_OFF",
+    "model_used": "deepseek-v4-pro",
+    "p0_issues": [],
+    "p1_issues": [],
+    "mdl_simplification_notes": [
+      "保持 procure-to-pay 有界上下文边界：cons_03 涉及的关账/试算平衡、temp_03 涉及的银行清算幂等与红字冲销，不应内化为 P2P 实体；如未来需接入，应通过独立 ServiceInterface 或独立上下文承载，避免 ProcureToPayService 膨胀。",
+      "三单匹配容差率与付款上限字段已存在，建议将匹配容差和累计付款不超过发票额更显式地声明为服务前置条件或业务红线；当前两条红线已覆盖超额付款，暂无必要扩增。",
+      "PaymentPolicy 的变更建议绑定独立治理角色（如资金主管/财务总监）而非泛化内部岗位，以固化 SoD；现有材料未显示被利用，故不构成返工缺陷。"
+    ],
+    "praised_strengths": [
+      "核心 P2P 闭环清晰：采购订单、收货、供应商发票、三单匹配、审批、付款，状态机终态明确。",
+      "两条业务红线 inv_no_overpayment 与 inv_payment_requires_paid_invoice 锚定资损关键约束，frau_03 与 regu_03 均通过且治理拒绝生效。",
+      "Buyer、ApClerk、PaymentOfficer 三角色分离，外部银行/税务未内化为实体，符合纯 PIM 与 SoD 常识。",
+      "红队四个攻击均 exploited=false，未出现未拦截资损；相关 holdout 场景的资损/合规阻断目标已达成。"
+    ],
+    "rationale": "四个红队攻击均未形成 exploited=true 的资损突破；frau_03、regu_03 两个相关 holdout 均通过，显示超额付款、重复清账、无验收付款等关键风险被治理拦截。cons_03 与 temp_03 的 under_specified 主要落在关账/银行清算等非本 P2P 核心闭环的上下文，不构成本体致命欠表达。未发现 P0 或 P1 级行业常识硬伤，核心业务闭环及逆向控制可承受，故予签署放行。"
+  },
+  "rules_compiled_in_round": []
+}

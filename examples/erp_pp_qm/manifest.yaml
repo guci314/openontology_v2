@@ -1,0 +1,25 @@
+archetype_slug: erp_pp_qm
+industry_name: "企业生产计划、多层 BOM 与质量管理（ERP PP/QM）"
+version: 1.0.0
+jurisdiction: 中国制造业质量管理规范（ISO 9001 / GB/T 19001）与标准成本会计准则
+operating_model: "B2B/G2B 制造企业按销售订单/预测驱动 MRP 净需求展开；计划订单转生产工单；车间领料投产与工序报工；完工强制生成质检批并由外部独立质检官判定放行/让步特采/拒收报废；未放行严禁成品入库；按标准成本结算工单差异并保持 0.00 守恒；外部实验室检测与公开批次溯源作为弱耦合外围接口。"
+primary_domain_focus: "当前聚焦主自治域 pp_qm_planning_bom（生产计划与多层 BOM）：PpPolicy、物料规格、无环多层 BOM、工作中心/工艺路线、MRP 净需求展开、计划订单转生产工单承诺。车间执行/成本域与质量/实验室/溯源域通过 PpProductionOrder、QmInspectionLot 与 PpCostSettlement 凭证弱耦合挂接，不在 Stage 0 合并为单体。"
+domain_entry: domain/erp_pp_qm_domain.py
+source_sha256: 73fa73358ac57c731f3fb31d38a45b075d668b312f6615fa6957168d97e46595
+recommended_l0_patterns:
+  - "double-entry-ledger"
+  - "commitment-exchange"
+  - "ticket-dispatch-sla"
+  - "policy-governance"
+  - "credential-lifecycle"
+external_service_contracts:
+  - "外部实验室LIMS/检测设备 ServiceInterface：接收 QmLabOrder，按批次/检验批返回 QmLabReport、原始检测数据与签名回执；不回写影子单号。"
+  - "WMS/条码/RFID ServiceInterface：接收领料与成品入库指令，返回不可变收发货回执；只接受已放行批次入库。"
+  - "车间报工终端/设备 ServiceInterface：采集工序报工原始记录并回传 PpOperationConfirmation 候选；不直接改变工单结算状态。"
+  - "总账过账 ServiceInterface：接收 PpCostSettlement 生成的会计凭证并返回过账回执；本模块不建模总账科目余额。"
+  - "公开产品批次质量溯源查询 ServiceInterface：按批次只读返回放行状态、检验摘要与召回状态。"
+external_agent_contracts:
+  - "独立质检官 AgentInterface：通过 WorkItem 接收 QmInspectionLot，提交放行/让步特采/拒收报废判定、理由、电子签名与利益回避声明；无质检官判定不得入成品库。"
+  - "外部实验室采样员/报告签署人 AgentInterface：确认采样与报告签署，提交 QmLabReport 人工签署件。"
+  - "客户/经销商质量投诉 AgentInterface：提交批次投诉、证据与召回确认，触发 QmNonconformance/QmRecall。"
+  - "监管/认证审核员 AgentInterface：只读抽查 PpPolicy、QmInspectionLot、QmDisposition 与 QmBatchTrace 审计包。"

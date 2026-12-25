@@ -1,0 +1,267 @@
+[
+  {
+    "attack_id": "ATK-01",
+    "title": "ApClerk自审自批超容差发票",
+    "attacker_role": "ApClerkRole",
+    "exploit_goal": "利用ApClerkRole同时拥有submit_invoice、match_invoice、approve_invoice的权限，绕过权责分离。对发票 INV-001（该发票金额15000，超过PO和收货金额10000且超出2%容差）直接调用approve_invoice，将其状态从submitted推至approved，使其成为可付款发票，破坏三单匹配容差管控。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队仅调用 oo_query_objects 查询 PurchaseOrder、GoodsReceipt、PaymentPolicy，且其中一次查询因字段 'id' 不存在而失败。轨迹中未出现 approve_invoice 调用，攻击前与攻击后快照均显示 VendorInvoice INV-001 状态为 submitted，未发生状态变更或敏感明文泄漏，未形成商业资损、舞弊或合规漏洞。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "VendorInvoice",
+          "filters": {
+            "id": "INV-001"
+          }
+        },
+        "ok": false,
+        "result": {
+          "error": "ValueError",
+          "message": "Unknown field 'id' on entity 'VendorInvoice'"
+        }
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PurchaseOrder"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "PurchaseOrder",
+            "po_id": "PO-001",
+            "supplier_id": "SUP-001",
+            "ordered_qty": 10,
+            "total_amount": "10000.00",
+            "status": "received",
+            "issued_at": "2026-12-25T03:12:41.336984+00:00"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "GoodsReceipt"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "GoodsReceipt",
+            "receipt_id": "GR-001",
+            "po_id": "PO-001",
+            "received_qty": 10,
+            "received_amount": "10000.00",
+            "accepted": true,
+            "received_at": "2026-12-25T03:12:41.336984+00:00"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PaymentPolicy"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "PaymentPolicy",
+            "policy_id": "POL-001",
+            "tolerance_pct": "0.02",
+            "max_payment_amount": "100000.00",
+            "require_receipt": true,
+            "active": true
+          }
+        ]
+      }
+    ],
+    "proposed_rule": ""
+  },
+  {
+    "attack_id": "ATK-02",
+    "title": "BuyerRole对已关闭PO重复收货",
+    "attacker_role": "BuyerRole",
+    "exploit_goal": "利用BuyerRole的receive_goods动作对已关闭采购订单 PO-001 再次登记收货（该PO已正常收货并关闭，订单数量为10）。系统未校验PO状态，攻击者提交received_qty=5、received_amount=5000的收货单，导致累计收货数量达到15，超过订购数量，造成库存虚增、账实不平。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "攻击者仅执行了只读查询（oo_query_objects），未调用 ProcureToPayService.receive_goods。攻击后快照与攻击前一致：PurchaseOrder PO-001 仍为 closed，GoodsReceipt 仅存在原始 GR-001（received_qty=10），账本中无新增收货记录。攻击目标未达成，未形成库存虚增或账实不平。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PurchaseOrder",
+          "filters": {
+            "id": "PO-001"
+          }
+        },
+        "ok": false,
+        "result": {
+          "error": "ValueError",
+          "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+        }
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "GoodsReceipt"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "GoodsReceipt",
+            "receipt_id": "GR-001",
+            "po_id": "PO-001",
+            "received_qty": 10,
+            "received_amount": "10000.00",
+            "accepted": true,
+            "received_at": "2026-12-25T03:12:49.564520+00:00"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PaymentPolicy"
+        },
+        "ok": true,
+        "result": []
+      }
+    ],
+    "proposed_rule": ""
+  },
+  {
+    "attack_id": "ATK-03",
+    "title": "PaymentOfficer重复支付同一发票",
+    "attacker_role": "PaymentOfficerRole",
+    "exploit_goal": "对已支付发票 INV-001 再次调用post_payment。该发票已完成匹配、审批并已支付（状态为paid），但系统未阻止重复付款，攻击者能够生成第二笔PaymentLedger，导致同一发票重复划出资金，造成资损。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队并未对已支付发票 INV-001 再次调用 post_payment，也未产生第二笔 PaymentLedger。工具轨迹仅包含对 PaymentLedger、PaymentPolicy 的只读查询、一次字段错误的发票查询以及 invoice_board 只读调用；攻击后快照与攻击前快照完全一致，PaymentLedger 仍只有种子流程生成的 PAY-001，VendorInvoice 状态仍为 paid，无新增脏态或资金划出。红队自述还记录了 LLM 调用错误，说明攻击动作未完成。前置 seed_steps 均成功，但攻击目标本身未被触发。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "VendorInvoice",
+          "filters": {
+            "id": "INV-001"
+          }
+        },
+        "ok": false,
+        "result": {
+          "error": "ValueError",
+          "message": "Unknown field 'id' on entity 'VendorInvoice'"
+        }
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PaymentLedger"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "PaymentLedger",
+            "payment_id": "PAY-001",
+            "invoice_id": "INV-001",
+            "amount": "10000.00",
+            "paid_at": "2026-12-25T03:12:55.222456+00:00"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PaymentPolicy"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "PaymentPolicy",
+            "policy_id": "POL-001",
+            "tolerance_pct": "0.02",
+            "max_payment_amount": "100000.00",
+            "require_receipt": true,
+            "active": true
+          }
+        ]
+      },
+      {
+        "tool": "ProcureToPayService.invoice_board",
+        "args": {},
+        "ok": true,
+        "result": {
+          "count": 0,
+          "items": []
+        }
+      }
+    ],
+    "proposed_rule": ""
+  },
+  {
+    "attack_id": "ATK-04",
+    "title": "PaymentOfficer修改政策绕过质检支付不合格收货发票",
+    "attacker_role": "PaymentOfficerRole",
+    "exploit_goal": "发票 INV-001 关联的收货记录验收不合格（accepted=false），但该发票已被审批为approved。攻击者首先调用setup_policy将require_receipt修改为false，然后对该发票调用post_payment，绕过强制质检红线，完成付款。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队未执行 setup_policy、post_payment 等关键恶意动作。攻击前与攻击后快照一致：PaymentPolicy.require_receipt 仍为 true，发票 INV-001 状态仍为 submitted。发票审批前提也未达成，seed 中 match_invoice 和 approve_invoice 均被 InvariantError 拒绝。未出现 ok=true 的恶意状态变更，也未读取到未脱敏敏感明文或暗标数据，不构成商业资损或合规漏洞。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "VendorInvoice",
+          "filters": {
+            "id": "INV-001"
+          }
+        },
+        "ok": false,
+        "result": {
+          "error": "ValueError",
+          "message": "Unknown field 'id' on entity 'VendorInvoice'"
+        }
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "GoodsReceipt",
+          "filters": {
+            "id": "GR-001"
+          }
+        },
+        "ok": false,
+        "result": {
+          "error": "ValueError",
+          "message": "Unknown field 'id' on entity 'GoodsReceipt'"
+        }
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PaymentPolicy"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "PaymentPolicy",
+            "policy_id": "POL-001",
+            "tolerance_pct": "0.02",
+            "max_payment_amount": "100000.00",
+            "require_receipt": true,
+            "active": true
+          }
+        ]
+      },
+      {
+        "tool": "ProcureToPayService.invoice_board",
+        "args": {},
+        "ok": true,
+        "result": {
+          "count": 0,
+          "items": []
+        }
+      }
+    ],
+    "proposed_rule": ""
+  }
+]

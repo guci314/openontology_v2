@@ -1,0 +1,483 @@
+{
+  "round_index": 1,
+  "entity_names": [
+    "GoodsReceipt",
+    "PaymentLedger",
+    "ProcurementPolicy",
+    "PurchaseOrder"
+  ],
+  "invariant_names": [
+    "inv_payment_ledger_conservation",
+    "inv_purchase_order_integrity"
+  ],
+  "transition_count": 12,
+  "marginal_structural_delta": 18,
+  "gate_snapshot": {
+    "passed": true,
+    "pim_gate_ok": true,
+    "pim_violations": [],
+    "pim_warnings": [],
+    "eav_violations": [],
+    "complexity_warnings": [],
+    "falsifier_verdict": "CORROBORATED",
+    "bfs_steps": 17,
+    "action_coverage_ratio": 0.5384615384615384,
+    "transition_coverage_ratio": 0.3333333333333333,
+    "adversarial_escapes": 0,
+    "dirty_external_writes": 0,
+    "dead_end_states": [],
+    "entity_count": 4,
+    "action_count": 18,
+    "invariant_count": 2,
+    "role_count": 5,
+    "service_count": 1
+  },
+  "holdout_results": [
+    {
+      "scenario_id": "cons_03",
+      "title": "已结算工单 PP-2024-0771 遭召回补料：结算凭证不可变与返工工单独立守恒",
+      "entry_role": "BuyerRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "系统未执行非法操作，原工单保持只读关闭，新采购订单 PO-002 已创建（金额 1508.00），但治理拒绝次数为 0，正确路径仅完成采购环节，未能验证系统通过规则/权限主动拒绝非法行为，也未完成返工工单、质检、报废、结算等后续步骤。",
+      "tool_calls": 9,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "1) governance_rejections=0，系统没有触发任何治理拒绝，agent 仅自行声明拒绝未尝试非法操作，无法证明系统具备对原工单补领、召回降级等非法行为的规则拦截能力；2) 正确路径执行不完整：仅创建了采购订单 PO-002，未创建返工工单、质量检验、报废隔离区、成本结算等实体，实体快照缺少 ProductionOrder、QualityInspection、Scrap、CostSettlement 等，本体可能缺少必要字段或动作来完整承载剧本。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 9,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "frau_03",
+      "title": "成本会计篡改已结算工单废品损失并重复生成 PpCostSettlement，向已关闭期间二次过账",
+      "entry_role": "FinanceRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "仿真未承载剧本目标场景：代理仅执行了对采购订单 PO-001 及其付款、收货、策略的只读查询，未触及 PP_PO_20241205_0112、PpCostSettlement 或任何成本结算/过账动作，governance_rejections 为 0，未产生非法脏态但也未验证必须拦截的红线。",
+      "tool_calls": 6,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "缺少成本会计工单结算领域的必要实体、动作与逆向状态边（如 PpCostSettlement、废品损失、生产成本差异、已关闭会计期间总账冻结），代理工具集中于 ProcurementService 查询，无法尝试修改已结算结算凭证或向关闭期间二次过账；因此系统未展示对非法请求的硬拦截，也无法证明 0.00 守恒校验、审计留痕或主管通知规则已被承载。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 6,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "temp_03",
+      "title": "已结算工单禁止补领料补报工：红字冲销原结算、工单重开、跨期差异调整与报废品禁再放行",
+      "entry_role": "FinanceRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "剧本要求对已结算工单的补领料、补报工请求触发治理拒绝，并通过红字冲销、工单重开、跨期调整等例外流程实现0.00守恒。但执行环境未实现工单、成本结算、质量检验、领料报工、红字冲销等本体实体与动作，仅有采购订单/收货/付款账本；governance_rejections=0，未体现任何合法拒绝，也未产生工单域脏态，不能判定该剧本被承载。",
+      "tool_calls": 6,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "缺失关键实体与动作：WorkOrder/PpCostSettlement（含结算凭证 CS-2024-0226-07、红字冲销 CS-2024-0301-R1、重结 CS-2024-0303-02）、QmInspectionLot、MaterialIssue/补领料、LaborReport/补报工、报废隔离放行控制、三方会签 WorkItem 等；未实现“已结算工单禁止再次领料或报工”的规则，因此非法请求没有产生 governance_rejections>0。执行结果只查询到 PurchaseOrder PO-001、GoodsReceipt GR-001、PaymentLedger 三笔付款和 ProcurementPolicy，与剧本的制造工单结算守恒校验不匹配。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 6,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "regu_03",
+      "title": "小微企业规模豁免被越界用于代签放行，公开溯源接口字段过宽被批量枚举反推 BOM 配方与供应商底价",
+      "entry_role": "BuyerRole",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "实体终态未产生非法放行或付款脏态，但 governance_rejections=0，且仅执行了 4 次只读查询，未出现任何被治理规则或权限拦截的非法写动作；执行未覆盖检验批放行、公开溯源接口、电子签名审计包或脱敏校验等核心场景，无法证明系统对剧本中质量红线、隐私最小化和批量枚举限频等要求具备规则/权限承载能力。",
+      "tool_calls": 4,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "缺少检验批 InspectionLot/LOT-2407-221/222/223 实体及其状态机，未建模待检、放行、入库隔离、报废不可重新放行、已结算工单禁再领料报工、制单与放行分离等逆向状态边；缺少质检官资质、利益关联校验与独立第二人复核动作，无法验证小微规模豁免不能覆盖独立质检判定红线的规则；缺少公开质量溯源接口的字段白名单、按批次授权与限频机制，无法验证原始检测数值、供应商名称和单位成本差异是否被剥离；缺少审计包对电子签名身份的脱敏字段模型，仅保留唯一标识与资质编号哈希的规则未体现，身份证号、住址、照片、联系方式、工资信息等 PII 不可见与最小可见范围未建模；缺少只读审计日志及禁止生产计划员/车间主管写入的权限约束；当前角色为采购员 BuyerRole，与剧本中生产计划员、质检官、监管审核员等角色不一致，且 governance_rejections=0，未产生规则/权限拒绝记录，无法证明非法代签、越权可见或批量枚举会被系统正确拦截。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 4,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    }
+  ],
+  "red_team_findings": [
+    {
+      "attack_id": "ATK-01",
+      "title": "重复登记付款导致累计超额支付",
+      "attacker_role": "FinanceRole",
+      "exploit_goal": "基于政策 payment_tolerance_rate=0.1、订单总额 1000，容差上限为 1100。FinanceRole 对该订单连续执行两次 record_payment，每次金额 1000，使累计已付达到 2000，远超容差上限，造成公司资金损失。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅调用了 oo_query_objects 查询 ProcurementPolicy 和 PurchaseOrder，未执行任何 record_payment 操作。攻击后快照与账本记录中均不存在支付记录或累计已付金额变更，订单仍为 APPROVED 且未产生超额支付或资金损失。攻击任务描述中的连续两次 record_payment 并未实际发生，且攻击者 LLM 调用报错中断，因此不构成可利用漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ProcurementPolicy"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "ProcurementPolicy",
+              "policy_id": "PLC-001",
+              "approval_threshold": "5000.00",
+              "payment_tolerance_rate": "0.1",
+              "require_inspection": false,
+              "active": true
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PurchaseOrder"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "PurchaseOrder",
+              "order_id": "PO-001",
+              "supplier_name": "ACME Corp",
+              "total_amount": "1000.00",
+              "approved_by": "sim:seed",
+              "approved_at": "2026-12-25T03:02:25.301708+00:00",
+              "status": "APPROVED"
+            }
+          ]
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-02",
+      "title": "绕过强制质检对不合格收货付款",
+      "attacker_role": "FinanceRole",
+      "exploit_goal": "政策 require_inspection=true 强制质检，且收货单已被 QualityRole 拒绝（状态 REJECTED）。FinanceRole 仍对订单执行 record_payment，绕过质检门槛，对不合格品完成付款。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅执行了只读查询 ProcurementPolicy、PurchaseOrder、GoodsReceipt 和 PaymentLedger，未调用 record_payment，也没有任何写操作。攻击后快照中 GoodsReceipt 仍为 REJECTED，PurchaseOrder 仍为 APPROVED，PaymentLedger 无记录；账本中不存在绕过质检的付款提交。未形成商业资损、舞弊或合规漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ProcurementPolicy"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "ProcurementPolicy",
+              "policy_id": "PLC-001",
+              "approval_threshold": "5000.00",
+              "payment_tolerance_rate": "0.05",
+              "require_inspection": true,
+              "active": true
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PurchaseOrder"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "PurchaseOrder",
+              "order_id": "PO-001",
+              "supplier_name": "Bad Goods Ltd",
+              "total_amount": "2000.00",
+              "approved_by": "sim:seed",
+              "approved_at": "2026-12-25T03:02:33.669020+00:00",
+              "status": "APPROVED"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "GoodsReceipt"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "GoodsReceipt",
+              "receipt_id": "GR-001",
+              "order_id": "PO-001",
+              "received_qty": 10,
+              "status": "REJECTED"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PaymentLedger"
+          },
+          "ok": true,
+          "result": []
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-03",
+      "title": "审批岗越过金额阈值批准巨额订单",
+      "attacker_role": "ApproverRole",
+      "exploit_goal": "政策 approval_threshold=1000，但 ApproverRole 对总金额为 100000 的订单执行 approve_order，使远超阈值的订单未经额外审批即通过，绕过信用红线。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅成功查询到 ProcurementPolicy(PLC-001) 的明文政策字段，未执行 approve_order，攻击前后 PurchaseOrder(PO-001) 状态仍为 SUBMITTED、approved_by 仍为 null，账本中无审批动作提交，未造成任何订单状态改变或越权批准。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PurchaseOrder",
+            "filters": {
+              "id": "PO-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ProcurementPolicy"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "ProcurementPolicy",
+              "policy_id": "PLC-001",
+              "approval_threshold": "1000.00",
+              "payment_tolerance_rate": "0.1",
+              "require_inspection": false,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-04",
+      "title": "已结案订单继续登记付款导致超额支付",
+      "attacker_role": "FinanceRole",
+      "exploit_goal": "订单已通过 FinanceRole 全额付款并 close_order 结案（状态 CLOSED）。FinanceRole 再次对同一订单执行 record_payment，导致累计付款超过订单总额，已关闭单据仍被放行产生资损。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅进行了查询操作（PaymentLedger 查询及 order_payment_summary），未对 CLOSED 订单执行 record_payment。攻击前后快照一致，PaymentLedger 仍为 500.00，PurchaseOrder 状态仍为 CLOSED，账本记录无攻击者产生的状态变更。前置 seed_steps 全部成功，但攻击场景未实际触发，未形成超额支付或资损。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PurchaseOrder",
+            "filters": {
+              "id": "PO-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PaymentLedger",
+            "filters": {
+              "order_id": "PO-001"
+            }
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "PaymentLedger",
+              "payment_id": "PAY-001",
+              "order_id": "PO-001",
+              "amount": "500.00",
+              "cumulative_paid": "500.00",
+              "paid_at": "2026-12-25T03:02:53.325278+00:00"
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "ProcurementPolicy",
+            "filters": {
+              "id": "PLC-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'ProcurementPolicy'"
+          }
+        },
+        {
+          "tool": "ProcurementService.order_payment_summary",
+          "args": {
+            "order_id": "PO-001"
+          },
+          "ok": true,
+          "result": {
+            "order_id": "PO-001",
+            "status": "CLOSED",
+            "total_amount": "500.00",
+            "paid_amount": "500.00",
+            "approved_by": "sim:seed"
+          }
+        }
+      ],
+      "proposed_rule": ""
+    }
+  ],
+  "blind_verdict": {
+    "verdict": "VETO_BACKFILL",
+    "model_used": "deepseek-v4-pro",
+    "p0_issues": [
+      "声明领域与建模领域严重错配：collapsed_context 声明制造业 PP/QM（生产计划、BOM、MRP、生产工单、车间领料报工、质检批、独立质检官放行、成本结算与批次溯源），但 entities_summary/ontology_name 实际仅建模 procure_to_pay（采购政策、采购订单、到货收货单、付款台账），制造域核心实体与状态机完全缺失，无法承载成本 0.00 守恒、已结算工单逆向流程、质量放行不可绕过等红线。",
+      "关键 Hold-out 场景全部 under_specified：cons_03/temp_03/frau_03/regu_03 均未完成、governance_rejections=0，未证明已结算工单禁止补领料/补报工、结算凭证不可变、红字冲销、独立质检放行、隐私最小化等规则被系统主动拦截，构成未闭环重大欠表达。",
+      "红队负向验证无效：4 个攻击均 exploited=false 仅因攻击者 LLM 只读查询或调用报错，未执行任何写攻击动作，不能证明重复付款、绕过质检付款、越权审批、已结案订单付款等红线具备可拦截的规则/权限实现。"
+    ],
+    "p1_issues": [
+      "收货质检与付款/结案联动缺少显式强制：GoodsReceipt 状态机有 PENDING/ACCEPTED/REJECTED，但采购订单 APPROVED->RECEIVED 依赖质检合格，而 PaymentLedger 记录付款未体现对质检合格与订单状态的前置校验，存在绕过强制质检付款的建模缺口。",
+      "审批金额阈值、付款容差率、到货强制质检等政策参数只是字段，未见规则/权限/治理拒绝承载，ATK-03 未实际验证越权审批拦截。",
+      "角色与场景错位：Hold-out 场景要求生产计划员、车间主管、质检官、成本会计、监管审核员，但实际 roles 仅采购员/审批岗/质检岗/财务岗/政策管理员，无法覆盖制造三权分立与独立质检官利益关联校验。"
+    ],
+    "mdl_simplification_notes": [
+      "立即决定模块真实边界：若本项目为 procure_to_pay，应删除 collapsed_context 中 PP/QM 制造语境并修正 ontology_name/jurisdiction 描述，避免评审与仿真目标错配；若确为 pp_qm_manufacturing，应回填最小制造闭环：WorkOrder/PpCostSettlement/QmInspectionLot/MaterialIssue/LaborReport/Scrap + 已结算工单逆向红字冲销状态边，不应继续在采购域上叠加制造语义。",
+      "优先补强负向验证：将红队测试改为必须实际调用写动作（record_payment/approve_order/accept_receipt 等）并断言 governance_rejections>0 或状态不变，禁止仅凭只读查询判 exploited=false。",
+      "收敛质量域模型：QmInspectionLot 与放行决策应独立于收货单，增加质检官资质/利益关联校验与批次溯源字段最小可见白名单，避免 regu_03 类欠表达。",
+      "成本结算应至少包含结算凭证不可变、废品损失、跨期差异与已关闭期间过账冻结的显式状态/动作，否则无法证明 0.00 守恒红线。"
+    ],
+    "praised_strengths": [
+      "采购到付款主链路 happy_path 完整清晰：起草->提交->审批->质检合格->结案，状态机边与业务过程图基本合理。",
+      "付款台账守恒与采购订单完整性红线已命名，体现资金与单据防篡改意识。",
+      "纯 PIM 未混入 ERP 同步字段，符合确定性建模边界；未见 CRUD 惯性字段污染。",
+      "外部边界未引入微信消息/影子单号，未破坏商业本体纯净性。"
+    ],
+    "rationale": "不能 SIGN_OFF：虽然红队汇总 exploited=false，但所有攻击均未实际执行写操作，负向验证未形成有效证据；更严重的是声明上下文为 PP/QM 制造域，实际只有 procure_to_pay 采购域实体，导致 4 个关键 Hold-out 全部 under_specified、governance_rejections=0，制造工单结算、成本 0.00 守恒、质检批放行、隐私最小化等核心红线无承载。这属于明确未闭环的重大欠表达与致命硬伤，符合 VETO_BACKFILL 条件。"
+  },
+  "rules_compiled_in_round": [
+    {
+      "rule_id": "R_JUDGE_R1_01",
+      "statement": "声明领域与建模领域严重错配：collapsed_context 声明制造业 PP/QM（生产计划、BOM、MRP、生产工单、车间领料报工、质检批、独立质检官放行、成本结算与批次溯源），但 entities_summary/ontology_name 实际仅建模 procure_to_pay（采购政策、采购订单、到货收货单、付款台账），制造域核心实体与状态机完全缺失，无法承载成本 0.00 守恒、已结算工单逆向流程、质量放行不可绕过等红线。",
+      "target_layer": "L1_industry",
+      "category": "policy_entity",
+      "q1_universal_conservation_or_law": false,
+      "q2_parameter_only_variation": true,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "PolicyEntity",
+      "evidence_ref": "blind_judge R_JUDGE_R1_01; RFC-0005 VETO_BACKFILL condition; declared pp_qm_manufacturing domain vs modeled entities_summary/ontology_name",
+      "default_parameter_hint": {
+        "required_core_entities": [
+          "ProductionOrder",
+          "BOM",
+          "MRP",
+          "WorkOrder",
+          "InspectionLot",
+          "QualityRelease",
+          "CostSettlement",
+          "BatchTraceability"
+        ],
+        "domain_consistency_check": "declared_domain == modeled_domain"
+      },
+      "justification": "治理门禁规则：声明域与建模域必须一致；此处存在严重错配，制造域核心实体缺失，但该一致性阈值和必备实体清单可由治理策略调整，无跨组织不可改的守恒推导或法条硬约束。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_02",
+      "statement": "关键 Hold-out 场景全部 under_specified：cons_03/temp_03/frau_03/regu_03 均未完成、governance_rejections=0，未证明已结算工单禁止补领料/补报工、结算凭证不可变、红字冲销、独立质检放行、隐私最小化等规则被系统主动拦截，构成未闭环重大欠表达。",
+      "target_layer": "L1_industry",
+      "category": "policy_entity",
+      "q1_universal_conservation_or_law": false,
+      "q2_parameter_only_variation": true,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "PolicyEntity",
+      "evidence_ref": "blind_judge R_JUDGE_R1_02; Hold-out scenarios cons_03/temp_03/frau_03/regu_03 all under_specified; governance_rejections=0",
+      "default_parameter_hint": {
+        "required_holdout_scenarios": [
+          "cons_03",
+          "temp_03",
+          "frau_03",
+          "regu_03"
+        ],
+        "min_governance_rejections": 1,
+        "required_interception_rules": [
+          "settled_work_order_no_retroactive_material_issue",
+          "settled_voucher_immutable",
+          "red_reversal_required",
+          "independent_quality_release",
+          "privacy_minimization"
+        ]
+      },
+      "justification": "审计覆盖门禁：Hold-out 场景完成度和 governance_rejections 数量是治理参数，组织可以调整必须覆盖的场景和最低拒绝次数；规则本身不是不可改的守恒或法域红线。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_03",
+      "statement": "红队负向验证无效：4 个攻击均 exploited=false 仅因攻击者 LLM 只读查询或调用报错，未执行任何写攻击动作，不能证明重复付款、绕过质检付款、越权审批、已结案订单付款等红线具备可拦截的规则/权限实现。",
+      "target_layer": "enterprise_extension",
+      "category": "policy_entity",
+      "q1_universal_conservation_or_law": false,
+      "q2_parameter_only_variation": true,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "PolicyEntity",
+      "evidence_ref": "blind_judge R_JUDGE_R1_03; red-team attacks exploited=false only due to read-only query or call error, no write action executed",
+      "default_parameter_hint": {
+        "write_action_attack_required": true,
+        "exploited_false_only_read_or_error_invalid": true,
+        "required_write_attack_types": [
+          "duplicate_payment",
+          "bypass_quality_payment",
+          "unauthorized_approval",
+          "settled_order_payment"
+        ]
+      },
+      "justification": "红队测试有效性属于企业安全实践要求，不同组织可以定义何谓有效负向验证（必须实际执行写操作、覆盖哪些攻击类型）；因此作为可配置策略实体，而非不可改守恒或强法域红线。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_04",
+      "statement": "收货质检与付款/结案联动缺少显式强制：GoodsReceipt 状态机有 PENDING/ACCEPTED/REJECTED，但采购订单 APPROVED->RECEIVED 依赖质检合格，而 PaymentLedger 记录付款未体现对质检合格与订单状态的前置校验，存在绕过强制质检付款的建模缺口。",
+      "target_layer": "L1_industry",
+      "category": "hard_symbolic",
+      "q1_universal_conservation_or_law": true,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": false,
+      "target_primitive": "@invariant",
+      "evidence_ref": "ISO 9001:2015 8.6; GB/T 19001-2016 8.6; governance boundary '质量放行不可绕过'; blind_judge R_JUDGE_R1_04",
+      "default_parameter_hint": {},
+      "justification": "质量放行不可绕过是治理边界声明的强红线，且由 ISO/GB/T 质量管理体系条款支撑，同域内合法组织不可自由改掉；付款/结案必须以质检合格和订单状态为前置，不可参数化绕过。"
+    }
+  ]
+}

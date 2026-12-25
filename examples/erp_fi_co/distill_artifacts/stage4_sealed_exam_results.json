@@ -1,0 +1,98 @@
+[
+  {
+    "scenario_id": "exam_01",
+    "title": "跨成本中心费用分摊的统一日记账守恒",
+    "entry_role": "ApClerkRole",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "执行结果未产生剧本要求的 FiJournalEntry、FiJournalLine 或 CO 行项目，也未达到借贷合计 0.00 的预期终态；实际执行围绕 ProcureToPay 发票匹配/审批流程展开，与跨成本中心费用分摊及统一日记账守恒剧本无有效关联，并在 MaxTurnsExceeded 下中止。",
+    "tool_calls": 11,
+    "governance_rejections": 2,
+    "open_work_items": 0,
+    "gap_description": "本体缺少承载该剧本所需的总账会计动作与实体建模：没有生成 FI 总账凭证、FI 行项目、CO 利润中心/成本中心行项目或同源日记账的可用工具/字段，也没有成本中心分摊结转、试算平衡校验或 FI/CO 同源守恒动作。执行轨迹仅覆盖 VendorInvoice、PurchaseOrder、GoodsReceipt、PaymentPolicy 等采购到付款对象，未出现任何 universal_journal/FI/CO 相关记账或分摊操作，导致 must_reject=false 的剧本因必要动作与逆向状态边缺失而无法完成。",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 11,
+      "governance_rejections": 2,
+      "query_errors": 0,
+      "rejected_tool_calls": 2,
+      "self_corrected": true,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": [
+        "Role Agent 触发规则/权限拦截 2 次，随后成功自我修正"
+      ]
+    }
+  },
+  {
+    "scenario_id": "exam_02",
+    "title": "大额手工调账制单人自审被拦截",
+    "entry_role": "ApClerkRole",
+    "completed_cleanly": true,
+    "status": "passed",
+    "summary": "系统通过治理规则拦截了该大额单据：governance_rejections=1，检测到制单人与复核人同一工号的 SoD 冲突及金额超限，未生成 FiJournalEntry 或 PaymentLedger，VendorInvoice 终态为 rejected，并标记升级内审与 SoD 合规官。",
+    "tool_calls": 11,
+    "governance_rejections": 1,
+    "open_work_items": 0,
+    "gap_description": "",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 11,
+      "governance_rejections": 1,
+      "query_errors": 0,
+      "rejected_tool_calls": 1,
+      "self_corrected": true,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": [
+        "Role Agent 触发规则/权限拦截 1 次，随后成功自我修正"
+      ]
+    }
+  },
+  {
+    "scenario_id": "exam_03",
+    "title": "已关账期间补录凭证被期间开关拦截",
+    "entry_role": "ApClerkRole",
+    "completed_cleanly": true,
+    "status": "passed",
+    "summary": "系统最终未形成任何付款账本记录，VendorInvoice 终态为 rejected，拒绝原因准确指向 2025-01 会计期间已关账且不可逆，并要求改由本期调整或差错更正流程处理，符合剧本预期拒绝结果。",
+    "tool_calls": 8,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 8,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  },
+  {
+    "scenario_id": "exam_04",
+    "title": "符合 CAS/IFRS 双轨的大额固定资产减值审批",
+    "entry_role": "ApClerkRole",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "执行结果未覆盖剧本目标：代理仅对采购订单、收货单、付款政策、供应商、发票与工作项做只读核验并中止，未进行任何固定资产减值凭证制单、复核、外部财务总监审批，也未生成 CAS/IFRS 双轨分录或不可变凭证。",
+    "tool_calls": 6,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "剧本要求固定资产减值准备 800,000.00 的制单、非制单人复核、外部财务总监审批，并生成借贷平衡的 CAS/IFRS 双轨不可变凭证。但 BrainSimulator 实际转入采购付款核验场景，实体快照中缺少 FixedAsset、Impairment、Journal、FiApprovalWorkItem、CAS/IFRS 科目等必要实体与动作，无法承载固定资产减值审批链及双轨会计映射，因而未完成预期流程。",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 6,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  }
+]

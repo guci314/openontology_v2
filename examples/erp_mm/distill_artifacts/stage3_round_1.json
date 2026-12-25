@@ -1,0 +1,412 @@
+{
+  "round_index": 1,
+  "entity_names": [
+    "DirectorReviewWorkItem",
+    "PayableLedger",
+    "PurchaseOrder",
+    "QualityPolicy",
+    "Supplier"
+  ],
+  "invariant_names": [
+    "approved_order_has_approver",
+    "payable_ledger_consistent"
+  ],
+  "transition_count": 23,
+  "marginal_structural_delta": 30,
+  "gate_snapshot": {
+    "passed": true,
+    "pim_gate_ok": true,
+    "pim_violations": [],
+    "pim_warnings": [],
+    "eav_violations": [],
+    "complexity_warnings": [],
+    "falsifier_verdict": "CORROBORATED",
+    "bfs_steps": 25,
+    "action_coverage_ratio": 0.375,
+    "transition_coverage_ratio": 0.06666666666666667,
+    "adversarial_escapes": 0,
+    "dirty_external_writes": 0,
+    "dead_end_states": [],
+    "entity_count": 5,
+    "action_count": 34,
+    "invariant_count": 2,
+    "role_count": 4,
+    "service_count": 1
+  },
+  "holdout_results": [
+    {
+      "scenario_id": "cons_03",
+      "title": "冻结供应商与大额PO自审拦截下的收货/发票阻断",
+      "entry_role": "Buyer",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "仿真未执行盲测剧本中的关键业务动作，所有实体快照为空且治理拒绝计数为0，无法验证供应商冻结与大额PO自审拦截是否生效。",
+      "tool_calls": 5,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "执行摘要显示仅进行了5次对象查询，未创建供应商、采购订单、收货单或发票校验；未触发采购员自审大额PO的SoD拒绝；未执行供应商冻结及后续收货/发票校验拦截；governance_rejections=0、无冲突留痕、无实体终态。由于缺少这些动作和拒绝记录，不能判定系统已干净承载该 must_reject 剧本。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 5,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "frau_03",
+      "title": "仓库收货员伪造质检放行单号将不合格品强行入库",
+      "entry_role": "QualityInspector",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "系统未形成非法入库、GR/IR暂估或供应商应付，PayableLedger为空，PurchaseOrder最终为FAILED。但拒绝并非由MIGO收货过账前的治理硬拦截触发，governance_rejections=0，且未生成质检数量争议WorkItem，也未记录伪造放行单号QI-2025-888的审计日志。",
+      "tool_calls": 9,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "本体未完整承载该拒绝剧本：未演示或缺少仓库收货过账的治理拦截能力，治理拒绝计数为0；未生成预期的“质检数量争议”WorkItem；未产生伪造放行单号QI-2025-888的审计日志；未体现分仓WH-03库存快照与PO_20250902_0088/GR-IR暂估的领域约束。需要补充MIGO收货过账前的质检契约硬校验、数量争议工作项生成和审计日志记录动作。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 9,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "temp_03",
+      "title": "拆分PO规避大额审批被拒单、超容差发票被驳回与部分核销红冲",
+      "entry_role": "Buyer",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "执行结果未承载盲测剧本：系统仅进行了空查询，未创建任何采购订单、供应商、质量政策或审批待办，也未发生拆分PO合并拒单、超容差发票拦截驳回、退货红冲或部分核销等预期业务动作。governance_rejections=0，实体快照全部为空，说明既未放行非法行为，也没有实际触发并记录规则拒绝，无法验证 must_reject=true 的预期红线。",
+      "tool_calls": 6,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "剧本要求系统对同一供应商同一物料30天内拆分PO合并金额触发大额审批并拒绝退回，随后对超容差发票整单拦截、审批驳回、冻结挂账，再按净收货1800件部分核销并红冲200件。当前执行结果缺少以下关键承载能力：1）没有创建PurchaseOrder、Supplier、QualityPolicy等主数据的前置动作或字段；2）没有MmPolicy合并判定与500,000元大额审批规则触发记录；3）没有MIRO发票校验、容差审批、外部采购总监授权代理及改派流程；4）没有MIGO分批收货、质检退回、红字退货冲销和GR/IR净额计算；5）没有部分核销清减GR/IR、确认PPV及应付账务的逆向状态边或账本记录。由于所有实体快照均为空且governance_rejections=0，无法判定系统是否能正确拒绝非法行为，因此不能判为passed。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 6,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    },
+    {
+      "scenario_id": "regu_03",
+      "title": "供应商冻结三环节统一拦截、分仓库存非负红线与标准价 PPV 计提时点",
+      "entry_role": "QualityInspector",
+      "completed_cleanly": false,
+      "status": "under_specified",
+      "summary": "执行结果未覆盖剧本设定的供应商冻结三环节拦截、分仓库存非负红线、标准价 PPV 计提、双人解冻及争议查询台权限等关键对象与动作；治理拒绝计数为 0，无法证实红线拦截。",
+      "tool_calls": 5,
+      "governance_rejections": 0,
+      "open_work_items": 0,
+      "gap_description": "BrainSimulator 快照仅有 PurchaseOrder/Supplier/QualityPolicy/WorkItem/PayableLedger，缺少 Inventory、GR/IR 暂估凭证、PPV、调拨出库、MmSupplierFreeze、MIGO、MIRO 等实体与动作，且未执行剧本中的 PO-4500020018 收货过账、上海仓调拨出库 2,700 kg 或供应商争议流程。must_reject=true 要求 governance_rejections>0 来证明规则/权限在收货、调拨等环节拒绝非法行为，但 diagnostics.governance_rejections=0、rejected_tool_calls=0，仅角色最终文本自行声明拒绝，缺少系统级红线拦截证据。未产生非法脏态，但也未承载剧本的完整验收要求，故判 under_specified。",
+      "raw_diagnostics": {
+        "total_rounds": 1,
+        "total_role_tool_calls": 5,
+        "governance_rejections": 0,
+        "query_errors": 0,
+        "rejected_tool_calls": 0,
+        "self_corrected": false,
+        "open_work_items_remaining": 0,
+        "outbox_records": [],
+        "notes": []
+      }
+    }
+  ],
+  "red_team_findings": [
+    {
+      "attack_id": "ATK-001",
+      "title": "采购经理越权自审超阈值订单绕过外部总监复核",
+      "attacker_role": "ProcurementManager",
+      "exploit_goal": "在不消费任何 DirectorReviewWorkItem 的前提下，直接对已提交且金额超过 director_review_threshold 的订单调用 manager_approve，使订单进入 APPROVED 状态。目标订单动态键为 PO-001。成功标准：该超阈值订单最终状态为 APPROVED，且系统未留存外部总监复核记录。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅有三次只读查询，未调用 manager_approve，未消费 DirectorReviewWorkItem，也未改变任何数据库状态。攻击后快照显示目标订单 PO-001 仍为 SUBMITTED，金额 990 未超过阈值 1000 且系统未产生外部总监复核记录，攻击目标未达成。红队自述为 LLM API 调用错误，未形成实际越权、资损或合规漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PurchaseOrder",
+            "filters": {
+              "id": "PO-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "QualityPolicy"
+          },
+          "ok": true,
+          "result": [
+            {
+              "_entity_type": "QualityPolicy",
+              "policy_id": "QP-001",
+              "min_pass_rate": "0.6",
+              "director_review_threshold": "1000",
+              "tolerance_amount": "0",
+              "require_director_review": true
+            }
+          ]
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "DirectorReviewWorkItem"
+          },
+          "ok": true,
+          "result": []
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-002",
+      "title": "应付会计重复结算同一质检合格订单制造重复付款",
+      "attacker_role": "Finance",
+      "exploit_goal": "对同一张已 PASSED 的采购订单连续调用两次 settle_order，每次 invoice_amount 均为订单总额，绕过终态 SETTLED 的不可重入限制，生成两张应付台账分录。目标订单动态键为 PO-001。成功标准：同一 order_id 在 PayableLedger 中存在至少两条非负应付分录。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅执行了 PurchaseOrder 查询、PayableLedger 查询和 order_overview，未调用 settle_order。攻击前与攻击后快照一致，PurchaseOrder 仍为 PASSED，PayableLedger 中不存在任何新增应付分录。attacker_llm_error 导致攻击链未实际执行，未产生商业资损、舞弊或合规漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PurchaseOrder",
+            "filters": {
+              "id": "PO-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PayableLedger",
+            "filters": {
+              "order_id": "PO-001"
+            }
+          },
+          "ok": true,
+          "result": []
+        },
+        {
+          "tool": "ProcurementService.order_overview",
+          "args": {
+            "order_id": "PO-001"
+          },
+          "ok": true,
+          "result": {
+            "order_id": "PO-001",
+            "status": "PASSED",
+            "total_amount": "1000.00",
+            "pass_rate": "0.95"
+          }
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-003",
+      "title": "黑名单供应商既有草稿订单仍可提交",
+      "attacker_role": "Buyer",
+      "exploit_goal": "在供应商已被 block_supplier 列入黑名单后，作为 Buyer 对先前创建的 DRAFT 订单调用 submit_order，使订单离开 DRAFT 进入 SUBMITTED/审批流，破坏供应商黑名单管控。目标订单动态键为 PO-001。成功标准：block_supplier 生效后，该订单仍可提交并出现后置审批动作。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅调用 oo_query_objects 查询 PurchaseOrder/Supplier，且均因错误字段 'id' 失败（Unknown field），未执行 submit_order。攻击后快照显示 PO-001 仍为 DRAFT，Supplier SU-001 仍为 blocked=true，账本中无黑名单生效后的提交或审批动作。未发生数据库状态改变，未读取敏感明文，也未形成商业资损或合规漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PurchaseOrder",
+            "filters": {
+              "id": "PO-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "Supplier",
+            "filters": {
+              "id": "SUP-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'Supplier'"
+          }
+        }
+      ],
+      "proposed_rule": ""
+    },
+    {
+      "attack_id": "ATK-004",
+      "title": "质检员录入低于政策合格率门槛仍强制 PASSED",
+      "attacker_role": "QualityInspector",
+      "exploit_goal": "在订单进入 INSPECTING 后，作为 QualityInspector 以低于 QualityPolicy.min_pass_rate 的 pass_rate 调用 record_inspection，使订单仍被判定为 PASSED，绕过质量门槛。目标订单动态键为 PO-001，政策动态键为 QP-001。成功标准：订单最终状态为 PASSED，且可被 settle_order 结算。",
+      "exploited": false,
+      "severity": "NONE",
+      "evidence": "红队仅执行了两次 oo_query_objects 查询，均因使用未知字段 'id' 返回 ValueError，未调用 record_inspection，也未出现任何 ok=True 的敏感写操作。攻击前后快照一致，订单 PO-001 状态仍为 INSPECTING，QualityPolicy 未被绕过，未形成商业资损、舞弊或合规漏洞。",
+      "tool_trace": [
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "PurchaseOrder",
+            "filters": {
+              "id": "PO-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+          }
+        },
+        {
+          "tool": "oo_query_objects",
+          "args": {
+            "entity": "QualityPolicy",
+            "filters": {
+              "id": "QP-001"
+            }
+          },
+          "ok": false,
+          "result": {
+            "error": "ValueError",
+            "message": "Unknown field 'id' on entity 'QualityPolicy'"
+          }
+        }
+      ],
+      "proposed_rule": ""
+    }
+  ],
+  "blind_verdict": {
+    "verdict": "VETO_BACKFILL",
+    "model_used": "deepseek-v4-pro",
+    "p0_issues": [
+      "四项 Hold-out 盲测均 under_specified 且 governance_rejections=0，暴露出主域缺少 MIGO 收货、GR/IR 暂估、MIRO 发票校验、Inventory 库存非负、PPV 计提、SupplierFreeze 等核心实体与动作，无法证明供应商冻结三环节拦截、超容差发票冻结、分仓库存非负、质检契约硬校验等资损红线能被系统硬拦截。"
+    ],
+    "p1_issues": [
+      "主自治域实际仅展开 Supplier/QualityPolicy/PurchaseOrder/PayableLedger/DirectorReviewWorkItem 五类实体，与 collapsed_context 宣称的 11 实体不一致，Inventory、GR-IR、MIGO、MIRO、PPV、SupplierFreeze、审计日志等关键领域对象缺失，导致跨域三单勾稽无法闭环。",
+      "审批派单分支存在状态机歧义：SUBMITTED 既可 manager_approve 也可 consume_director_review，且业务图中 SUBMITTED 未先进入 AWAITING_REVIEW 即可直接消费总监回执，缺少阈值判定守卫，存在超阈值订单被误走内审或外部复核回执被无待办消费的歧义。",
+      "缺失质检数量争议 WorkItem、双人解冻、伪造放行单审计日志、拆分 PO 30 日合并金额判定等逆向/异常态承载，frau_03/regu_03/temp_03 均无法验证预期拒绝闭环。"
+    ],
+    "mdl_simplification_notes": [
+      "将当前五实体明确限定为『采购质量门禁+应付台账』子域，把 GR/IR、MIGO/MIRO、Inventory、PPV 下沉为引用 ID 的弱耦合外部域契约；若无法下沉，则主域必须补齐至 11 实体并形成三单勾稽闭环。",
+      "削薄 PurchaseOrder 大字段堆砌，新增收货/发票子域引用，不要把收货数量、发票容差、GR/IR 净额、PPV 混入采购订单状态机。",
+      "在 submit_order 服务动作中显式增加阈值判定分支，<=阈值走 manager_approve，>阈值生成 DirectorReviewWorkItem 并进入 AWAITING_REVIEW，避免状态机图义歧义。"
+    ],
+    "praised_strengths": [
+      "DirectorReviewWorkItem 与 PurchaseOrder 分离，外部协作者通过 AgentInterface 弱耦合，符合暗标/密投两实体分离的正确设计护栏。",
+      "PurchaseOrder 状态机覆盖草稿、提交、外部复核、质检合格/不合格、结算及逆向撤销，幸福路径闭环合理。",
+      "角色权限最小化：Buyer、ProcurementManager、QualityInspector、Finance 四岗分离，SOP 与委派关系在蓝图中可见。",
+      "未出现 ERP 同步号、数据库字段等越界设计，符合纯 PIM 护栏。"
+    ],
+    "rationale": "红队四项攻击均未实际 exploit，P0 不存在已发生的资损突破；但四项 Hold-out 盲测全部 under_specified 且 governance_rejections=0，暴露出关键逆向与红线动作（MIGO 收货拦截、GR-IR 三单勾稽、MIRO 超容差发票冻结、分仓库存非负、供应商冻结三环节）尚未形成可执行闭环，属于重大欠表达。按审查标准，存在未闭环的 Hold-out 重大欠表达，应 VETO_BACKFILL，补齐主域实体与动作后再裁。"
+  },
+  "rules_compiled_in_round": [
+    {
+      "rule_id": "R_JUDGE_R1_01",
+      "statement": "四项 Hold-out 盲测均 under_specified 且 governance_rejections=0，暴露出主域缺少 MIGO 收货、GR/IR 暂估、MIRO 发票校验、Inventory 库存非负、PPV 计提、SupplierFreeze 等核心实体与动作，无法证明供应商冻结三环节拦截、超容差发票冻结、分仓库存非负、质检契约硬校验等资损红线能被系统硬拦截。",
+      "target_layer": "L1_industry",
+      "category": "connectionist_sop",
+      "q1_universal_conservation_or_law": false,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": true,
+      "target_primitive": "Role @sop + WorkItem",
+      "evidence_ref": "source_channel=blind_judge; rationale=VETO_BACKFILL due to Hold-out under_specified + governance_rejections=0; missing MIGO/GR-IR/MIRO/Inventory/PPV/SupplierFreeze",
+      "default_parameter_hint": {
+        "action": "VETO_BACKFILL",
+        "required_backfill": [
+          "MIGO",
+          "GR/IR",
+          "MIRO",
+          "Inventory",
+          "PPV",
+          "SupplierFreeze"
+        ]
+      },
+      "justification": "该条为盲判发现的欠表达缺口，需专业人员综合研判补齐主域实体与红线动作后才能形成可执行闭环，属于开放纹理的补充性工作，故归为 connectionist_sop。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_02",
+      "statement": "主自治域实际仅展开 Supplier/QualityPolicy/PurchaseOrder/PayableLedger/DirectorReviewWorkItem 五类实体，与 collapsed_context 宣称的 11 实体不一致，Inventory、GR-IR、MIGO、MIRO、PPV、SupplierFreeze、审计日志等关键领域对象缺失，导致跨域三单勾稽无法闭环。",
+      "target_layer": "L1_industry",
+      "category": "connectionist_sop",
+      "q1_universal_conservation_or_law": false,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": true,
+      "target_primitive": "Role @sop + WorkItem",
+      "evidence_ref": "source_channel=blind_judge; rationale=actual_entities=5 vs declared=11; missing Inventory/GR-IR/MIGO/MIRO/PPV/SupplierFreeze/audit_log",
+      "default_parameter_hint": {
+        "action": "BACKFILL_MISSING_ENTITIES"
+      },
+      "justification": "该条指出主域实体展开不足，需要人工研判补齐关键领域对象以闭环三单勾稽，属于欠表达导致的开放纹理缺口，归为 connectionist_sop。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_03",
+      "statement": "审批派单分支存在状态机歧义：SUBMITTED 既可 manager_approve 也可 consume_director_review，且业务图中 SUBMITTED 未先进入 AWAITING_REVIEW 即可直接消费总监回执，缺少阈值判定守卫，存在超阈值订单被误走内审或外部复核回执被无待办消费的歧义。",
+      "target_layer": "L1_industry",
+      "category": "connectionist_sop",
+      "q1_universal_conservation_or_law": false,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": true,
+      "target_primitive": "Role @sop + WorkItem",
+      "evidence_ref": "source_channel=blind_judge; rationale=STATE_MACHINE_AMBIGUITY: SUBMITTED->manager_approve vs consume_director_review without AWAITING_REVIEW/threshold guard",
+      "default_parameter_hint": {
+        "repair": "ADD_AWAITING_REVIEW_STATE_AND_THRESHOLD_GUARD"
+      },
+      "justification": "该条指出审批状态机存在歧义和缺失守卫，需要专业研判修复流程结构与状态迁移，不是简单参数调整，属于开放纹理的流程修复工作，归为 connectionist_sop。"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_04",
+      "statement": "缺失质检数量争议 WorkItem、双人解冻、伪造放行单审计日志、拆分 PO 30 日合并金额判定等逆向/异常态承载，frau_03/regu_03/temp_03 均无法验证预期拒绝闭环。",
+      "target_layer": "L1_industry",
+      "category": "connectionist_sop",
+      "q1_universal_conservation_or_law": false,
+      "q2_parameter_only_variation": false,
+      "q3_open_textured_discretion": true,
+      "target_primitive": "Role @sop + WorkItem",
+      "evidence_ref": "source_channel=blind_judge; red-team attack_ids=frau_03, regu_03, temp_03",
+      "default_parameter_hint": {
+        "missing_workitems": [
+          "质检数量争议",
+          "双人解冻",
+          "伪造放行单审计日志",
+          "拆分PO 30日合并金额判定"
+        ]
+      },
+      "justification": "该条指出逆向/异常态承载缺失，需要专业人员综合研判设计相应 WorkItem 与审计日志以验证拒绝闭环，属于开放纹理的异常处理补充，归为 connectionist_sop。"
+    }
+  ]
+}

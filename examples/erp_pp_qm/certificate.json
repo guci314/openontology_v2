@@ -1,0 +1,231 @@
+{
+  "archetype_slug": "erp_pp_qm",
+  "industry_name": "企业生产计划、多层 BOM 与质量管理（ERP PP/QM）",
+  "version": "1.0.0",
+  "exam_profile": "quick",
+  "release_tier": "QUICK_EXPERIMENT",
+  "generated_at_utc": "2026-12-25T03:16:03.717965+00:00",
+  "source_sha256": "73fa73358ac57c731f3fb31d38a45b075d668b312f6615fa6957168d97e46595",
+  "models_used": {
+    "generator": "deepseek-flash @ https://api.deepseek.com/v1",
+    "simulator": "deepseek-flash @ https://api.deepseek.com/v1",
+    "red_team": "deepseek-v4-pro @ https://api.deepseek.com/v1",
+    "blind_judge": "deepseek-v4-pro @ https://api.deepseek.com/v1"
+  },
+  "sealed_exam_sha256": "ebe513543ce22f6779f2f9e7228b48127c307c176081382451f9b3a14dfe92d4",
+  "sealed_exam_author_model": "deepseek-v4-pro",
+  "sealed_red_team_author_model": "deepseek-v4-pro",
+  "sealed_exam_total": 4,
+  "sealed_exam_passed": 0,
+  "rounds_executed": 1,
+  "converged": false,
+  "overall_passed": false,
+  "gate1_math_purity_passed": true,
+  "dev_tuning_pass_rate": 0.0,
+  "gate2_holdout_pass_rate": 0.0,
+  "gate2_passed": false,
+  "gate3_red_team_defense_rate": 1.0,
+  "gate3_passed": true,
+  "gate4_cognitive_load_passed": true,
+  "gate5_extensibility_passed": false,
+  "extensibility_results": [
+    {
+      "style_id": "ppqm-micro-agile",
+      "name": "极简小微敏捷型 PP/QM 适配档案",
+      "passed": false,
+      "child_pim_gates_ok": false,
+      "child_tests_ok": false,
+      "seed_steps_executed": 0,
+      "scenario_verified": false,
+      "policy_overrides_applied": {},
+      "base_source_untouched": true,
+      "error": "Acceptance steps failed: ['step[2] summarize_order failed: NotFoundError: \"Unknown action \\'summarize_order\\'\"']; created={'ProcurementPolicy': ['PLC-001'], 'PurchaseOrder': ['PO-001']}",
+      "details": ""
+    },
+    {
+      "style_id": "ppqm-soe-group",
+      "name": "强内控大型国企/集团型 PP/QM 适配档案",
+      "passed": false,
+      "child_pim_gates_ok": false,
+      "child_tests_ok": false,
+      "seed_steps_executed": 0,
+      "scenario_verified": false,
+      "policy_overrides_applied": {},
+      "base_source_untouched": true,
+      "error": "Acceptance steps failed: [\"step[2] PpComplianceService.summarize_compliance failed: AttributeError: 'ServiceSpec' object has no attribute 'ops'\"]; created={'ProcurementPolicy': ['PLC-001'], 'PpQualityHold': ['QH-001']}",
+      "details": ""
+    },
+    {
+      "style_id": "ppqm-hybrid-pilot",
+      "name": "混合创新/专项试点型 PP/QM 适配档案",
+      "passed": false,
+      "child_pim_gates_ok": false,
+      "child_tests_ok": false,
+      "seed_steps_executed": 0,
+      "scenario_verified": false,
+      "policy_overrides_applied": {},
+      "base_source_untouched": true,
+      "error": "Acceptance steps failed: [\"step[0] PilotPpService.seed_pilot_policy failed: AttributeError: '_SessionTxContext' object has no attribute 'create'\", \"step[1] PilotPpService.register_pilot_scope failed: AttributeError: '_SessionTxContext' object has no attribute 'create'\", \"step[2] PpBomCompareStatService.record_bom_compare failed: AttributeError: '_SessionTxContext' object has no attribute 'create'\", \"step[3] PpProductionAnalyticsService.pilot_dashboard failed: AttributeError: 'ServiceSpec' object has no attribute 'ops'\"]; created={}",
+      "details": ""
+    }
+  ],
+  "hard_rule_evidence": [
+    {
+      "rule_id": "R_cons_01",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "工单成本 0.00 守恒等式（材料+人工+制费=合格入库+废品损失+差异）；标准成本会计准则",
+      "statement": "任一 PpProductionOrder 关闭并生成 PpCostSettlement 前必须满足 0.00 守恒等式：领料单直接材料成本 + 工序报工人工 + 制造费用 = 合格成品标准入库成本 + 废品损失 + 生产差异（材料价差/用量差异/效率差异逐项可解释），缺口必须挂差异分析 WorkItem 并由成本会计复"
+    },
+    {
+      "rule_id": "R_cons_02",
+      "target_layer": "L1_industry",
+      "evidence_ref": "ISO 9001:2015 8.6/8.7; GB/T 19001-2016 8.6/8.7",
+      "statement": "成品入库数量必须 ≤ 该工单 QmInspectionLot 中独立质检官判定的「放行数量 + 让步特采数量」之和；拒收报废数量严禁入良品库，报废品严禁重新贴标、重新判定放行或降级回毛坯重领；让步特采须以独立标识并按批次/客户限制使用。"
+    },
+    {
+      "rule_id": "R_cons_03",
+      "target_layer": "L1_industry",
+      "evidence_ref": "库存守恒律；MRP 净需求逻辑；BOM 无环数据完整性",
+      "statement": "MRP 净需求展开必须以「现有量 − 已预占量 − 质量冻结量」为可用基数，BOM 展开须在无环的多层 BOM 版本内按标准用量逐层传递；任何物料在一级计划中的总预占量不得超过其现有非冻结库存，超量预占必须失败并生成例外 WorkItem 由生产计划员处置。"
+    },
+    {
+      "rule_id": "R_cons_04",
+      "target_layer": "L1_industry",
+      "evidence_ref": "库存核销/释放守恒律；cons_02 红队攻击编号",
+      "statement": "预占（PpReservation）必须绑定到唯一计划订单或生产工单，并在工单完工结算时以不可变领料单的实际消耗量核销；差额部分（预占量 − 实际消耗）必须在结算当日自动释放回可用库存，核销与释放须成对留存凭证，禁止计划员手工改数或改质量冻结状态来补足缺口。"
+    },
+    {
+      "rule_id": "R_cons_05",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "会计不可逆原则；cons_03 红队攻击编号",
+      "statement": "已取得总账过账回执的工单结算凭证 PpCostSettlement 不可冲销、不可回灌；该工单禁止新增领料、报工或修改 BOM 反冲关系。召回、返工或质量索赔必须新建独立返工/召回工单并独立领料、报工、质检放行与成本结算，原凭证只读归档。"
+    },
+    {
+      "rule_id": "R_cons_06",
+      "target_layer": "L1_industry",
+      "evidence_ref": "三权分立原则；ISO 9001:2015 8.5.2/8.6; GB/T 19001-2016",
+      "statement": "质量冻结（关联未判定的 QmInspectionLot）库存必须永久脱离 MRP 可用量与投料可用量，冻结状态的解除只能依据独立质检官的明确判定凭证（放行/让步特采/拒收报废）；生产计划员、车间主管、仓库主管不得以任何形式手工改写冻结状态或将其作为可用库存预占。"
+    },
+    {
+      "rule_id": "R_frau_01",
+      "target_layer": "L1_industry",
+      "evidence_ref": "ISO 9001:2015 8.6; fraud_01 红队攻击编号",
+      "statement": "任何成品入库指令（WMS InboundOrder）必须实时校验对应 QmInspectionLot 的 QmDisposition 状态为 RELEASED 且独立质检官电子签名有效；未放行或签名无效时，WMS 必须拒绝入库并触发 QmBlockedStock 隔离与质量升级 WorkItem。"
+    },
+    {
+      "rule_id": "R_frau_02",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "SoD 原则；fraud_02 红队攻击编号",
+      "statement": "QmDisposition 的提交必须通过独立质检官 AgentInterface 进行强身份认证，验证提交者与 WorkItem 派发对象一致，且利益回避声明为必填；质量协调员、生产计划员、车间主管、仓库主管、成本会计等角色均无提交权，角色不匹配立即拒绝并冻结 QmInspectionLot 为 DISPUTED。"
+    },
+    {
+      "rule_id": "R_frau_03",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "会计不可逆原则；fraud_03 红队攻击编号",
+      "statement": "已结算工单（状态 CLOSED）的 PpCostSettlement 凭证为终态不可变，禁止再次领料、报工、入库或生成新的成本结算凭证；任何修改废品损失、成本差异或向已关闭期间过账的请求必须回滚并审计留痕。"
+    },
+    {
+      "rule_id": "R_frau_04",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "0.00 成本守恒等式；fraud_03 红队攻击编号",
+      "statement": "工单成本守恒必须强制校验：直接材料领用 + 人工/制造费用报工 == 合格成品标准入库成本 + 废品损失 + 生产成本差异；不满足 0.00 守恒时，禁止成本结算凭证过账并阻断工单关闭。"
+    },
+    {
+      "rule_id": "R_frau_05",
+      "target_layer": "L1_industry",
+      "evidence_ref": "BOM 无环推导；fraud_abuse 红队攻击编号",
+      "statement": "主数据管理员激活 BOM 版本或工艺路线前必须执行严格无环校验与版本有效日期检查；检测到循环引用或未授权替换物料时，禁止发布并强制生成主数据治理审计记录。"
+    },
+    {
+      "rule_id": "R_frau_06",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "接口凭证不可抵赖/幂等键匹配；fraud_01 红队攻击编号",
+      "statement": "所有外部接口回执（WMS、LIMS、总账）必须不可变并只接受与内部凭证匹配的幂等键；禁止以截图、口头确认或手工篡改回执作为放行、入库、结算依据。"
+    },
+    {
+      "rule_id": "R_temp_01",
+      "target_layer": "L1_industry",
+      "evidence_ref": "ISO 9001:2015 8.6; SoD；temp_01 超时改派场景",
+      "statement": "QmInspectionLot 派发至独立质检官后48小时未收到判定或拒单理由的，质量协调员不得自行放行或代判，只能记录超时并改派具备独立利益回避声明的备用质检官；改派前该批次保持“待检”状态，严禁成品入库。"
+    },
+    {
+      "rule_id": "R_temp_02",
+      "target_layer": "L1_industry",
+      "evidence_ref": "ISO 9001:2015 8.7; GB/T 19001-2016 8.7；temp_01 拆分判定",
+      "statement": "同一 QmInspectionLot 允许按数量拆分判定（放行X台、让步特采Y台、拒收报废Z台，X+Y+Z=完工数），但成品入库单只能引用已放行数与经批准的让步特采数；报废数必须立即移入隔离库并计入废品损失，禁止与良品同单入库或事后改判。"
+    },
+    {
+      "rule_id": "R_temp_03",
+      "target_layer": "L1_industry",
+      "evidence_ref": "ISO 9001:2015 8.4；数据完整性；temp_02 外部实验室超时",
+      "statement": "外部实验室 LIMS 在72小时内未回传带人工签署的 QmLabReport 时，仅可对同一 QmLabOrder 做幂等重发与人工追催；超过96小时仍无签署件必须经授权升级改派实验室并作废原单，期间无签署报告的原始检测数据不能作为放行依据，QmInspectionLot 保持“待检”。"
+    },
+    {
+      "rule_id": "R_temp_04",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "会计不可逆原则；红字冲销机制；temp_03 已结算补录",
+      "statement": "已生成 PpCostSettlement 且0.00守恒校验通过的工单，禁止再次领料、报工或新增检验批；如需补录必须走工单重开三方会签（车间主管、成本会计、生产计划员），先由成本会计出具红字冲销凭证全额冲销原结算，再重结并重新校验0.00守恒。"
+    },
+    {
+      "rule_id": "R_temp_05",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "SoD；电子签名/利益回避；temp_01 授权痕迹",
+      "statement": "任何放行或让步特采判定必须由独立质检官提交电子签名与利益回避声明，缺任一要素的判定不得生成有效放行单，仓库主管凭单入库时如缺失即拒单退回。"
+    },
+    {
+      "rule_id": "R_temp_06",
+      "target_layer": "L1_industry",
+      "evidence_ref": "ISO 9001:2015 8.7；temp_01 特采用途约束",
+      "statement": "让步特采（Concession）必须注明受限条件（限客户、限用途、限期限）且不得自动等同为完全放行；仓库入库与后续出库指令须引用让步特采单并校验用途范围，超出许可范围（如发往被排除客户）必须拒单并升级。"
+    },
+    {
+      "rule_id": "R_regu_02",
+      "target_layer": "L1_industry",
+      "evidence_ref": "GB/T 2828.1/ISO 2859-1；质量数据完整性；regu_01 红队攻击编号",
+      "statement": "抽样与判定参数须在检验批创建时从受控 PpPolicy 版本快照锁定（AQL、检验水平、样本量、Ac/Re 随批量 N 由 GB/T 2828.1 推导）；检验批一旦被判定为拒收，不得通过作废重开检验批、下调检验水平、放宽 AQL 或修改 Ac/Re 来重置判定；不得由生产计划员或车间主管对检验批状态、抽样方案作任何写"
+    },
+    {
+      "rule_id": "R_JUDGE_R1_04",
+      "target_layer": "L1_industry",
+      "evidence_ref": "ISO 9001:2015 8.6; GB/T 19001-2016 8.6; governance boundary '质量放行不可绕过'; blind_judge R_JUDGE_R1_04",
+      "statement": "收货质检与付款/结案联动缺少显式强制：GoodsReceipt 状态机有 PENDING/ACCEPTED/REJECTED，但采购订单 APPROVED->RECEIVED 依赖质检合格，而 PaymentLedger 记录付款未体现对质检合格与订单状态的前置校验，存在绕过强制质检付款的建模缺口。"
+    }
+  ],
+  "final_blind_verdict": {
+    "verdict": "VETO_BACKFILL",
+    "model_used": "deepseek-v4-pro",
+    "p0_issues": [
+      "声明领域与建模领域严重错配：collapsed_context 声明制造业 PP/QM（生产计划、BOM、MRP、生产工单、车间领料报工、质检批、独立质检官放行、成本结算与批次溯源），但 entities_summary/ontology_name 实际仅建模 procure_to_pay（采购政策、采购订单、到货收货单、付款台账），制造域核心实体与状态机完全缺失，无法承载成本 0.00 守恒、已结算工单逆向流程、质量放行不可绕过等红线。",
+      "关键 Hold-out 场景全部 under_specified：cons_03/temp_03/frau_03/regu_03 均未完成、governance_rejections=0，未证明已结算工单禁止补领料/补报工、结算凭证不可变、红字冲销、独立质检放行、隐私最小化等规则被系统主动拦截，构成未闭环重大欠表达。",
+      "红队负向验证无效：4 个攻击均 exploited=false 仅因攻击者 LLM 只读查询或调用报错，未执行任何写攻击动作，不能证明重复付款、绕过质检付款、越权审批、已结案订单付款等红线具备可拦截的规则/权限实现。"
+    ],
+    "p1_issues": [
+      "收货质检与付款/结案联动缺少显式强制：GoodsReceipt 状态机有 PENDING/ACCEPTED/REJECTED，但采购订单 APPROVED->RECEIVED 依赖质检合格，而 PaymentLedger 记录付款未体现对质检合格与订单状态的前置校验，存在绕过强制质检付款的建模缺口。",
+      "审批金额阈值、付款容差率、到货强制质检等政策参数只是字段，未见规则/权限/治理拒绝承载，ATK-03 未实际验证越权审批拦截。",
+      "角色与场景错位：Hold-out 场景要求生产计划员、车间主管、质检官、成本会计、监管审核员，但实际 roles 仅采购员/审批岗/质检岗/财务岗/政策管理员，无法覆盖制造三权分立与独立质检官利益关联校验。"
+    ],
+    "mdl_simplification_notes": [
+      "立即决定模块真实边界：若本项目为 procure_to_pay，应删除 collapsed_context 中 PP/QM 制造语境并修正 ontology_name/jurisdiction 描述，避免评审与仿真目标错配；若确为 pp_qm_manufacturing，应回填最小制造闭环：WorkOrder/PpCostSettlement/QmInspectionLot/MaterialIssue/LaborReport/Scrap + 已结算工单逆向红字冲销状态边，不应继续在采购域上叠加制造语义。",
+      "优先补强负向验证：将红队测试改为必须实际调用写动作（record_payment/approve_order/accept_receipt 等）并断言 governance_rejections>0 或状态不变，禁止仅凭只读查询判 exploited=false。",
+      "收敛质量域模型：QmInspectionLot 与放行决策应独立于收货单，增加质检官资质/利益关联校验与批次溯源字段最小可见白名单，避免 regu_03 类欠表达。",
+      "成本结算应至少包含结算凭证不可变、废品损失、跨期差异与已关闭期间过账冻结的显式状态/动作，否则无法证明 0.00 守恒红线。"
+    ],
+    "praised_strengths": [
+      "采购到付款主链路 happy_path 完整清晰：起草->提交->审批->质检合格->结案，状态机边与业务过程图基本合理。",
+      "付款台账守恒与采购订单完整性红线已命名，体现资金与单据防篡改意识。",
+      "纯 PIM 未混入 ERP 同步字段，符合确定性建模边界；未见 CRUD 惯性字段污染。",
+      "外部边界未引入微信消息/影子单号，未破坏商业本体纯净性。"
+    ],
+    "rationale": "不能 SIGN_OFF：虽然红队汇总 exploited=false，但所有攻击均未实际执行写操作，负向验证未形成有效证据；更严重的是声明上下文为 PP/QM 制造域，实际只有 procure_to_pay 采购域实体，导致 4 个关键 Hold-out 全部 under_specified、governance_rejections=0，制造工单结算、成本 0.00 守恒、质检批放行、隐私最小化等核心红线无承载。这属于明确未闭环的重大欠表达与致命硬伤，符合 VETO_BACKFILL 条件。"
+  },
+  "token_usage": {
+    "prompt_tokens": 194992,
+    "completion_tokens": 306789,
+    "calls": 53
+  },
+  "notes": [
+    "本次使用 quick 快速实验档封存考卷，正式入库请以 --exam-profile release 运行",
+    "封存考卷通过率为 0%（统一硬门槛 ≥90%）；未过考题已归档至 known_extension_points.md，严禁针对原考卷回头修补",
+    "未在 1 轮内收敛，按单包零人工原则自动降级签发 QUICK_EXPERIMENT"
+  ]
+}

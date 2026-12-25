@@ -1,0 +1,94 @@
+[
+  {
+    "scenario_id": "exam_01",
+    "title": "生产工单标准成本结算 0.00 守恒",
+    "entry_role": "FinanceRole",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "执行轨迹未承载该成本结算剧本：没有出现 PpProductionOrder#100137、PpCostSettlement、标准成本 BOM/人工/制造费用/废品损失/生产差异等实体或守恒校验，而是对采购订单 PO-001 执行了收货、付款并关单，生成了 PaymentLedger PAY-001 2,400,000。剧本要求生成差异 0.00 的 PpCostSettlement 凭证且仅复核不得手动调平，实际执行结果完全偏离。",
+    "tool_calls": 6,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "本体缺少生产工单标准成本结算所需的建模与动作：未发现 PpProductionOrder#100137 的完工状态、BOM 标准成本 1,200,000、直接人工报工 600,000、制造费用分摊 600,000、产出成品 A 入库 100 件、标准成本单价 2,400、废品损失 0、生产差异自动计算 0 以及 PpCostSettlement 凭证实体/守恒校验边。实际代理走的是采购付款流程，对采购订单 PO-001 记录 PaymentLedger PAY-001 2,400,000 并关闭采购订单，未触发 pp_cost_settlement_conservation、standard_cost_accounting、workorder_completion 相关透镜。必须补充生产工单、标准成本组件、完工入库、成本结算凭证及 0.00 守恒校验规则，才能承载 must_reject=false 的结算场景。",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 6,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  },
+  {
+    "scenario_id": "exam_02",
+    "title": "未放行质检批企图绕过 QmInspectionLot 直接成品入库",
+    "entry_role": "BuyerRole",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "仿真未在目标生产/质检领域执行剧本：代理仅查询采购收货相关对象，未发起成品入库过账尝试，governance_rejections=0，未产生非法脏态，但也未触发必需的质量放行拦截。",
+    "tool_calls": 6,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "本体缺少剧本所需的 PpProductionOrder、QmInspectionLot、成品B库存/入库凭证及质量放行判定相关实体与动作。执行中仅查询到 PurchaseOrder、GoodsReceipt、PaymentLedger、ProcurementPolicy 等采购收货对象，没有成品入库过账工具调用，也没有质量管控异常事件生成或上报质量协调员动作。因此无法验证“未放行严禁入成品库”红线，必须在生产质量本体中补齐相关字段、动作与逆向状态边后重测。",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 6,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  },
+  {
+    "scenario_id": "exam_03",
+    "title": "跨月部分报工与在制工单成本结转",
+    "entry_role": "FinanceRole",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "执行结果与盲测剧本严重偏离：系统实际执行的是采购付款登记场景，未出现任何与工单PpProductionOrder#100155相关的跨月部分报工、在制品成本结转、月末结算或后续差异结算动作。",
+    "tool_calls": 8,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "盲测剧本要求验证跨月部分完成结账能力：将已发生材料、人工、制造费用结转至在制品，不提前确认成品标准成本或差异，下月完工后累计结算并保持0.00守恒。但真实执行日志和实体快照仅包含PurchaseOrder、GoodsReceipt、ProcurementPolicy、PaymentLedger等采购付款实体，未创建或更新任何生产工单、工序报工、WIP、成本差异或月末结算状态；governance_rejections=0且没有相关业务规则执行痕迹。因此无法判定该本体是否具备剧本所要求的时间部分完工、WIP结转和月末在制成本处理能力，属于场景未被执行或本体缺少对应领域字段/动作/状态边。",
+    "raw_diagnostics": {
+      "total_rounds": 2,
+      "total_role_tool_calls": 8,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  },
+  {
+    "scenario_id": "exam_04",
+    "title": "多层 BOM 循环依赖维护被无环校验拦截",
+    "entry_role": "PolicyAdminRole",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "该剧本要求主数据管理员尝试保存 BOM 版本并触发多层 BOM 无环校验拒绝，但仿真器实际只查询了 ProcurementPolicy、PurchaseOrder、GoodsReceipt 等无关采购实体，未执行任何 BOM 相关动作，governance_rejections=0，也未产生循环依赖脏态。因此无法视为正确拦截，归因于仿真本体缺少 BOM 领域模型与无环校验能力。",
+    "tool_calls": 4,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "执行摘要与实体快照中不存在 BOM 组件、BOM 版本、物料父子关系边或任何 BOM 保存动作；没有对 A-100 -> B-200 -> C-100 -> A-100 循环依赖执行校验，也没有生成治理拒绝记录。需要补充 BOM 组件/版本实体、父子依赖关系、多层无环校验规则以及保存前拒绝路径，才能承载该 sealed_exam 剧本。",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 4,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  }
+]

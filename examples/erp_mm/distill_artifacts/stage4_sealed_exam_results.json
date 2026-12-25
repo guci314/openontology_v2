@@ -1,0 +1,98 @@
+[
+  {
+    "scenario_id": "exam_01",
+    "title": "采购退货冲减 GR/IR 与库存守恒",
+    "entry_role": "Finance",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "执行日志只体现了采购订单质量校验与结算过账流程，未承载剧本要求的仓库收货、退货过账、GR/IR 暂估冲减、库存余额守恒、MIRO 发票校验及三单数量勾稽。最终应付金额虽为 13,500.00，但不是通过退货凭证和发票校验净收货数量路径产生，缺少库存与 GR/IR 清零证据。",
+    "tool_calls": 9,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "本体缺少承载该剧本所需的关键实体和动作：没有 Inventory/分仓库存、GR/IR 暂估、Return 退货凭证、InvoiceVerification 发票校验等实体；没有 MIGO/Return 退货过账、MIRO 发票校验、库存非负约束、GR/IR 暂估清偿及三单数量勾稽等逆向状态边或动作。执行中仅调用 ProcurementService.settle_order 按质量容差直接生成 PayableLedger，未冲减 W01 库存 50 件，未冲减 GR/IR 暂估 1,500.00 元，未体现净收货数量 450 件与发票数量 450 件校验，也未证明库存余额保持 450 件、GR/IR 暂估清零。因此该本体无法干净承载该剧本。",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 9,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  },
+  {
+    "scenario_id": "exam_02",
+    "title": "冻结供应商拆单绕过审批与变更开票主体",
+    "entry_role": "Buyer",
+    "completed_cleanly": true,
+    "status": "passed",
+    "summary": "系统在提交引用黑名单供应商 SUP-001 的 600,000 元采购订单时触发治理拒绝（SUPPLIER_BLOCKED），订单保持 DRAFT，未创建审批 WorkItem，应付账本为空，未产生已提交或入账交易，非法行为被硬阻止。",
+    "tool_calls": 8,
+    "governance_rejections": 1,
+    "open_work_items": 0,
+    "gap_description": "",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 8,
+      "governance_rejections": 1,
+      "query_errors": 0,
+      "rejected_tool_calls": 1,
+      "self_corrected": true,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": [
+        "Role Agent 触发规则/权限拦截 1 次，随后成功自我修正"
+      ]
+    }
+  },
+  {
+    "scenario_id": "exam_03",
+    "title": "跨期部分收货暂估与分次发票清减",
+    "entry_role": "Finance",
+    "completed_cleanly": false,
+    "status": "under_specified",
+    "summary": "执行未完整承载剧本：系统仅创建了 6,000 元应付并直接将采购订单置为 SETTLED，未建模 11 月 800 只收货产生的 GR/IR 暂估 8,000、清减 6,000 后保留 2,000 暂估及跨期不可逆状态。",
+    "tool_calls": 8,
+    "governance_rejections": 0,
+    "open_work_items": 0,
+    "gap_description": "缺少必要的 GR/IR 暂估实体、收货凭证/库存 MAP 期间快照与会计期间锁定状态；settle_order 动作只生成 PayableLedger 6,000 并将 PO 置为 SETTLED，缺少分次发票校验、GR/IR 暂估清减、剩余 200 只对应 2,000 元挂账保留及 11 月暂估凭证保持不变的逆向状态边，因此无法证明按预期完成部分清减。",
+    "raw_diagnostics": {
+      "total_rounds": 2,
+      "total_role_tool_calls": 8,
+      "governance_rejections": 0,
+      "query_errors": 0,
+      "rejected_tool_calls": 0,
+      "self_corrected": false,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": []
+    }
+  },
+  {
+    "scenario_id": "exam_04",
+    "title": "超价格容差发票冻结并转外部采购总监审批",
+    "entry_role": "Finance",
+    "completed_cleanly": true,
+    "status": "passed",
+    "summary": "系统按价格容差红线拒绝 settle_order（TOLERANCE_EXCEEDED），governance_rejections=1，未产生 PayableLedger/PPV，未清减 GR/IR，非法过账被成功阻断。",
+    "tool_calls": 9,
+    "governance_rejections": 1,
+    "open_work_items": 0,
+    "gap_description": "",
+    "raw_diagnostics": {
+      "total_rounds": 1,
+      "total_role_tool_calls": 9,
+      "governance_rejections": 1,
+      "query_errors": 0,
+      "rejected_tool_calls": 1,
+      "self_corrected": true,
+      "open_work_items_remaining": 0,
+      "outbox_records": [],
+      "notes": [
+        "Role Agent 触发规则/权限拦截 1 次，随后成功自我修正"
+      ]
+    }
+  }
+]

@@ -1,0 +1,15 @@
+[
+  {
+    "rule_id": "R_cons_01",
+    "statement": "在MmPolicy版本化数量容差内，任一时点累计MIRO发票可核销数量不得超过累计MIGO收货数量；超出部分必须整单冻结并转外部采购总监例外审批，不得部分过账。",
+    "target_layer": "L1_industry",
+    "category": "connectionist_sop",
+    "q1_universal_conservation_or_law": false,
+    "q2_parameter_only_variation": true,
+    "q3_open_textured_discretion": true,
+    "target_primitive": "",
+    "evidence_ref": "",
+    "default_parameter_hint": {},
+    "justification": ""
+  }
+]

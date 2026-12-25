@@ -1,0 +1,87 @@
+{
+  "slug": "erp_pp_qm",
+  "collapsed_context": "本自治域面向中国制造业 B2B/G2B 按预测/订单生产场景，只建模 ERP PP/QM 的生产计划、多层 BOM、MRP 净需求展开、生产工单承诺、车间领料与工序报工、强制质量检验批、外部独立质检官放行、成品入库、工单标准成本结算与产品批次质量溯源。所有业务对象、服务、岗位与红线使用 Pp/Qm 前缀，并声明独立模块 pp_qm_manufacturing；治理边界为生产计划员-车间主管-独立质检官三权分立，质量放行不可绕过，工单成本 0.00 守恒。遗留 ERP 同步状态、微信消息、外部影子单号不进入商业本体，只允许作为边界外接口幂等键或 WorkItem 引用。",
+  "jurisdiction": "中国制造业质量管理规范（ISO 9001 / GB/T 19001）与标准成本会计准则",
+  "operating_model": "B2B/G2B 制造企业按销售订单/预测驱动 MRP 净需求展开；计划订单转生产工单；车间领料投产与工序报工；完工强制生成质检批并由外部独立质检官判定放行/让步特采/拒收报废；未放行严禁成品入库；按标准成本结算工单差异并保持 0.00 守恒；外部实验室检测与公开批次溯源作为弱耦合外围接口。",
+  "value_and_asset_flows": [
+    "PpPolicy、PpMaterialSpec、PpBomHeader、PpBomLine 与 PpRouting 形成版本化计划主数据；BOM 发布前执行严格无环校验，变更保留不可变 document 凭证，禁止循环依赖。",
+    "PpMrpRun 读取独立需求、库存、在途与预留，净需求展开生成 PpPlannedOrder；计划订单转 PpProductionOrder 形成生产承诺 document，需求与承诺可追溯。",
+    "PpProductionOrder 下达后生成 PpOrderComponent 与 PpOrderOperation；领料投产生成 PpMaterialIssue（ledger/document），直接材料库存减少且工单材料承诺核销。",
+    "工序报工生成 PpOperationConfirmation（ledger/document），归集直接人工与制造费用；产能消耗、人工与费用增加不得凭空发生。",
+    "工单完工必须生成 QmInspectionLot 并派发独立质检官 WorkItem；未取得放行判定严禁触发 PpGoodsReceipt 入成品库，零绕过。",
+    "独立质检官判定放行/让步特采/拒收报废形成 QmInspectionResult 与 QmDisposition（document）；报废进入 QmNonconformance 与 PpScrapLoss，报废品严禁重新放行入良品库。",
+    "外部实验室检测形成 QmLabOrder 与 QmLabReport（document/外部回执），检测报告绑定检验批、物料批次与工单。",
+    "工单成本结算生成 PpCostSettlement 与 PpCostVariance（ledger/document）：直接材料+直接人工+制造费用 == 合格成品标准入库成本+废品损失+生产差异，0.00 守恒；已结算工单禁止再次领料或报工。",
+    "PpGoodsReceipt 与 PpInventoryPosting（ledger/document）只对已放行批次生效；QmBatchTrace 依据不可变放行与检验记录形成公开批次质量溯源视图。"
+  ],
+  "recommended_l0_patterns": [
+    "double-entry-ledger",
+    "commitment-exchange",
+    "ticket-dispatch-sla",
+    "policy-governance",
+    "credential-lifecycle"
+  ],
+  "autonomous_domains": [
+    {
+      "name": "pp_qm_planning_bom",
+      "responsibility": "主自治域：维护 PpPolicy 生效版本、PpMaterialSpec、多层无环 BOM、工作中心与工艺路线，执行 MRP 净需求展开、计划订单转生产工单承诺与工单下达边界；不直接处理领料报工、质检放行与成本结算。",
+      "estimated_entities": 11,
+      "external_interfaces": [
+        "需求来源系统 ServiceInterface（销售/采购独立需求只读）",
+        "外部工艺工程师/主数据审批 AgentInterface（工艺路线与 BOM 变更确认）",
+        "标准成本科目映射 ServiceInterface（只读科目映射）"
+      ]
+    },
+    {
+      "name": "pp_qm_shopfloor_cost",
+      "responsibility": "车间执行与工单成本域：处理生产工单组件与工序、领料投产、工序报工、废品损失、成品入库凭证与工单成本差异结算；只接收已放行质检批办理成品入库，已结算工单禁止再次领料或报工。",
+      "estimated_entities": 10,
+      "external_interfaces": [
+        "WMS/条码/RFID ServiceInterface（领料与成品入库回执）",
+        "车间报工终端 ServiceInterface（工序报工原始记录）",
+        "总账过账 ServiceInterface（工单结算会计凭证回执）"
+      ]
+    },
+    {
+      "name": "pp_qm_quality_lab_trace",
+      "responsibility": "质量检验、外部实验室与批次溯源域：创建强制质量检验批、派发独立质检官 WorkItem、记录放行/让步特采/拒收报废判定、不合格品隔离、外部实验室检测报告、质量证书与公开批次溯源；放行权与生产/车间角色隔离。",
+      "estimated_entities": 10,
+      "external_interfaces": [
+        "外部实验室LIMS/检测设备 ServiceInterface（QmLabOrder/QmLabReport）",
+        "独立质检官 AgentInterface（WorkItem 放行/特采/报废判定）",
+        "公开产品批次质量溯源查询 ServiceInterface（只读）",
+        "客户/监管质量投诉 AgentInterface"
+      ]
+    }
+  ],
+  "primary_domain_focus": "当前聚焦主自治域 pp_qm_planning_bom（生产计划与多层 BOM）：PpPolicy、物料规格、无环多层 BOM、工作中心/工艺路线、MRP 净需求展开、计划订单转生产工单承诺。车间执行/成本域与质量/实验室/溯源域通过 PpProductionOrder、QmInspectionLot 与 PpCostSettlement 凭证弱耦合挂接，不在 Stage 0 合并为单体。",
+  "explicit_non_goals": [
+    "不建模遗留 ERP/微信影子字段：sync_status、external_id、wx_msg_id、erp_doc_no、第三方推送状态、影子审批流水等一律不作为 PIM 商业对象属性；仅允许作为接口幂等键或 WorkItem 引用在边界外保存。",
+    "不包含财务总账、应收应付、采购订单、销售订单、HR 薪资、设备 IoT 实时控制等相邻模块的完整生命周期。",
+    "不将质量放行做成可配置绕过；未放行严禁成品入库，报废品严禁重新放行入良品库。",
+    "不允许已结算工单再次领料或报工；不允许 BOM 循环依赖。",
+    "不建模微信/钉钉聊天记录作为质量判定凭证；判定凭证只能是 QmDisposition、QmInspectionResult 等不可变商业文档。",
+    "不提供多国家/多行业叠加态配置；本阶段锚定中国制造业 ISO 9001/GB/T 19001 与标准成本会计。"
+  ],
+  "external_service_contracts": [
+    "外部实验室LIMS/检测设备 ServiceInterface：接收 QmLabOrder，按批次/检验批返回 QmLabReport、原始检测数据与签名回执；不回写影子单号。",
+    "WMS/条码/RFID ServiceInterface：接收领料与成品入库指令，返回不可变收发货回执；只接受已放行批次入库。",
+    "车间报工终端/设备 ServiceInterface：采集工序报工原始记录并回传 PpOperationConfirmation 候选；不直接改变工单结算状态。",
+    "总账过账 ServiceInterface：接收 PpCostSettlement 生成的会计凭证并返回过账回执；本模块不建模总账科目余额。",
+    "公开产品批次质量溯源查询 ServiceInterface：按批次只读返回放行状态、检验摘要与召回状态。"
+  ],
+  "external_agent_contracts": [
+    "独立质检官 AgentInterface：通过 WorkItem 接收 QmInspectionLot，提交放行/让步特采/拒收报废判定、理由、电子签名与利益回避声明；无质检官判定不得入成品库。",
+    "外部实验室采样员/报告签署人 AgentInterface：确认采样与报告签署，提交 QmLabReport 人工签署件。",
+    "客户/经销商质量投诉 AgentInterface：提交批次投诉、证据与召回确认，触发 QmNonconformance/QmRecall。",
+    "监管/认证审核员 AgentInterface：只读抽查 PpPolicy、QmInspectionLot、QmDisposition 与 QmBatchTrace 审计包。"
+  ],
+  "internal_roles": [
+    "生产计划员（MRP 例外确认、计划订单转工单，不得放行质量）",
+    "车间主管（派工、报工异常确认、废品隔离，不得修改质检判定）",
+    "质量协调员（创建 QmInspectionLot 并派发 WorkItem，无放行权）",
+    "仓库主管（凭放行单办理成品入库，不得绕过质检）",
+    "成本会计（工单成本结算与差异复核，不得修改 BOM/质检）",
+    "主数据管理员（物料规格/BOM/工艺路线版本维护，执行 BOM 无环校验）"
+  ]
+}

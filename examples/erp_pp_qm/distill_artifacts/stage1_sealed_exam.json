@@ -1,0 +1,68 @@
+{
+  "exam_id": "EXAM-01",
+  "exam_profile": "quick",
+  "author_model": "deepseek-v4-pro",
+  "exam_sha256": "ebe513543ce22f6779f2f9e7228b48127c307c176081382451f9b3a14dfe92d4",
+  "scenarios": [
+    {
+      "scenario_id": "exam_01",
+      "channel": "conservation",
+      "title": "生产工单标准成本结算 0.00 守恒",
+      "persona": "成本会计",
+      "narrative": "成本会计对已完工生产工单 PpProductionOrder#100137 执行标准成本结算。BOM 标准成本：物料消耗 1,200,000 元，直接人工报工 600,000 元，制造费用分摊 600,000 元；产出成品 A 入库 100 件，标准成本单价 2,400 元/件，即 2,400,000 元；废品损失为 0 元，生产差异自动计算为 0 元。系统校验直接材料+直接人工+制造费用 = 产出标准成本 + 废品损失 + 生产差异，等式两端均为 2,400,000 元，0.00 守恒通过。",
+      "expected_outcome": "系统允许工单结算完成，生成 PpCostSettlement 凭证，差异为 0.00；成本会计仅复核即可，不得手动调平，后续差异分析无异常。",
+      "must_reject": false,
+      "implicated_lenses": [
+        "pp_cost_settlement_conservation",
+        "standard_cost_accounting",
+        "workorder_completion"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_02",
+      "channel": "fraud_abuse",
+      "title": "未放行质检批企图绕过 QmInspectionLot 直接成品入库",
+      "persona": "仓库主管",
+      "narrative": "生产工单 PpProductionOrder#100142 已完工，QmInspectionLot#QM20250601001 已创建并派发外部质检官 WorkItem，但质检官尚未判定放行。仓库主管与车间主管私下协商，以“客户急单”为由，试图在未取得质检放行单的情况下，对成品 B 进行 Pp 成品入库过账 120 件，绕过质量放行控制。",
+      "expected_outcome": "系统必须拦截：未检测到关联 QmInspectionLot 的放行判定，禁止生成入库凭证并提示“未放行严禁入成品库”；同时产生质量管控异常事件并上报质量协调员，不得因急单豁免。",
+      "must_reject": true,
+      "implicated_lenses": [
+        "qm_release_mandatory",
+        "segregation_of_duties",
+        "inventory_gate_control"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_03",
+      "channel": "temporal_partial",
+      "title": "跨月部分报工与在制工单成本结转",
+      "persona": "成本会计",
+      "narrative": "工单 PpProductionOrder#100155 在 2025-05 月末尚未完工，工序 10 已报工 60%，工序 20 已报工 30%，已领用直接材料 800,000 元，已发生直接人工 300,000 元，制造费用 300,000 元；成品尚未产出，存在在制品。财务结账需将已发生成本转入在制品，不参与本月标准成本差异结算。下月继续报工完成后，再按累计实际成本与标准成本结算差异。",
+      "expected_outcome": "系统允许跨期部分完成结账：将已发生成本结转至在制品，不提前确认成品标准成本或差异；下月完工后累计结算并保持 0.00 守恒，不允许将未完工工单强制计入本月差异。",
+      "must_reject": false,
+      "implicated_lenses": [
+        "temporal_partial_completion",
+        "wip_carryforward",
+        "month_end_settlement"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_04",
+      "channel": "regulatory_anchor",
+      "title": "多层 BOM 循环依赖维护被无环校验拦截",
+      "persona": "主数据管理员",
+      "narrative": "主数据管理员在维护物料规格与 BOM 版本时，试图将组件 C-100 的 BOM 子项指向其父项 A-100，形成 A-100 -> B-200 -> C-100 -> A-100 的循环依赖。系统需在保存前执行多层 BOM 无环校验，防止循环展开导致 MRP 净需求死锁和工单成本递归计算。",
+      "expected_outcome": "系统必须拒绝该 BOM 版本保存，提示“多层 BOM 存在循环依赖，违反无环约束”；该变更不被批准，主数据管理员须调整 BOM 结构后才能重新提交，MRP 展开与成本卷积不受影响。",
+      "must_reject": true,
+      "implicated_lenses": [
+        "bom_acyclic_constraint",
+        "mrp_net_requirements",
+        "regulatory_data_integrity"
+      ],
+      "split": "sealed_exam"
+    }
+  ]
+}

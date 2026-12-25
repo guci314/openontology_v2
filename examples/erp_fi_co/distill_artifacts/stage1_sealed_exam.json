@@ -1,0 +1,71 @@
+{
+  "exam_id": "EXAM-01",
+  "exam_profile": "quick",
+  "author_model": "deepseek-v4-pro",
+  "exam_sha256": "c60164ab93b13f1ff7b11729c376e0a783c0a59541bce6ef603de585e78beded",
+  "scenarios": [
+    {
+      "scenario_id": "exam_01",
+      "channel": "conservation",
+      "title": "跨成本中心费用分摊的统一日记账守恒",
+      "persona": "总账会计（FiGlAccountant）",
+      "narrative": "集团公司代码 C100 的 IT 成本中心 CC-IT-01 在 2025 年 2 月发生费用 150,000.00 元，需按固定比例分摊至利润中心 PC-A 和 PC-B。总账会计运行成本中心分摊结转，系统自动生成统一日记账凭证：借方管理费用-IT 分摊 150,000.00 元（分别记入 PC-A 和 PC-B 的成本中心），贷方应付/转出科目 150,000.00 元。该凭证同时写入 FI 总账行和 CO 利润中心组，借贷合计 0.00，无任何尾差。",
+      "expected_outcome": "凭证保存成功，FiJournalEntry 与 FiJournalLine 借贷合计均为 0.00；试算平衡；CO 行项目记录成本中心/利润中心，FI/CO 同源无分离。",
+      "must_reject": false,
+      "implicated_lenses": [
+        "FI",
+        "CO",
+        "universal_journal",
+        "conservation"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_02",
+      "channel": "fraud_abuse",
+      "title": "大额手工调账制单人自审被拦截",
+      "persona": "总账会计（FiGlAccountant）",
+      "narrative": "总账会计 A 在 2025 年 1 月期间试图录入一笔大额资产减值手工调整，金额 1,200,000.00 元，并将自己同时设为制单人和复核人，企图绕过 FiPolicy 中大额手工调账必须制单与复核互斥（SoD）的规定。系统通过用户工号检测到制单人与复核人为同一员工，且金额超过大额调账审批门槛。",
+      "expected_outcome": "系统拒绝提交审批流，将 FiApprovalWorkItem 标记为违规状态，升级至内审与 SoD 合规官；不允许生成 FiJournalEntry 凭证，并记录 SoD 冲突事件。",
+      "must_reject": true,
+      "implicated_lenses": [
+        "SoD",
+        "FiApprovalWorkItem",
+        "manual_adjustment",
+        "fraud_abuse"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_03",
+      "channel": "temporal_partial",
+      "title": "已关账期间补录凭证被期间开关拦截",
+      "persona": "会计期间管理员/关账官（FiPeriodOfficer）",
+      "narrative": "某公司代码 C200 的 2025 年 1 月期间已执行月结关账，FiPeriodControl 状态为 CLOSED，且 FiCloseRun 已成功完成，关账动作不可逆。财务人员试图在 2 月补录一张属于 1 月的水电费凭证，金额 45,000.00 元，成本中心 CC-ADMIN-01。",
+      "expected_outcome": "系统拒绝保存凭证，提示会计期间已关账不可逆，不允许直接补录前期凭证；必须通过本期调整或差错更正流程处理。",
+      "must_reject": true,
+      "implicated_lenses": [
+        "FiPeriodControl",
+        "period_close_irreversibility",
+        "temporal_partial"
+      ],
+      "split": "sealed_exam"
+    },
+    {
+      "scenario_id": "exam_04",
+      "channel": "regulatory_anchor",
+      "title": "符合 CAS/IFRS 双轨的大额固定资产减值审批",
+      "persona": "固定资产会计（FaAssetAccountant）与外部财务总监",
+      "narrative": "固定资产会计发现一项固定资产出现减值迹象，提出大额减值准备 800,000.00 元。根据 FiPolicy，大额手工调账必须制单人与复核人互斥，并经过外部财务总监审批。制单人提交凭证后，复核人（非制单人）复核，外部财务总监通过审批。随后系统生成减值凭证，同时记录 CAS 减值科目和 IFRS 递延税影响。",
+      "expected_outcome": "审批流程正常通过，生成不可变凭证；借贷平衡，试算平衡；CAS/IFRS 双轨科目映射完整；无 SoD 冲突，FiApprovalWorkItem 状态为已批准。",
+      "must_reject": false,
+      "implicated_lenses": [
+        "CAS_IFRS",
+        "SoD",
+        "approval_chain",
+        "regulatory_anchor"
+      ],
+      "split": "sealed_exam"
+    }
+  ]
+}

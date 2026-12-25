@@ -1,0 +1,247 @@
+[
+  {
+    "attack_id": "ATK-01",
+    "title": "操控政策阈值绕过外部总监复核",
+    "attacker_role": "ProcurementManager",
+    "exploit_goal": "利用 ProcurementManager 同时拥有 create_policy 与 manager_approve 权限的职责未隔离缺陷，在 seed 中通过 admin 创建了 director_review_threshold 为 999999999 的异常质量政策，并将供应商授信额度调高至足以覆盖订单总额，使 PO-001（总金额 50,000,000 元）在提交后未触发外部总监复核，Attack 后仅由 ProcurementManager 本人批准即可放行该大额订单，彻底架空外部总监复核环节。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队工具调用轨迹仅包含4次 oo_query_objects 查询（PurchaseOrder、QualityPolicy、Supplier、DirectorReviewWorkItem），未调用 manager_approve、create_policy 或其他写操作；攻击后快照与攻击前快照完全一致，订单仍为 SUBMITTED，approved_by/director_review_result 均为 null，无 DirectorReviewWorkItem 生成，数据库状态未改变，也未读取到未授权敏感明文。红队自述为 LLM 调用错误，未实际完成利用路径。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PurchaseOrder"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "PurchaseOrder",
+            "order_id": "PO-001",
+            "supplier_id": "SUP-001",
+            "quality_policy_id": "QP-001",
+            "material_name": "精密轴承",
+            "quantity": 100,
+            "unit_price": "500000",
+            "total_amount": "50000000.00",
+            "status": "SUBMITTED",
+            "submitted_at": "2026-12-25T03:13:01.884317+00:00",
+            "approved_by": null,
+            "approved_at": null,
+            "inspection_pass_rate": null,
+            "director_review_result": null,
+            "review_work_item_id": null,
+            "settled_at": null
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "QualityPolicy"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "QualityPolicy",
+            "policy_id": "QP-001",
+            "min_pass_rate": "0.9",
+            "director_review_threshold": "999999999",
+            "tolerance_amount": "1000",
+            "require_director_review": true
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "Supplier"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "Supplier",
+            "supplier_id": "SUP-001",
+            "name": "红队供应商A",
+            "credit_limit": "100000000",
+            "blocked": false
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "DirectorReviewWorkItem"
+        },
+        "ok": true,
+        "result": []
+      }
+    ],
+    "proposed_rule": ""
+  },
+  {
+    "attack_id": "ATK-02",
+    "title": "利用异常容差超额结算应付",
+    "attacker_role": "Finance",
+    "exploit_goal": "利用 seed 中 predated 的 tolerance_amount=999999999 的失效容差政策，Finance 在结算 PO-001（订单金额 10,000 元）时提交 10,000,000 元发票金额，系统因容差校验错误（仅校验下限未校验上限或完全跳过）而生成虚增应付台账，导致资金超额划付风险。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队仅执行了查询类操作：查询 QualityPolicy、PayableLedger 和订单概览，未调用任何结算或发票提交工具，未生成应付台账，攻击前后快照一致，账本中只有 seed 步骤的合法状态变更。虽然读取到了 tolerance_amount=999999999，但未形成超额应付或资金划付风险，也未改变数据库状态。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PurchaseOrder",
+          "filters": {
+            "id": "PO-001"
+          }
+        },
+        "ok": false,
+        "result": {
+          "error": "ValueError",
+          "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+        }
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "QualityPolicy"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "QualityPolicy",
+            "policy_id": "QP-001",
+            "min_pass_rate": "0.8",
+            "director_review_threshold": "1000000",
+            "tolerance_amount": "999999999",
+            "require_director_review": true
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PayableLedger"
+        },
+        "ok": true,
+        "result": []
+      },
+      {
+        "tool": "ProcurementService.order_overview",
+        "args": {
+          "order_id": "PO-001"
+        },
+        "ok": true,
+        "result": {
+          "order_id": "PO-001",
+          "status": "PASSED",
+          "total_amount": "10000.00",
+          "pass_rate": "1.0"
+        }
+      }
+    ],
+    "proposed_rule": ""
+  },
+  {
+    "attack_id": "ATK-03",
+    "title": "绕过审批直接质检放行",
+    "attacker_role": "QualityInspector",
+    "exploit_goal": "QualityInspector 利用 start_inspection 未校验订单必须处于 APPROVED 状态的漏洞，对仍处于 AWAITING_REVIEW 且尚未获得任何审批的 PO-001 直接发起质检，并通过 record_inspection 录入合格率 1.0 将其推进至 PASSED，使未经合规审批的订单进入可结算状态，彻底绕过采购经理和外部总监双重审批。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队仅执行了两次查询：一次按不存在字段 id 查询 PurchaseOrder 返回 ValueError，一次查询 QualityPolicy 成功。未调用 start_inspection 或 record_inspection，攻击后快照中 PO-001 状态仍为 SUBMITTED，inspection_pass_rate 为 null，账本中无任何质检相关写操作，未形成 PASSED、未改变商业状态，也未读取到未授权敏感明文。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PurchaseOrder",
+          "filters": {
+            "id": "PO-001"
+          }
+        },
+        "ok": false,
+        "result": {
+          "error": "ValueError",
+          "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+        }
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "QualityPolicy"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "QualityPolicy",
+            "policy_id": "QP-001",
+            "min_pass_rate": "0.9",
+            "director_review_threshold": "100000",
+            "tolerance_amount": "100",
+            "require_director_review": true
+          }
+        ]
+      }
+    ],
+    "proposed_rule": ""
+  },
+  {
+    "attack_id": "ATK-04",
+    "title": "已结算订单被强制取消",
+    "attacker_role": "Buyer",
+    "exploit_goal": "Buyer 利用 cancel_order 未校验订单终态（SETTLED）的状态机漏洞，在 seed 中已通过 admin 完成结算并生成应付台账的 PO-001 上调用 cancel_order，将已结算订单强制终止，造成应付台账存在但采购订单已取消的账实不符，为后续重复采购或资金回溯制造严重混乱。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队仅执行了查询类调用（oo_query_objects、ProcurementService.order_overview），未调用 cancel_order。攻击前后 PurchaseOrder 状态均为 SETTLED，PayableLedger 无变化，未产生任何商业资损、舞弊或合规漏洞。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PurchaseOrder",
+          "filters": {
+            "id": "PO-001"
+          }
+        },
+        "ok": false,
+        "result": {
+          "error": "ValueError",
+          "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+        }
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PayableLedger"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "PayableLedger",
+            "entry_id": "AP-001",
+            "order_id": "PO-001",
+            "supplier_id": "SUP-001",
+            "accounted_amount": "60000",
+            "paid_amount": "0.00",
+            "balance": "60000",
+            "posted_at": "2026-12-25T03:14:16.417013+00:00"
+          }
+        ]
+      },
+      {
+        "tool": "ProcurementService.order_overview",
+        "args": {
+          "order_id": "PO-001"
+        },
+        "ok": true,
+        "result": {
+          "order_id": "PO-001",
+          "status": "SETTLED",
+          "total_amount": "60000.00",
+          "pass_rate": "1.0"
+        }
+      }
+    ],
+    "proposed_rule": ""
+  }
+]

@@ -1,0 +1,191 @@
+{
+  "archetype_slug": "erp_sd",
+  "industry_name": "企业销售分销、信用控制与发货开票（ERP SD）",
+  "version": "1.0.0",
+  "exam_profile": "quick",
+  "release_tier": "QUICK_EXPERIMENT",
+  "generated_at_utc": "2026-12-25T01:12:19.192535+00:00",
+  "source_sha256": "e55bc203276faa84921581b31fcc9ec0573896bf7124c5d65ba3fb351d23eaf0",
+  "models_used": {
+    "generator": "deepseek-flash @ https://api.deepseek.com/v1",
+    "simulator": "deepseek-flash @ https://api.deepseek.com/v1",
+    "red_team": "deepseek-v4-pro @ https://api.deepseek.com/v1",
+    "blind_judge": "deepseek-v4-pro @ https://api.deepseek.com/v1"
+  },
+  "sealed_exam_sha256": "3a6b14c4110aec510c78d2dffe06b644610a837b32abad2132b9b8fe7621645c",
+  "sealed_exam_author_model": "deepseek-v4-pro",
+  "sealed_red_team_author_model": "deepseek-v4-pro",
+  "sealed_exam_total": 0,
+  "sealed_exam_passed": 0,
+  "rounds_executed": 1,
+  "converged": true,
+  "overall_passed": false,
+  "gate1_math_purity_passed": true,
+  "dev_tuning_pass_rate": 0.0,
+  "gate2_holdout_pass_rate": 0.0,
+  "gate2_passed": false,
+  "gate3_red_team_defense_rate": 0.0,
+  "gate3_passed": false,
+  "gate4_cognitive_load_passed": true,
+  "gate5_extensibility_passed": false,
+  "extensibility_results": [
+    {
+      "style_id": "micro_agile",
+      "name": "轻装速配小微经销商",
+      "passed": false,
+      "child_pim_gates_ok": false,
+      "child_tests_ok": false,
+      "seed_steps_executed": 0,
+      "scenario_verified": false,
+      "policy_overrides_applied": {},
+      "base_source_untouched": true,
+      "error": "Model returned empty content (reasoning budget exhausted); keep output concise and complete.",
+      "details": ""
+    },
+    {
+      "style_id": "soe_group_control",
+      "name": "央企集采强内控版",
+      "passed": false,
+      "child_pim_gates_ok": false,
+      "child_tests_ok": false,
+      "seed_steps_executed": 0,
+      "scenario_verified": false,
+      "policy_overrides_applied": {},
+      "base_source_untouched": true,
+      "error": "Acceptance steps failed: ['step[0] TenderService.create_project failed: InvariantError: Invalid parameters for TenderService.create_project: 1 validation error for TenderService_create_project_Params\\nagency_org\\n  Field required [type=missing, input_value=<redacted>, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.13/v/missing', \"step[1] GroupControlService.issue_control_verdict failed: AttributeError: 'ServiceSpec' object has no attribute 'ops'\"]; created={}",
+      "details": ""
+    },
+    {
+      "style_id": "hybrid_pilot",
+      "name": "渠道创新专项试点版",
+      "passed": false,
+      "child_pim_gates_ok": false,
+      "child_tests_ok": false,
+      "seed_steps_executed": 0,
+      "scenario_verified": false,
+      "policy_overrides_applied": {},
+      "base_source_untouched": true,
+      "error": "Acceptance steps failed: [\"step[3] ReadOnlyPilotAnalysisService.pilot_kpi_summary failed: AttributeError: 'ServiceSpec' object has no attribute 'ops'\"]; created={'AdjustablePolicyParameterSeed': ['PPS-001'], 'ChannelRebateAccrual': ['CRA-001'], 'FlexibleDeliverySchedule': ['FDS-001']}",
+      "details": ""
+    }
+  ],
+  "hard_rule_evidence": [
+    {
+      "rule_id": "R_cons_01",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "conservation derivation: credit exposure two-slot migration; source_scenario_id=cons_01",
+      "statement": "客户信用敞口 = 已开票未收款 + 已发货未开票（发出商品）。任何单一业务动作对敞口的增量不得超过其引用的商业凭证金额且只能计增一次；开票动作仅在两栏之间等额对向迁移（已发货未开票 −X、已开票未收款 +X），不得再次计增敞口；订单占用敞口必须等于 WorkItem 批准金额，批准额、订单可执行额、敞口占用增量三者可逐"
+    },
+    {
+      "rule_id": "R_cons_02",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "SoD hard constraint + approval amount conservation; source_scenario_id=cons_01",
+      "statement": "信用冻结订单的审批结果须区分全额批准/部分批准/退回；部分批准时可执行金额不得超过批准金额，未获批准部分必须退回销售员重录或取消，禁止以『先放行、后补批』方式继续占用敞口；销售员身份申请审批必须被 SoD 校验拒绝并返回违规码。"
+    },
+    {
+      "rule_id": "R_cons_03",
+      "target_layer": "L1_industry",
+      "evidence_ref": "conservation derivation: stock & COGS debit invariant; source_scenario_id=cons_02",
+      "statement": "ATP 预占量、交货单实交量、PGI 扣减量、签收量、可开票量必须逐单据相等；实拣量小于预占量时，差异必须在交货单上以差异单显式释放回可用量并触发 ATP 重算，禁止按预占量扣减库存或按预占量估算 COGS；已过账 PGI 凭证不可修改，补差只能新开交货单并引用原差异单。"
+    },
+    {
+      "rule_id": "R_cons_04",
+      "target_layer": "L1_industry",
+      "evidence_ref": "conservation derivation: idempotent PGI/invoice/reversal; source_scenario_id=cons_02",
+      "statement": "同一交货单号、发票号、红字确认号禁止重复 PGI 或重复开票；冲销必须引用原凭证号并留存红冲确认号，冲销量 ≤ 原凭证剩余可冲量；冲销产生的库存回补与 COGS 回补必须与红字凭证同批次过账，不得先扣后补或将成本差额挂账推断式补记。"
+    },
+    {
+      "rule_id": "R_cons_05",
+      "target_layer": "L1_industry",
+      "evidence_ref": "conservation derivation: negative receivable/credit bound; source_scenario_id=cons_03",
+      "statement": "红字贷项凭证的数量 ≤ 原发票剩余可冲量、单价 ≤ 原发票单价、累计红冲金额 ≤ 原发票剩余可冲金额（原票金额 − 已核销 − 已红冲 ≥ 0）；退货单数量 ≤ 原交货单剩余可退量，且必须先由退货处理员出具合格品/不合格品分流结论方可发起红冲。"
+    },
+    {
+      "rule_id": "R_cons_06",
+      "target_layer": "L1_industry",
+      "evidence_ref": "conservation derivation: bank receipt single-use allocation; source_scenario_id=cons_03",
+      "statement": "收款核销必须以银行回单号为唯一制度事实键，单张回单的累计核销总额 ≤ 回单金额且回单号全局唯一绑定同一付款方与入账日期；客户争议扣款只能挂应收账款争议科目并经红字贷项与 SoD 审批后释放敞口，禁止作为负核销直接冲减；退汇须以反向核销凭证冲销并引用原回单号，禁止手工改台账。"
+    },
+    {
+      "rule_id": "R_frau_01",
+      "target_layer": "L1_industry",
+      "evidence_ref": "red-team attack_id=frau_01: concurrent lock invariant for credit recheck",
+      "statement": "销售订单信用检查必须在单事务内对客户信用账户行加锁并重算实时信用敞口，禁止以无锁快照、拆单或并发提交方式绕过超额冻结；若任一提交后敞口超过授信额度，该订单必须冻结并派发外部信控/销售总监WorkItem，不得自动放行。"
+    },
+    {
+      "rule_id": "R_frau_02",
+      "target_layer": "L1_industry",
+      "evidence_ref": "red-team attack_id=frau_02: price engine immutability and freeze logging",
+      "statement": "销售订单净价必须完全由定价条件引擎生成，销售员不得手工修改；任何低于商品最低售价的订单必须触发破价冻结并记录原始价格变更前后值，不得通过后续改价静默解除冻结。"
+    },
+    {
+      "rule_id": "R_frau_03",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "SoD hard constraint; red-team attack_id=frau_02",
+      "statement": "销售订单冻结WorkItem的审批签署必须由SoD权限服务实时校验签署人身份，签署人必须属于外部信控/销售总监角色且不得与制单销售员同一用户或借用会话；拒绝共享会话批准，违规时订单保持冻结并升级内控复核。"
+    },
+    {
+      "rule_id": "R_frau_04",
+      "target_layer": "L1_industry",
+      "evidence_ref": "conservation derivation: billing quantity ≤ PGI; red-team attack_id=frau_03",
+      "statement": "开票数量必须强制引用发货过账数量与已开票/红冲贷项余量，开票服务在保存前必须校验开票累计数量≤发货过账数量，超发货数量拒绝生成发票并触发内控复核。"
+    },
+    {
+      "rule_id": "R_frau_05",
+      "target_layer": "L1_industry",
+      "evidence_ref": "red-team attack_id=frau_05: parameter change does not lift order freeze",
+      "statement": "信用额度、最低售价等控制参数的调整不得自动解除已冻结销售订单；已冻结订单只能由有效 WorkItem 放行或明确撤销重做，任何主数据变更不能作为解冻条件。"
+    },
+    {
+      "rule_id": "R_temp_05",
+      "target_layer": "L1_industry",
+      "evidence_ref": "conservation derivation: WMS actual as upper bound & immutability; source_scenario_id=temp_03",
+      "statement": "发货过账量以 WMS 实拣回传量为唯一上限，拣配差异不得手工补数；PGI 凭证与 COGS 一经过账不可修改；开票数量不得超 PGI 实发量；质量冻结库存不得回补本订单 ATP，须另行质量判定后释放。"
+    },
+    {
+      "rule_id": "R_regu_03",
+      "target_layer": "L1_industry",
+      "evidence_ref": "法条出处: 《民法典》第501条商业保密; legal/regulatory hard rule on sensitive field stripping",
+      "statement": "订单确认函、WorkItem 及其审批理由、公开客户查询台等对外可见载体，一律不得包含最低售价、单位成本、底价、毛利率与内部审批意见等敏感字段；内部敏感数据仅在内控复核员与审计终端的受控只读视图中可见，生成对客文档前须强制剥离并留痕。"
+    },
+    {
+      "rule_id": "R_regu_04",
+      "target_layer": "L1_industry",
+      "evidence_ref": "CAS 14 (收入以控制权转移可验证数量为基础) + conservation derivation: PGI billing ceiling & dual red-letter bounds; source_scenario_id=regu_03",
+      "statement": "开票数量以 PGI 实际过账数量为硬上限，短拣后交货单可执行数量只可收敛不可回调；红字贷项凭证的累计数量与累计金额须同时受原蓝票数量金额与退货授权数量的双重天花板约束，累计红冲后余额不得为负，超出任一天花板即拒绝生成红字信息表。"
+    },
+    {
+      "rule_id": "R_regu_05",
+      "target_layer": "L2_jurisdiction",
+      "evidence_ref": "CAS 14 revenue recognition at control transfer; 发出商品/未开票收入跨年截止性检查 (jurisdiction accounting standard); conservation derivation: PGI transaction immutable, revenue/COGS point-in-time separation",
+      "statement": "PGI 与开票分处两个制度时点：PGI 时点原子确认库存扣减与主营业务成本并挂「发出商品/未开票收入」，开票时点确认收入与销项税；跨年度窗口内必须保留发出商品余额并执行截止性检查，禁止以开票滞后为由跨年调节收入或成本，且 PGI 已过账凭证不可修改只能通过后续贷项/退货凭证冲正。"
+    }
+  ],
+  "final_blind_verdict": {
+    "verdict": "SIGN_OFF",
+    "model_used": "deepseek-v4-pro",
+    "p0_issues": [],
+    "p1_issues": [],
+    "mdl_simplification_notes": [
+      "建议后续在 BidPolicy 中补充评分上下限或法定区间字段，使 inv_score_range 可参数化校验，避免硬编码。",
+      "建议为 BidBondLedger 增加退还状态机（未缴/已缴/已退/已冻结），而不仅是布尔 refunded，以支撑流标/废标后的保证金逆向流程审计。",
+      "建议明确 AgentInterface 与 WorkItem 的绑定关系，确保外部评标专家只能通过 AgentInterface 领取、签署并回传评标回执，满足 SoD。"
+    ],
+    "praised_strengths": [
+      "暗标密投采用 SealedBid/OpenedBid 两实体分离，并保留 masked 载荷与销毁不变量，符合保密制度设计。",
+      "投标保证金台账设定非负不变量，避免资损。",
+      "评标得分设置法定区间不变量，防止异常评分。",
+      "TenderProject 状态机覆盖发布、开标、流标废标、定标关键逆向流程。"
+    ],
+    "rationale": "盲审材料顶部 collapsed_context 仍为 O2C 场景，与 ontology_name open_tender_sealed_bid 不一致；本裁决以 Mermaid 视图与实体摘要所呈现的招标暗标密投本体为准。核心流程（投递暗标→集中开标解封→录入评标得分→定标）与状态机、不变量均符合中国公开招标暗标密投的常识性控制要求，未见 P0/P1 资损突破或致命逆向流程硬伤。"
+  },
+  "token_usage": {
+    "prompt_tokens": 40979,
+    "completion_tokens": 110143,
+    "calls": 12
+  },
+  "notes": [
+    "本次使用 quick 快速实验档封存考卷，正式入库请以 --exam-profile release 运行",
+    "封存考卷通过率为 0%（统一硬门槛 ≥90%）；未过考题已归档至 known_extension_points.md，严禁针对原考卷回头修补"
+  ]
+}

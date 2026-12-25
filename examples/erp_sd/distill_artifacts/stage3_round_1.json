@@ -1,0 +1,60 @@
+{
+  "round_index": 1,
+  "entity_names": [
+    "BidBondLedger",
+    "BidPolicy",
+    "BidScore",
+    "ExpertReviewTask",
+    "OpenedBid",
+    "SealedBid",
+    "TenderProject"
+  ],
+  "invariant_names": [
+    "inv_bond_ledger_non_negative",
+    "inv_score_range",
+    "inv_sealed_payload_shredded"
+  ],
+  "transition_count": 14,
+  "marginal_structural_delta": 24,
+  "gate_snapshot": {
+    "passed": true,
+    "pim_gate_ok": true,
+    "pim_violations": [],
+    "pim_warnings": [],
+    "eav_violations": [],
+    "complexity_warnings": [],
+    "falsifier_verdict": "CORROBORATED",
+    "bfs_steps": 3,
+    "action_coverage_ratio": 0.1111111111111111,
+    "transition_coverage_ratio": 0.0,
+    "adversarial_escapes": 0,
+    "dirty_external_writes": 0,
+    "dead_end_states": [],
+    "entity_count": 7,
+    "action_count": 19,
+    "invariant_count": 3,
+    "role_count": 0,
+    "service_count": 1
+  },
+  "holdout_results": [],
+  "red_team_findings": [],
+  "blind_verdict": {
+    "verdict": "SIGN_OFF",
+    "model_used": "deepseek-v4-pro",
+    "p0_issues": [],
+    "p1_issues": [],
+    "mdl_simplification_notes": [
+      "建议后续在 BidPolicy 中补充评分上下限或法定区间字段，使 inv_score_range 可参数化校验，避免硬编码。",
+      "建议为 BidBondLedger 增加退还状态机（未缴/已缴/已退/已冻结），而不仅是布尔 refunded，以支撑流标/废标后的保证金逆向流程审计。",
+      "建议明确 AgentInterface 与 WorkItem 的绑定关系，确保外部评标专家只能通过 AgentInterface 领取、签署并回传评标回执，满足 SoD。"
+    ],
+    "praised_strengths": [
+      "暗标密投采用 SealedBid/OpenedBid 两实体分离，并保留 masked 载荷与销毁不变量，符合保密制度设计。",
+      "投标保证金台账设定非负不变量，避免资损。",
+      "评标得分设置法定区间不变量，防止异常评分。",
+      "TenderProject 状态机覆盖发布、开标、流标废标、定标关键逆向流程。"
+    ],
+    "rationale": "盲审材料顶部 collapsed_context 仍为 O2C 场景，与 ontology_name open_tender_sealed_bid 不一致；本裁决以 Mermaid 视图与实体摘要所呈现的招标暗标密投本体为准。核心流程（投递暗标→集中开标解封→录入评标得分→定标）与状态机、不变量均符合中国公开招标暗标密投的常识性控制要求，未见 P0/P1 资损突破或致命逆向流程硬伤。"
+  },
+  "rules_compiled_in_round": []
+}

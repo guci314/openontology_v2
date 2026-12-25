@@ -1,0 +1,102 @@
+{
+  "slug": "erp_mm",
+  "collapsed_context": "语境坍缩为唯一自治商业原型：中国境内单一法人、单采购组织、多分仓的中大型制造或流通企业，B2B/G2B，人民币记账，采用SAP S/4HANA MM-PUR/IM/IV式采购到付款与三单校验。核心守恒为PO数量、MIGO收货暂估GR/IR与MIRO发票校验严密勾稽；MmPolicy版本化容差与计价政策；分仓库存非负、MAP实时重算或标准价PPV；大额PO与超容差发票冻结并转外部采购总监审批；冻结供应商严禁下单。全行业估算36实体，超过35，拆为4个弱耦合自治域，当前只展开主自治域11实体，其他域以引用ID与契约弱耦合。",
+  "jurisdiction": "中国企业内控采购规范、合同法与标准供应链会计准则；SAP S/4HANA MM-PUR/IM/IV三单勾稽与容差红线；人民币记账与增值税发票查验；本模块独立命名为mm_procurement，业务对象、服务、岗位与红线统一使用Mm前缀。",
+  "operating_model": "单一原型：中国境内中大型制造或流通企业，单一法人、单采购组织、多分仓，人民币记账，一般纳税人；B2B/G2B采购到付款。流程为采购申请PR转采购订单PO、收货过账MIGO、供应商发票三单校验MIRO、GR/IR清减与PPV核算、付款申请；MmPolicy配置数量与价格容差及MAP或标准价政策；大额PO与超容差发票触发外部采购总监审批WorkItem；供应商冻结拦截下单、收货与发票校验；分仓库存非负红线。",
+  "value_and_asset_flows": [
+    "采购承诺流：采购申请PR形成请求，转为采购订单PO形成承诺；收货MIGO分批履约并生成GR/IR暂估；发票MIRO执行PO、收货、发票三单匹配；通过后清减GR/IR并核算价格差异PPV；最终生成付款申请。每步均挂不可变商业凭证，禁止无凭证增减。",
+    "库存与计价流：收货、退货、调拨生成不可变库存移动凭证；分仓库存非负；移动加权平均价MAP实时重算，或标准价下将采购价差计入PPV；退货与调拨必须冲销原凭证链。",
+    "资金与应付流：发票校验通过生成应付暂估清减与价格差异凭证，付款申请推送财务应付或支付网关；银行回单仅作为外部参考凭证回写，不在本域执行银行清算。",
+    "供应商准入与冻结流：供应商主数据准入、年审、冻结、解冻与黑名单形成生命周期凭证；冻结状态实时阻断PO、收货与发票校验；结算账户仅保存脱敏引用。",
+    "审批与例外流：大额PO、超容差发票、超收货量开票等生成WorkItem交外部采购总监审批；批准、驳回、转例外均留痕且不可抵赖；审批结果仅回写引用，不替代主账凭证。"
+  ],
+  "recommended_l0_patterns": [
+    "double-entry-ledger",
+    "commitment-exchange",
+    "policy-governance",
+    "credential-lifecycle",
+    "ticket-dispatch-sla"
+  ],
+  "autonomous_domains": [
+    {
+      "name": "采购订单执行与三单校验主自治域（mm_procurement）",
+      "responsibility": "当前聚焦主域，核心实体11个：MmPolicy、SupplierRef、MaterialValuation、PurchaseRequisition、PurchaseOrder、GoodsReceipt、InvoiceVerification、GRIRClearing、PriceVariance、ReturnToSupplier、StockTransfer。负责PR转PO承诺、MIGO收货与GR/IR暂估、MIRO三单发票校验、容差冻结、GR/IR清减、PPV核算、采购退货与分仓调拨，以及非负库存与计价守恒；大额与超容差仅生成审批引用，不拥有审批终端。",
+      "estimated_entities": 11,
+      "external_interfaces": [
+        "[AgentInterface] 外部采购总监审批终端，仅接收WorkItem引用",
+        "[AgentInterface] 供应商对账查询台，只读查询与争议提交",
+        "[ServiceInterface] 供应商EDI、ASN与电子发票接口",
+        "[ServiceInterface] 财务应付与总账接口",
+        "[ServiceInterface] WMS与条码收货设备接口"
+      ]
+    },
+    {
+      "name": "供应商主数据与准入冻结域",
+      "responsibility": "弱耦合域，估算8实体：SupplierMaster、SupplierBankAccountMasked、SupplierQualification、SupplierFreeze、SupplierCategory、SupplierContact、SupplierAudit、SupplierBlacklistRef。负责供应商准入、年审、冻结解冻与黑名单；只向主域输出冻结状态与脱敏结算账户引用，不参与下单、收货与发票校验。",
+      "estimated_entities": 8,
+      "external_interfaces": [
+        "[ServiceInterface] 工商、征信与黑名单校验接口",
+        "[AgentInterface] 供应商管理员工作台",
+        "[AgentInterface] 供应商注册与年审终端"
+      ]
+    },
+    {
+      "name": "仓库库存台账与计价域",
+      "responsibility": "弱耦合域，估算9实体：Warehouse、StorageLocation、StockLedger、InventoryMovement、ValuationLayer、StockSnapshot、CycleCount、TransferOrder、NonNegativeGuard。负责分仓库存非负红线、移动加权平均价重算、标准价PPV基础层与盘点；向主域提供库存移动凭证引用，不拥有PO与发票容差政策。",
+      "estimated_entities": 9,
+      "external_interfaces": [
+        "[ServiceInterface] WMS、条码与RFID收货设备接口",
+        "[AgentInterface] 仓库收货员移动终端",
+        "[AgentInterface] 盘点员终端"
+      ]
+    },
+    {
+      "name": "采购例外审批与供应商对账域",
+      "responsibility": "弱耦合域，估算8实体：ExceptionCase、OverToleranceApproval、ApprovalWorkItem、DelegationRule、SupplierReconciliation、DisputeCase、QueryTicket、AuditTrailRef。负责超容差与大额采购例外WorkItem路由、外部采购总监审批留痕、供应商对账争议与只读审计；不修改PO、库存与发票主账，只回写审批结果引用。",
+      "estimated_entities": 8,
+      "external_interfaces": [
+        "[AgentInterface] 外部采购总监审批终端",
+        "[AgentInterface] 供应商对账查询台",
+        "[AgentInterface] 内控审计只读终端",
+        "[ServiceInterface] 企业消息与待办通知网关，仅通知不作为凭证"
+      ]
+    }
+  ],
+  "primary_domain_focus": "当前聚焦采购订单执行与三单校验主自治域（mm_procurement），核心实体控制在11个；供应商主数据与准入冻结域、仓库库存台账与计价域、采购例外审批与供应商对账域仅通过引用ID和契约弱耦合，不同步展开实体设计。",
+  "explicit_non_goals": [
+    "不覆盖销售订单、发货与销售开票SD，不覆盖生产计划MRP与车间PP，不覆盖总账结账FI-CO、HR与CRM。",
+    "不设计跨国多币种、多法人合并、多国税务与公共采购招投标；本原型锚定中国境内单一法人、单采购组织、人民币记账。",
+    "不将遗留ERP接口表ID、同步状态、外部单号、微信或钉钉审批流水、聊天记录、影子审批单号作为PIM实体或商业凭证；只保留真实商业凭证号与不可变凭证链。",
+    "不覆盖银行清算与资金池，只产生付款申请并接收银行回单。",
+    "不覆盖供应商门户登录认证、即时通讯与移动端UI细节。",
+    "不将供应商银行账户明文纳入PIM；仅保存脱敏结算账户引用。",
+    "不展开弱耦合域的实体设计，仅保留引用ID与接口契约。"
+  ],
+  "external_service_contracts": [
+    "[ServiceInterface] 供应商EDI与ASN接口：接收PO、发货通知ASN与电子发票，仅传业务凭证号，不传微信或ERP同步影子状态。",
+    "[ServiceInterface] 税务发票查验平台：按发票代码、号码、金额与税额查验真伪及作废状态。",
+    "[ServiceInterface] 财务应付与总账接口：推送GR/IR清减、PPV、应付凭证与付款申请，返回会计凭证号。",
+    "[ServiceInterface] 银企直连与支付网关：接收付款指令并回传银行回单；本域不执行银行清算。",
+    "[ServiceInterface] WMS与条码收货设备：上传收货数量、批次与差异；本域生成MIGO收货凭证。",
+    "[ServiceInterface] 企业征信与工商接口：校验供应商主体存续、黑名单与年审状态。"
+  ],
+  "external_agent_contracts": [
+    "[AgentInterface] 外部采购总监审批终端：接收大额PO与超容差特批WorkItem，批准、驳回或转例外，需身份与意见留痕。",
+    "[AgentInterface] 供应商对账查询台：供应商联系人查看PO、收货、发票与付款状态并提交对账争议，不直接改账。",
+    "[AgentInterface] 仓库收货员移动终端：确认收货、退货与调拨数量及差异，不能修改单价或发票。",
+    "[AgentInterface] 采购员工作台：创建PR、转PO与选择供应商，不能审批自己提交的大额PO。",
+    "[AgentInterface] 财务应付会计工作台：执行MIRO三单校验与GR/IR清账，不能修改PO单价。",
+    "[AgentInterface] 供应商管理员工作台：执行供应商准入、冻结与解冻，不能下单或收货。",
+    "[AgentInterface] 内控审计只读终端：查看凭证链与SoD冲突，不修改业务数据。"
+  ],
+  "internal_roles": [
+    "采购申请员",
+    "采购员",
+    "采购复核员",
+    "仓库收货员",
+    "财务应付会计",
+    "供应商管理员",
+    "物料估价管理员",
+    "内控审计员"
+  ]
+}

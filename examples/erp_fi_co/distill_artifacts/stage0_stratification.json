@@ -1,0 +1,102 @@
+{
+  "slug": "erp_fi_co",
+  "collapsed_context": "语境坍缩结论：本自治本体锚定「中国境内单一集团企业（多公司代码、单一大账套形态）在 SAP S/4HANA 风格统一日记账下的财务核算与财务治理」这一唯一原型。叠加态剔除说明：(1) 国别叠加——仅保留中国企业会计准则（CAS）为主准则、IFRS 为并行报告准则的固定双轨映射，不叠加 US GAAP、多国税制或转移定价；(2) 规模叠加——锚定中大型集团财务总部集中核算（共享服务中心 SSC）模式，不叠加小微代理记账、不叠加单店个体户；(3) 模式叠加——仅 B2B/G2B 对公核算，排除零售/电商/小额 C 端收付；(4) 系统叠加——只承认「统一日记账（Universal Journal）单源记账」，FI 总账与 CO 成本/利润中心必须同源同时落账，不允许 FI/CO 双账套并行或事后对账补差；(5) 技术叠加——银企直连、税务发票池、汇率同步为外部机器系统调用，不内化为本域实体。商业原型一句话：以不可变会计凭证为唯一真实凭证（PIM 锚点），通过会计期间开关不可逆控制、未清项防重复防超额清账、大额手工调账权责分离审批三点确立财务真相边界。",
+  "jurisdiction": "中华人民共和国《企业会计准则》（CAS）及财政部内控规范体系为主管辖，并行 IFRS 报告准则；采用复式记账借贷严格相等（0.00 误差）守恒、会计期间已关账不可逆、未清项核销不可超额/不可重复、固定资产累计折旧不超（原值-残值）、大额手工调账制单与复核互斥（SoD）与利益回避等刚性红线。",
+  "operating_model": "B2B/G2B 集团共享服务中心（SSC）集中核算模式：财务总部持有唯一账套主权，按「公司代码 × 会计年度 × 期间」划分核算单元；业务侧仅以外部单据/结算信息触发记账（本域不持有采购、销售、制造、库存业务单据）；记账分「业务自动记账（外部 ServiceInterface 驱动）」与「手工凭证（内部角色制单 + 大额复核/外审级审批 AgentInterface WorkItem）」两条通道，终态由外部公开试算查验台只读核验。",
+  "value_and_asset_flows": [
+    "资金流：客户/供应商结算款 → 未清项挂账 → 收付款清账 → 银行回单核销 → 总账货币资金科目余额变动（每笔变动必挂不可变凭证，禁止无凭证调平）",
+    "成本流：费用记账 → 成本中心直接归集 → 分摊/结转规则执行 → 利润中心与成本对象承接（FI 与 CO 同源同笔凭证的并行视图，不允许二次补录）",
+    "资产流：固定资产卡片购置入账 → 按月折旧累计（累计折旧不超原值减残值） → 处置/报废结转损益 → 资产卡片退役不可复用",
+    "期间流：会计期间 OPEN → 关账结算 → CLOSED（不可逆、禁止倒签与过账），期间状态是提单机动作的硬前置条件",
+    "凭证流：不可变会计凭证（kind='ledger' + kind='document'）作为唯一真实商业凭证锚点，冲销只能以红字/反向凭证新增，禁止修改或删除历史凭证",
+    "审批流：大额手工调账凭证 → WorkItem 派发 → 制单人回避 → 复核人/外部财务总监审批 → 状态跃迁留痕"
+  ],
+  "recommended_l0_patterns": [
+    "double-entry-ledger（复式守恒台账：科目余额变动必挂不可变凭证、借贷 0.00 守恒、非负约束与余额不可凭空增减）",
+    "commitment-exchange（未清项承诺-分批收付-核销-跨期冲正：防重复清账与超额核销）",
+    "policy-governance（FiPolicy 财务政策与会计期间开关的版本化生效 DRAFT→EFFECTIVE→RETIRED，关账不可逆、禁止溯及既往）",
+    "collective-decision（大额手工调账与关键主数据变更的程序正义：制单/复核 SoD 互斥、利益回避、外部财务总监审批与复议）"
+  ],
+  "autonomous_domains": [
+    {
+      "name": "主自治域：总账与期间治理域（Fi-GL / FiPolicy / 期间开关 / SoD 调账 / 试算查验）",
+      "responsibility": "持有账套主权与财务真相：FiPolicy 财务政策版本化、多类别会计科目主数据（FiAccount）、公司代码（FiCompanyCode）、会计年度与期间开关（FiPeriodControl，已关账不可逆）、统一日记账凭证头与分录行（FiJournalEntry / FiJournalLine，FI+CO 同源、借贷 0.00 守恒）、手工调账申请与 SoD 复核审批（FiManualAdjustment 及其 WorkItem）、试算平衡与余额台账（FiTrialBalance / FiAccountBalance）、月结关账批次（FiCloseRun）。是其余三个域的记账权威与期间闸门。",
+      "estimated_entities": 13,
+      "external_interfaces": [
+        "外部机器系统 ServiceInterface：公开财务试算查验台只读 API（TrialBalancePublicReadService）",
+        "外部机器系统 ServiceInterface：凭证电子档案与影像归档服务（VoucherArchiveService）",
+        "外部机器系统 ServiceInterface：身份与权限目录（SSO/RBAC，供 SoD 判定）",
+        "外部人类/组织终端 AgentInterface：外部财务总监大额调账审批端（CFOApprovalWorkItem）",
+        "外部人类/组织终端 AgentInterface：外部审计师只读查验端（ExternalAuditorReadonlyAgent）"
+      ]
+    },
+    {
+      "name": "弱耦合域：往来未清项与清账域（Fi-AP / Fi-AR 未清项与收付款核销）",
+      "responsibility": "管理往来未清项生命周期：未清项（FiOpenItem）挂账、付款/收款单（FiPaymentDoc）、清账核销（FiClearingDoc，防重复与超额）、银行回单对账（FiBankStatement / FiBankReconciliation）。所有清账动作以凭证形式回写主自治域统一日记账，不独立持有账本。",
+      "estimated_entities": 9,
+      "external_interfaces": [
+        "外部机器系统 ServiceInterface：银企直连清算与回单服务（BankClearingService）",
+        "外部机器系统 ServiceInterface：税务发票查验与进销项发票池（InvoiceVerificationService）",
+        "外部人类/组织终端 AgentInterface：出纳/对账专员差异确认端（BankDiffConfirmAgent）"
+      ]
+    },
+    {
+      "name": "弱耦合域：管理会计成本中心与利润中心域（CO 分摊与结转）",
+      "responsibility": "在统一日记账同源分录之上提供成本视角：成本中心（CoCostCenter）、利润中心（CoProfitCenter）、内部订单（CoInternalOrder）、分摊结转规则（CoAllocationRule）、分配执行批次（CoAllocationRun）。仅允许通过生成凭证方式改变金额，禁止直接改动成本余额。",
+      "estimated_entities": 8,
+      "external_interfaces": [
+        "外部机器系统 ServiceInterface：组织与人事主数据同步（OrgMasterSyncService，只读同步成本中心归属）",
+        "外部人类/组织终端 AgentInterface：成本会计分摊方案确认端（AllocationConfirmAgent）"
+      ]
+    },
+    {
+      "name": "弱耦合域：固定资产核算域（FI-AA 资产卡片与折旧）",
+      "responsibility": "管理固定资产全生命周期核算：资产卡片（FaAssetCard）、资产类别与折旧码（FaAssetClass / FaDepreciationKey）、购置入账（FaAcquisitionDoc）、月度折旧运行（FaDepreciationRun，累计折旧不超原值减残值）、处置报废与损益结转（FaRetirementDoc）。折旧与处置结果均以凭证回写主自治域。",
+      "estimated_entities": 8,
+      "external_interfaces": [
+        "外部机器系统 ServiceInterface：资产实物台账与盘点系统对接（AssetPhysicalRegistryService）",
+        "外部人类/组织终端 AgentInterface：资产管理员报废确认端（AssetRetirementConfirmAgent）"
+      ]
+    }
+  ],
+  "primary_domain_focus": "主自治域聚焦「总账与期间治理域（fi_co.gl）」，共 13 个核心实体（FiPolicy / FiCompanyCode / FiAccountClass / FiAccount / FiPeriodControl / FiJournalEntry / FiJournalLine / FiAccountBalance / FiManualAdjustment / FiApprovalWorkItem / FiCloseRun / FiTrialBalance / FiReversalDoc）。聚焦理由：它是借贷 0.00 守恒定律、期间关账不可逆、SoD 制单复核互斥与不可变凭证锚点的唯一承载域，其余三域（往来清账、CO 分摊、固定资产）均为其弱耦合下游，只通过生成凭证影响账套，不持有账本主权。本期先固化主自治域，其余三域按需分批展开。",
+  "explicit_non_goals": [
+    "不承接采购（MM）业务单据：采购申请、收货单、供应商评估非本域实体，仅以发票/结算信息作为记账触发",
+    "不承接销售（SD）业务单据：销售订单、发货、开票流程归销售域，本域仅处理应收未清项与收款核销",
+    "不承接制造（PP）与库存（WM）实体：生产订单成本归集只接收来自制造域的已确认金额凭证",
+    "不承接人力资源（HR）薪资核算：仅接收薪资过账汇总凭证",
+    "不内化税务申报与发票开具：增值税申报、发票开具由外部税务系统承担，仅保留发票查验结果引用",
+    "不做集团合并报表与内部抵销（Group Consolidation）：作为下游弱耦合，不在本自治本体展开",
+    "不做资金池、融资、外汇交易与金融工具计量",
+    "不做零售/电商/小额 C 端收付与个人报销场景",
+    "严格剔除遗留 ERP 影子字段（PSM 透明原则）：禁止出现 SAP 旧结构字段如 BSEG/BKPF 落库表名作为业务属性、禁止 sync_status / sap_sync_flag / 同步状态码、禁止微信/钉钉影子审批字段（wechat_msg_id、wx_approver_openid）、禁止 legacy_doc_no 影子单号、禁止 interface_seq_no 等纯 IT 传输字段进入 PIM",
+    "不以邮件、微信、钉钉聊天记录作为审批凭据，审批必须落为 WorkItem + 凭证留痕"
+  ],
+  "external_service_contracts": [
+    "BankClearingService（外部机器系统）：接收银行回单/对账明细（金额、方向、对方户号、回单号），返回可核销匹配候选；本域不落银行内部流水表，仅落核销凭证",
+    "InvoiceVerificationService（外部机器系统）：按发票代码/号码校验真伪与税额，返回查验结论；结论作为凭证附件引用而非业务主键",
+    "TrialBalancePublicReadService（外部机器系统）：对只读查询方开放试算平衡与科目余额快照（按公司代码+期间），无写权限",
+    "VoucherArchiveService（外部机器系统）：不可变凭证的电子档案与影像归档，返回归档锚点标识",
+    "ExchangeRateSyncService（外部机器系统）：按币种+期间获取 CAS/IFRS 折算汇率，用于凭证折算行生成",
+    "OrgMasterSyncService（外部机器系统）：只读同步组织与成本中心归属关系",
+    "AssetPhysicalRegistryService（外部机器系统）：固定资产实物台账与盘点结果只读对接",
+    "IdentityDirectoryService（外部机器系统）：身份与角色目录，用于 SoD 互斥判定与审批人资格核验"
+  ],
+  "external_agent_contracts": [
+    "CFOApprovalWorkItem（外部人类/组织终端）：大额手工调账与重大会计估计变更的审批 WorkItem，外部财务总监以人工身份响应批准/驳回并附意见，制单人与审批人必须不同实体",
+    "ExternalAuditorReadonlyAgent（外部人类/组织终端）：外部审计师只读查验入口，可索要凭证链、试算平衡与关闭记录，无任何状态变更权",
+    "BankDiffConfirmAgent（外部人类/组织终端）：未达账项差异的人工确认与说明提交，需附回单引用",
+    "AllocationConfirmAgent（外部人类/组织终端）：成本分摊/结转方案的人工确认与生效触发",
+    "AssetRetirementConfirmAgent（外部人类/组织终端）：固定资产报废与处置的实物确认，需附实物处置证明引用"
+  ],
+  "internal_roles": [
+    "总账会计（FiGlAccountant）：制单与记账，不可自审",
+    "成本会计（CoCostAccountant）：维护分摊结转规则并执行分摊批次",
+    "固定资产会计（FaAssetAccountant）：维护资产卡片、执行月度折旧运行",
+    "出纳与银行对账专员（FiCashier）：发起收付款核销与未达账项处理",
+    "财务复核人（FiReviewer）：复核凭证与清账，与制单人 SoD 互斥",
+    "会计期间管理员/关账官（FiPeriodOfficer）：执行期间开关与月结关账，关账动作不可逆",
+    "内审与 SoD 合规官（FiSoDComplianceOfficer）：抽检制单-复核互斥、利益回避与越权边界",
+    "科目与政策主数据管理员（FiMasterDataSteward）：维护 FiAccount 与 FiPolicy 版本，不含记账权"
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "slug": "erp_sd",
+  "stage": "STAGE_C_R2_AUDITED",
+  "round_history": [
+    {
+      "round": 1,
+      "incremental_backfill": false,
+      "customer_verdict": "FAIL",
+      "p0_count": 0,
+      "p1_count": 4,
+      "p2_count": 4,
+      "xray_verdict": "CORROBORATED",
+      "action_coverage": 0.4595,
+      "outbox_failures": 0,
+      "homomorphism_mismatches": 0,
+      "auditor_verdict": "VETO_BACKFILL",
+      "screenshots": [
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r1_01.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r1_02.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r1_03.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r1_04.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r1_05.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r1_06.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r1_07.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r1_08.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r1_09.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r1_10.png"
+      ]
+    },
+    {
+      "round": 2,
+      "incremental_backfill": false,
+      "customer_verdict": "PASS",
+      "p0_count": 0,
+      "p1_count": 0,
+      "p2_count": 4,
+      "xray_verdict": "CORROBORATED",
+      "action_coverage": 0.5,
+      "outbox_failures": 0,
+      "homomorphism_mismatches": 0,
+      "auditor_verdict": "SIGN_OFF",
+      "screenshots": [
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r2_01.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r2_02.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r2_03.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r2_04.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r2_05.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r2_06.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r2_07.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r2_08.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r2_09.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r2_10.png",
+        "/Users/guci/.gemini/antigravity/brain/23d2cc22-4280-4bc8-a069-8a514e61cac3/scratch/erp_batch1_shots/uat_erp_sd_r2_11.png"
+      ]
+    }
+  ],
+  "last_auditor_verdict": "SIGN_OFF",
+  "backfill_clues": []
+}

@@ -1,0 +1,28 @@
+archetype_slug: erp_fi_co
+industry_name: "企业财务总账、管理会计与固定资产（ERP FI/CO/AA）"
+version: 1.0.0
+jurisdiction: 中华人民共和国《企业会计准则》（CAS）及财政部内控规范体系为主管辖，并行 IFRS 报告准则；采用复式记账借贷严格相等（0.00 误差）守恒、会计期间已关账不可逆、未清项核销不可超额/不可重复、固定资产累计折旧不超（原值-残值）、大额手工调账制单与复核互斥（SoD）与利益回避等刚性红线。
+operating_model: "B2B/G2B 集团共享服务中心（SSC）集中核算模式：财务总部持有唯一账套主权，按「公司代码 × 会计年度 × 期间」划分核算单元；业务侧仅以外部单据/结算信息触发记账（本域不持有采购、销售、制造、库存业务单据）；记账分「业务自动记账（外部 ServiceInterface 驱动）」与「手工凭证（内部角色制单 + 大额复核/外审级审批 AgentInterface WorkItem）」两条通道，终态由外部公开试算查验台只读核验。"
+primary_domain_focus: "主自治域聚焦「总账与期间治理域（fi_co.gl）」，共 13 个核心实体（FiPolicy / FiCompanyCode / FiAccountClass / FiAccount / FiPeriodControl / FiJournalEntry / FiJournalLine / FiAccountBalance / FiManualAdjustment / FiApprovalWorkItem / FiCloseRun / FiTrialBalance / FiReversalDoc）。聚焦理由：它是借贷 0.00 守恒定律、期间关账不可逆、SoD 制单复核互斥与不可变凭证锚点的唯一承载域，其余三域（往来清账、CO 分摊、固定资产）均为其弱耦合下游，只通过生成凭证影响账套，不持有账本主权。本期先固化主自治域，其余三域按需分批展开。"
+domain_entry: domain/erp_fi_co_domain.py
+source_sha256: ba92ae2713145386ac4957707569b347ed166179520bec6055d7f6faf878ef8d
+recommended_l0_patterns:
+  - "double-entry-ledger（复式守恒台账：科目余额变动必挂不可变凭证、借贷 0.00 守恒、非负约束与余额不可凭空增减）"
+  - "commitment-exchange（未清项承诺-分批收付-核销-跨期冲正：防重复清账与超额核销）"
+  - "policy-governance（FiPolicy 财务政策与会计期间开关的版本化生效 DRAFT→EFFECTIVE→RETIRED，关账不可逆、禁止溯及既往）"
+  - "collective-decision（大额手工调账与关键主数据变更的程序正义：制单/复核 SoD 互斥、利益回避、外部财务总监审批与复议）"
+external_service_contracts:
+  - "BankClearingService（外部机器系统）：接收银行回单/对账明细（金额、方向、对方户号、回单号），返回可核销匹配候选；本域不落银行内部流水表，仅落核销凭证"
+  - "InvoiceVerificationService（外部机器系统）：按发票代码/号码校验真伪与税额，返回查验结论；结论作为凭证附件引用而非业务主键"
+  - "TrialBalancePublicReadService（外部机器系统）：对只读查询方开放试算平衡与科目余额快照（按公司代码+期间），无写权限"
+  - "VoucherArchiveService（外部机器系统）：不可变凭证的电子档案与影像归档，返回归档锚点标识"
+  - "ExchangeRateSyncService（外部机器系统）：按币种+期间获取 CAS/IFRS 折算汇率，用于凭证折算行生成"
+  - "OrgMasterSyncService（外部机器系统）：只读同步组织与成本中心归属关系"
+  - "AssetPhysicalRegistryService（外部机器系统）：固定资产实物台账与盘点结果只读对接"
+  - "IdentityDirectoryService（外部机器系统）：身份与角色目录，用于 SoD 互斥判定与审批人资格核验"
+external_agent_contracts:
+  - "CFOApprovalWorkItem（外部人类/组织终端）：大额手工调账与重大会计估计变更的审批 WorkItem，外部财务总监以人工身份响应批准/驳回并附意见，制单人与审批人必须不同实体"
+  - "ExternalAuditorReadonlyAgent（外部人类/组织终端）：外部审计师只读查验入口，可索要凭证链、试算平衡与关闭记录，无任何状态变更权"
+  - "BankDiffConfirmAgent（外部人类/组织终端）：未达账项差异的人工确认与说明提交，需附回单引用"
+  - "AllocationConfirmAgent（外部人类/组织终端）：成本分摊/结转方案的人工确认与生效触发"
+  - "AssetRetirementConfirmAgent（外部人类/组织终端）：固定资产报废与处置的实物确认，需附实物处置证明引用"

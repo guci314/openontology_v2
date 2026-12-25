@@ -1,0 +1,63 @@
+[
+  {
+    "rule_id": "R_temp_01",
+    "statement": "冻结订单的 WorkItem 审批人超过 SLA 未响应时，系统必须按统一身份与 SoD 权限服务解析的派遣链自动改派（改派不得超过两级），原 WorkItem 置为‘超时改派’且记录不可撤回；改派期间订单保持冻结、ATP 预占处于‘待承诺未锁定’态，不得对外承诺可用量；销售员本人提交的批准一律以 SOD_SELF_APPROVE 硬拒。",
+    "default_parameter_hint": {
+      "sla_timeout": "2h",
+      "max_escalation_levels": 2,
+      "sod_self_approve": "hard_deny"
+    }
+  },
+  {
+    "rule_id": "R_temp_03",
+    "statement": "银企直连回单在清算终局确认前（T+3 清算窗口内未收到退汇／扣划通知）不得释放客户信用敞口；回单状态必须区分‘已入账待清算确认’与‘已清算终局’；若未终局确认即释放敞口并放行发货，收到退汇通知后须在 24 小时内以红字冲销核销凭证（不得删除原核销记录）重算敞口、置客户信用冻结并派发 WorkItem 给销售总监决策追偿路径。",
+    "default_parameter_hint": {
+      "clearing_window_days": 3,
+      "reversal_red_flag_hours": 24
+    }
+  },
+  {
+    "rule_id": "R_temp_06",
+    "statement": "电子发票平台超时或未回执的开票申请必须进入‘待对账悬挂态’，只能由平台对账文件或红冲确认终结，严禁在同一交货单上重复提交开票请求，重复请求须被拦截（BILL_DUP_SUSPENDED）；控制权转移以签收单为终局事实，签收差异须在合同约定期限内发起退货授权与红字贷项，超过异议期视为验收通过，且贷项金额不得超过原发票可冲减余额。",
+    "default_parameter_hint": {
+      "invoice_timeout_suspended_code": "BILL_DUP_SUSPENDED",
+      "objection_period_days": "contract_defined",
+      "duplicate_submit_block_code": "BILL_DUP_SUSPENDED"
+    }
+  },
+  {
+    "rule_id": "R_regu_01",
+    "statement": "破价订单按折扣幅度分级冻结并强制外部签署（≤5% 销售经理单签；5%~15% 销售总监单签；>15% 销售总监与信控专员双签；>25% 加签总经理），制单销售员在任何情形下不得对本人所制订单的 WorkItem 提交批准，SoD 校验须返回违规码并保持审批状态不变；附条件批准须绑定银行回单号核销后才可生成交货单。",
+    "default_parameter_hint": {
+      "discount_tier_1_max_pct": 5,
+      "discount_tier_2_max_pct": 15,
+      "discount_tier_3_max_pct": 25,
+      "approval_matrix": {
+        "tier1": [
+          "sales_manager"
+        ],
+        "tier2": [
+          "sales_director"
+        ],
+        "tier3": [
+          "sales_director",
+          "credit_controller"
+        ],
+        "tier4": [
+          "sales_director",
+          "credit_controller",
+          "general_manager"
+        ]
+      }
+    }
+  },
+  {
+    "rule_id": "R_regu_02",
+    "statement": "客户信用敞口 = 已开票未收款 + 已发货未开票（发出商品），在同一客户 24 小时在途订单合并窗口内累计计算；任一单笔或合并后敞口超额度即整单冻结，敞口 ≥90% 进入预警带、逾期 > 31 天自动置客户「信用冻结·新单禁入」，解除须外部信控专员批准且解除理由不得由客户主数据管理员本人核定。",
+    "default_parameter_hint": {
+      "merge_window_hours": 24,
+      "warning_threshold_pct": 90,
+      "overdue_days_freeze": 31
+    }
+  }
+]

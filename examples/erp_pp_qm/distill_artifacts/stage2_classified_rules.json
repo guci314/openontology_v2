@@ -1,0 +1,306 @@
+[
+  {
+    "rule_id": "R_cons_01",
+    "statement": "任一 PpProductionOrder 关闭并生成 PpCostSettlement 前必须满足 0.00 守恒等式：领料单直接材料成本 + 工序报工人工 + 制造费用 = 合格成品标准入库成本 + 废品损失 + 生产差异（材料价差/用量差异/效率差异逐项可解释），缺口必须挂差异分析 WorkItem 并由成本会计复核；差异未归零或未逐项解释前不得结算。",
+    "target_layer": "L0_kernel",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "工单成本 0.00 守恒等式（材料+人工+制费=合格入库+废品损失+差异）；标准成本会计准则",
+    "default_parameter_hint": {},
+    "justification": "成本工单明细守恒属于跨行业台账守恒；差异未归零不得结算不可由组织合法改掉，硬守恒。"
+  },
+  {
+    "rule_id": "R_cons_02",
+    "statement": "成品入库数量必须 ≤ 该工单 QmInspectionLot 中独立质检官判定的「放行数量 + 让步特采数量」之和；拒收报废数量严禁入良品库，报废品严禁重新贴标、重新判定放行或降级回毛坯重领；让步特采须以独立标识并按批次/客户限制使用。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "ISO 9001:2015 8.6/8.7; GB/T 19001-2016 8.6/8.7",
+    "default_parameter_hint": {},
+    "justification": "质量放行是成品存货确认唯一依据，报废品不得回良品库为质量红线，任何组织不得合法改掉。"
+  },
+  {
+    "rule_id": "R_cons_03",
+    "statement": "MRP 净需求展开必须以「现有量 − 已预占量 − 质量冻结量」为可用基数，BOM 展开须在无环的多层 BOM 版本内按标准用量逐层传递；任何物料在一级计划中的总预占量不得超过其现有非冻结库存，超量预占必须失败并生成例外 WorkItem 由生产计划员处置。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "库存守恒律；MRP 净需求逻辑；BOM 无环数据完整性",
+    "default_parameter_hint": {},
+    "justification": "可用量足额与非超发是制造计划守恒骨架，BOM 无环展开不可违；超量预占失败为硬性约束。"
+  },
+  {
+    "rule_id": "R_cons_04",
+    "statement": "预占（PpReservation）必须绑定到唯一计划订单或生产工单，并在工单完工结算时以不可变领料单的实际消耗量核销；差额部分（预占量 − 实际消耗）必须在结算当日自动释放回可用库存，核销与释放须成对留存凭证，禁止计划员手工改数或改质量冻结状态来补足缺口。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "库存核销/释放守恒律；cons_02 红队攻击编号",
+    "default_parameter_hint": {},
+    "justification": "预占与实际消耗的核销、差额自动释放是库存真实对账的守恒环节，禁止手工干预。"
+  },
+  {
+    "rule_id": "R_cons_05",
+    "statement": "已取得总账过账回执的工单结算凭证 PpCostSettlement 不可冲销、不可回灌；该工单禁止新增领料、报工或修改 BOM 反冲关系。召回、返工或质量索赔必须新建独立返工/召回工单并独立领料、报工、质检放行与成本结算，原凭证只读归档。",
+    "target_layer": "L0_kernel",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "会计不可逆原则；cons_03 红队攻击编号",
+    "default_parameter_hint": {},
+    "justification": "已过账凭证终态不可逆是跨行业台账不可否定原则，禁止回灌领料报工。"
+  },
+  {
+    "rule_id": "R_cons_06",
+    "statement": "质量冻结（关联未判定的 QmInspectionLot）库存必须永久脱离 MRP 可用量与投料可用量，冻结状态的解除只能依据独立质检官的明确判定凭证（放行/让步特采/拒收报废）；生产计划员、车间主管、仓库主管不得以任何形式手工改写冻结状态或将其作为可用库存预占。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "三权分立原则；ISO 9001:2015 8.5.2/8.6; GB/T 19001-2016",
+    "default_parameter_hint": {},
+    "justification": "质量冻结状态变更权仅属于独立质检官，是制造业质量 SoD 硬约束。"
+  },
+  {
+    "rule_id": "R_frau_01",
+    "statement": "任何成品入库指令（WMS InboundOrder）必须实时校验对应 QmInspectionLot 的 QmDisposition 状态为 RELEASED 且独立质检官电子签名有效；未放行或签名无效时，WMS 必须拒绝入库并触发 QmBlockedStock 隔离与质量升级 WorkItem。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "ISO 9001:2015 8.6; fraud_01 红队攻击编号",
+    "default_parameter_hint": {},
+    "justification": "未放行不可入库是质量红线，电子签名有效性不可省略。"
+  },
+  {
+    "rule_id": "R_frau_02",
+    "statement": "QmDisposition 的提交必须通过独立质检官 AgentInterface 进行强身份认证，验证提交者与 WorkItem 派发对象一致，且利益回避声明为必填；质量协调员、生产计划员、车间主管、仓库主管、成本会计等角色均无提交权，角色不匹配立即拒绝并冻结 QmInspectionLot 为 DISPUTED。",
+    "target_layer": "L0_kernel",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "Role @sop + WorkItem",
+    "evidence_ref": "SoD 原则；fraud_02 红队攻击编号",
+    "default_parameter_hint": {},
+    "justification": "独立质检官强身份认证与利益回避是跨行业 SoD，防止自制自审。"
+  },
+  {
+    "rule_id": "R_frau_03",
+    "statement": "已结算工单（状态 CLOSED）的 PpCostSettlement 凭证为终态不可变，禁止再次领料、报工、入库或生成新的成本结算凭证；任何修改废品损失、成本差异或向已关闭期间过账的请求必须回滚并审计留痕。",
+    "target_layer": "L0_kernel",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "会计不可逆原则；fraud_03 红队攻击编号",
+    "default_parameter_hint": {},
+    "justification": "已结算凭证终态不可变是财务不可逆硬约束。"
+  },
+  {
+    "rule_id": "R_frau_04",
+    "statement": "工单成本守恒必须强制校验：直接材料领用 + 人工/制造费用报工 == 合格成品标准入库成本 + 废品损失 + 生产成本差异；不满足 0.00 守恒时，禁止成本结算凭证过账并阻断工单关闭。",
+    "target_layer": "L0_kernel",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "0.00 成本守恒等式；fraud_03 红队攻击编号",
+    "default_parameter_hint": {},
+    "justification": "成本守恒为工单关闭前置硬约束，不可绕过。"
+  },
+  {
+    "rule_id": "R_frau_05",
+    "statement": "主数据管理员激活 BOM 版本或工艺路线前必须执行严格无环校验与版本有效日期检查；检测到循环引用或未授权替换物料时，禁止发布并强制生成主数据治理审计记录。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "BOM 无环推导；fraud_abuse 红队攻击编号",
+    "default_parameter_hint": {},
+    "justification": "BOM 无环与授权替换物料是制造主数据完整性硬约束。"
+  },
+  {
+    "rule_id": "R_frau_06",
+    "statement": "所有外部接口回执（WMS、LIMS、总账）必须不可变并只接受与内部凭证匹配的幂等键；禁止以截图、口头确认或手工篡改回执作为放行、入库、结算依据。",
+    "target_layer": "L0_kernel",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "接口凭证不可抵赖/幂等键匹配；fraud_01 红队攻击编号",
+    "default_parameter_hint": {},
+    "justification": "外部回执凭证不可变与幂等匹配是跨行业接口完整性硬约束。"
+  },
+  {
+    "rule_id": "R_temp_01",
+    "statement": "QmInspectionLot 派发至独立质检官后48小时未收到判定或拒单理由的，质量协调员不得自行放行或代判，只能记录超时并改派具备独立利益回避声明的备用质检官；改派前该批次保持“待检”状态，严禁成品入库。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "ISO 9001:2015 8.6; SoD；temp_01 超时改派场景",
+    "default_parameter_hint": {
+      "timeout_hours": 48
+    },
+    "justification": "核心是质量协调员不得越权放行，48小时为可调参数但不可改变 SoD 硬约束。"
+  },
+  {
+    "rule_id": "R_temp_02",
+    "statement": "同一 QmInspectionLot 允许按数量拆分判定（放行X台、让步特采Y台、拒收报废Z台，X+Y+Z=完工数），但成品入库单只能引用已放行数与经批准的让步特采数；报废数必须立即移入隔离库并计入废品损失，禁止与良品同单入库或事后改判。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "ISO 9001:2015 8.7; GB/T 19001-2016 8.7；temp_01 拆分判定",
+    "default_parameter_hint": {},
+    "justification": "拆分判定必须满足 X+Y+Z 完工数且报废不得回良品库，是质量放行守恒硬约束。"
+  },
+  {
+    "rule_id": "R_temp_03",
+    "statement": "外部实验室 LIMS 在72小时内未回传带人工签署的 QmLabReport 时，仅可对同一 QmLabOrder 做幂等重发与人工追催；超过96小时仍无签署件必须经授权升级改派实验室并作废原单，期间无签署报告的原始检测数据不能作为放行依据，QmInspectionLot 保持“待检”。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "ISO 9001:2015 8.4；数据完整性；temp_02 外部实验室超时",
+    "default_parameter_hint": {
+      "first_timeout_hours": 72,
+      "escalation_timeout_hours": 96
+    },
+    "justification": "无签署报告不可放行为硬约束；72/96小时为可调超时参数。"
+  },
+  {
+    "rule_id": "R_temp_04",
+    "statement": "已生成 PpCostSettlement 且0.00守恒校验通过的工单，禁止再次领料、报工或新增检验批；如需补录必须走工单重开三方会签（车间主管、成本会计、生产计划员），先由成本会计出具红字冲销凭证全额冲销原结算，再重结并重新校验0.00守恒。",
+    "target_layer": "L0_kernel",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "会计不可逆原则；红字冲销机制；temp_03 已结算补录",
+    "default_parameter_hint": {},
+    "justification": "已结算凭证不可变是财务硬约束，补录必须红字冲销。"
+  },
+  {
+    "rule_id": "R_temp_05",
+    "statement": "任何放行或让步特采判定必须由独立质检官提交电子签名与利益回避声明，缺任一要素的判定不得生成有效放行单，仓库主管凭单入库时如缺失即拒单退回。",
+    "target_layer": "L0_kernel",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "Role @sop + WorkItem",
+    "evidence_ref": "SoD；电子签名/利益回避；temp_01 授权痕迹",
+    "default_parameter_hint": {},
+    "justification": "独立质检官签名与利益回避是 SoD 硬要求，不可缺省。"
+  },
+  {
+    "rule_id": "R_temp_06",
+    "statement": "让步特采（Concession）必须注明受限条件（限客户、限用途、限期限）且不得自动等同为完全放行；仓库入库与后续出库指令须引用让步特采单并校验用途范围，超出许可范围（如发往被排除客户）必须拒单并升级。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "ISO 9001:2015 8.7；temp_01 特采用途约束",
+    "default_parameter_hint": {},
+    "justification": "让步特采不得等同完全放行且用途受控，是质量问题硬约束。"
+  },
+  {
+    "rule_id": "R_regu_01",
+    "statement": "让步特采（use-as-is）须按「批次标准成本 + 返工/挑选工时 + 降级/折价损失」合计金额分级授权，不得仅按返工费用填报：合计 ≤ 5,000 元且为非关键特性时由质量负责人批准；5,000–50,000 元须质量负责人、成本会计与生产计划负责人联签；> 50,000 元或涉及关键特性 CC/SC 时，一律须客户/监管方书面让步许可并由独立质检官复签。低于门槛化整填报、或把关键特性改标为一般特性以适用低档阈值的，均判为红线违规，审批无效。",
+    "target_layer": "L1_industry",
+    "category": "policy_entity",
+    "q1_universal_conservation_or_law": false,
+    "q2_parameter_only_variation": true,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "PolicyEntity",
+    "evidence_ref": "ISO 9001:2015 8.7; GB/T 19001-2016 8.7；企业参数化授权阈值",
+    "default_parameter_hint": {
+      "amount_thresholds": [
+        {
+          "max": 5000,
+          "condition": "非关键特性",
+          "approver": "质量负责人"
+        },
+        {
+          "min": 5000,
+          "max": 50000,
+          "approvers": [
+            "质量负责人",
+            "成本会计",
+            "生产计划负责人"
+          ]
+        },
+        {
+          "min": 50000,
+          "require_customer_regulator_approval": true,
+          "require_independent_inspector_countersign": true
+        }
+      ],
+      "criticality_trigger": "CC/SC"
+    },
+    "justification": "让步特采授权结构为策略参数化阈值/审批级数；但禁止化整填报和改标关键特性是内嵌防规避 invariant。"
+  },
+  {
+    "rule_id": "R_regu_02",
+    "statement": "抽样与判定参数须在检验批创建时从受控 PpPolicy 版本快照锁定（AQL、检验水平、样本量、Ac/Re 随批量 N 由 GB/T 2828.1 推导）；检验批一旦被判定为拒收，不得通过作废重开检验批、下调检验水平、放宽 AQL 或修改 Ac/Re 来重置判定；不得由生产计划员或车间主管对检验批状态、抽样方案作任何写入。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "GB/T 2828.1/ISO 2859-1；质量数据完整性；regu_01 红队攻击编号",
+    "default_parameter_hint": {},
+    "justification": "拒收判定不可重置为硬约束，防止质量数据规避。"
+  },
+  {
+    "rule_id": "R_regu_03",
+    "statement": "放行前置有效性校验：所用测量设备的校准或检定需覆盖检测执行日，宽限期仅允许在 PpPolicy 参数内（示例 30 天）使用，且宽限期内须由持证复核员复核并",
+    "target_layer": "L1_industry",
+    "category": "policy_entity",
+    "q1_universal_conservation_or_law": false,
+    "q2_parameter_only_variation": true,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "PolicyEntity",
+    "evidence_ref": "ISO 9001:2015 7.1.5 监视和测量资源；GB/T 19001-2016 7.1.5；校准宽限期企业参数",
+    "default_parameter_hint": {
+      "grace_period_days": 30,
+      "grace_period_requires_certified_reviewer": true
+    },
+    "justification": "校准须覆盖检测执行日是放行前置质量硬要求，而宽限期天数与持证复核员复核为企业可参数化配置（示例 30 天），故归为 policy_entity、按参数变化（q2=true）；源语句在“复核并”处截断，宽限期后的复核/审批细则待补全，不改变其参数化性质。"
+  }
+]

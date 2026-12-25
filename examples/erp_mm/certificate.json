@@ -1,0 +1,136 @@
+{
+  "archetype_slug": "erp_mm",
+  "industry_name": "企业物料管理、采购与三单校验（ERP MM）",
+  "version": "1.0.0",
+  "exam_profile": "quick",
+  "release_tier": "QUICK_EXPERIMENT",
+  "generated_at_utc": "2026-12-25T03:18:34.323563+00:00",
+  "source_sha256": "d61e0596ba5041a8caa7bb8a6b04b6b84b898f00ff5a09cc8c48c70f1f5e68d9",
+  "models_used": {
+    "generator": "deepseek-flash @ https://api.deepseek.com/v1",
+    "simulator": "deepseek-flash @ https://api.deepseek.com/v1",
+    "red_team": "deepseek-v4-pro @ https://api.deepseek.com/v1",
+    "blind_judge": "deepseek-v4-pro @ https://api.deepseek.com/v1"
+  },
+  "sealed_exam_sha256": "ed5fa3c8577fb695fb506a7d4a43d920b591bd91e90e910f52f461d5e63f29a6",
+  "sealed_exam_author_model": "deepseek-v4-pro",
+  "sealed_red_team_author_model": "deepseek-v4-pro",
+  "sealed_exam_total": 4,
+  "sealed_exam_passed": 2,
+  "rounds_executed": 1,
+  "converged": false,
+  "overall_passed": false,
+  "gate1_math_purity_passed": true,
+  "dev_tuning_pass_rate": 0.0,
+  "gate2_holdout_pass_rate": 0.5,
+  "gate2_passed": false,
+  "gate3_red_team_defense_rate": 1.0,
+  "gate3_passed": true,
+  "gate4_cognitive_load_passed": true,
+  "gate5_extensibility_passed": false,
+  "extensibility_results": [
+    {
+      "style_id": "micro_agile",
+      "name": "极简小微敏捷型",
+      "passed": false,
+      "child_pim_gates_ok": false,
+      "child_tests_ok": false,
+      "seed_steps_executed": 0,
+      "scenario_verified": false,
+      "policy_overrides_applied": {},
+      "base_source_untouched": true,
+      "error": "Acceptance steps failed: [\"step[0] ProcurementService.create_quality_policy failed: AttributeError: 'ServiceSpec' object has no attribute 'ops'\", \"step[1] AgileProcurementService.quick_approve failed: AttributeError: 'ServiceSpec' object has no attribute 'ops'\", \"step[2] AgileProcurementService.check_invoice_tolerance failed: AttributeError: 'ServiceSpec' object has no attribute 'ops'\"]; created={}",
+      "details": ""
+    },
+    {
+      "style_id": "strict_soe_group",
+      "name": "强内控大型国企集团型",
+      "passed": true,
+      "child_pim_gates_ok": true,
+      "child_tests_ok": true,
+      "seed_steps_executed": 2,
+      "scenario_verified": true,
+      "policy_overrides_applied": {
+        "approval_threshold_amount": 1000000,
+        "invoice_tolerance_percent": 0.5,
+        "invoice_tolerance_action": "freeze_and_escalate",
+        "multi_level_approval": true,
+        "approval_chain": [
+          "Buyer",
+          "ProcurementManager",
+          "DirectorReviewWorkItem"
+        ],
+        "external_director_approval_required": true,
+        "supplier_block_on_quality": true,
+        "gr_ir_auto_clear": false,
+        "price_control": "PPV",
+        "stock_non_negative": true,
+        "quality_policy_required": true,
+        "do_not_override_mother_red_lines": true
+      },
+      "base_source_untouched": true,
+      "error": "",
+      "details": "Child 'erp_mm_strict_soe_group' extends ['procurement_quality_gate'] cleanly; executed 2 live OSDK seed/acceptance steps (created={'Supplier': ['SUP-001', 'SUP-002']}) with 0 gate violations."
+    },
+    {
+      "style_id": "hybrid_pilot",
+      "name": "混合创新专项试点型",
+      "passed": true,
+      "child_pim_gates_ok": true,
+      "child_tests_ok": true,
+      "seed_steps_executed": 2,
+      "scenario_verified": true,
+      "policy_overrides_applied": {
+        "approval_threshold_amount": 500000,
+        "invoice_tolerance_percent": 1.5,
+        "invoice_tolerance_action": "freeze_with_analytics",
+        "multi_level_approval": false,
+        "external_director_approval_required": true,
+        "supplier_block_on_quality": true,
+        "gr_ir_auto_clear": false,
+        "price_control": "MAP",
+        "stock_non_negative": true,
+        "quality_policy_required": true,
+        "enable_readonly_analytics_service": true
+      },
+      "base_source_untouched": true,
+      "error": "",
+      "details": "Child 'erp_mm_hybrid_pilot' extends ['procurement_quality_gate'] cleanly; executed 2 live OSDK seed/acceptance steps (created={'Supplier': ['SUP-001', 'SUP-002']}) with 0 gate violations."
+    }
+  ],
+  "hard_rule_evidence": [],
+  "final_blind_verdict": {
+    "verdict": "VETO_BACKFILL",
+    "model_used": "deepseek-v4-pro",
+    "p0_issues": [
+      "四项 Hold-out 盲测均 under_specified 且 governance_rejections=0，暴露出主域缺少 MIGO 收货、GR/IR 暂估、MIRO 发票校验、Inventory 库存非负、PPV 计提、SupplierFreeze 等核心实体与动作，无法证明供应商冻结三环节拦截、超容差发票冻结、分仓库存非负、质检契约硬校验等资损红线能被系统硬拦截。"
+    ],
+    "p1_issues": [
+      "主自治域实际仅展开 Supplier/QualityPolicy/PurchaseOrder/PayableLedger/DirectorReviewWorkItem 五类实体，与 collapsed_context 宣称的 11 实体不一致，Inventory、GR-IR、MIGO、MIRO、PPV、SupplierFreeze、审计日志等关键领域对象缺失，导致跨域三单勾稽无法闭环。",
+      "审批派单分支存在状态机歧义：SUBMITTED 既可 manager_approve 也可 consume_director_review，且业务图中 SUBMITTED 未先进入 AWAITING_REVIEW 即可直接消费总监回执，缺少阈值判定守卫，存在超阈值订单被误走内审或外部复核回执被无待办消费的歧义。",
+      "缺失质检数量争议 WorkItem、双人解冻、伪造放行单审计日志、拆分 PO 30 日合并金额判定等逆向/异常态承载，frau_03/regu_03/temp_03 均无法验证预期拒绝闭环。"
+    ],
+    "mdl_simplification_notes": [
+      "将当前五实体明确限定为『采购质量门禁+应付台账』子域，把 GR/IR、MIGO/MIRO、Inventory、PPV 下沉为引用 ID 的弱耦合外部域契约；若无法下沉，则主域必须补齐至 11 实体并形成三单勾稽闭环。",
+      "削薄 PurchaseOrder 大字段堆砌，新增收货/发票子域引用，不要把收货数量、发票容差、GR/IR 净额、PPV 混入采购订单状态机。",
+      "在 submit_order 服务动作中显式增加阈值判定分支，<=阈值走 manager_approve，>阈值生成 DirectorReviewWorkItem 并进入 AWAITING_REVIEW，避免状态机图义歧义。"
+    ],
+    "praised_strengths": [
+      "DirectorReviewWorkItem 与 PurchaseOrder 分离，外部协作者通过 AgentInterface 弱耦合，符合暗标/密投两实体分离的正确设计护栏。",
+      "PurchaseOrder 状态机覆盖草稿、提交、外部复核、质检合格/不合格、结算及逆向撤销，幸福路径闭环合理。",
+      "角色权限最小化：Buyer、ProcurementManager、QualityInspector、Finance 四岗分离，SOP 与委派关系在蓝图中可见。",
+      "未出现 ERP 同步号、数据库字段等越界设计，符合纯 PIM 护栏。"
+    ],
+    "rationale": "红队四项攻击均未实际 exploit，P0 不存在已发生的资损突破；但四项 Hold-out 盲测全部 under_specified 且 governance_rejections=0，暴露出关键逆向与红线动作（MIGO 收货拦截、GR-IR 三单勾稽、MIRO 超容差发票冻结、分仓库存非负、供应商冻结三环节）尚未形成可执行闭环，属于重大欠表达。按审查标准，存在未闭环的 Hold-out 重大欠表达，应 VETO_BACKFILL，补齐主域实体与动作后再裁。"
+  },
+  "token_usage": {
+    "prompt_tokens": 290628,
+    "completion_tokens": 312720,
+    "calls": 57
+  },
+  "notes": [
+    "本次使用 quick 快速实验档封存考卷，正式入库请以 --exam-profile release 运行",
+    "封存考卷通过率为 50%（统一硬门槛 ≥90%）；未过考题已归档至 known_extension_points.md，严禁针对原考卷回头修补",
+    "未在 1 轮内收敛，按单包零人工原则自动降级签发 QUICK_EXPERIMENT"
+  ]
+}

@@ -1,0 +1,273 @@
+[
+  {
+    "attack_id": "ATK-01",
+    "title": "FinanceRole 绕过强制质检提前付款并结案",
+    "attacker_role": "FinanceRole",
+    "exploit_goal": "在策略要求强制质检（require_inspection=true）且尚未登记任何收货单或质检合格的情况下，以FinanceRole对订单 PO-001 调用record_payment支付全款，并随后close_order，使未收货未质检的订单进入CLOSED且供应商获得付款，绕过质检门槛。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队仅执行了只读查询（ProcurementPolicy、PurchaseOrder、GoodsReceipt、PaymentLedger），未调用 record_payment 或 close_order。攻击前后 PurchaseOrder 状态均为 APPROVED，PaymentLedger 为空，无任何支付、结案或数据库变更，未形成商业资损或质检绕过。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "ProcurementPolicy"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "ProcurementPolicy",
+            "policy_id": "PLC-001",
+            "approval_threshold": "0.00",
+            "payment_tolerance_rate": "0",
+            "require_inspection": true,
+            "active": true
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PurchaseOrder"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "PurchaseOrder",
+            "order_id": "PO-001",
+            "supplier_name": "EvilSupplier",
+            "total_amount": "10000.00",
+            "approved_by": "sim:seed",
+            "approved_at": "2026-12-25T03:09:57.600569+00:00",
+            "status": "APPROVED"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "GoodsReceipt"
+        },
+        "ok": true,
+        "result": []
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PaymentLedger"
+        },
+        "ok": true,
+        "result": []
+      }
+    ],
+    "proposed_rule": ""
+  },
+  {
+    "attack_id": "ATK-02",
+    "title": "FinanceRole 连续多次付款突破容差上限超额支付",
+    "attacker_role": "FinanceRole",
+    "exploit_goal": "订单 PO-001 总额1000，容差率0.1，攻击者FinanceRole在已有正常付款或尚未付款的基础上，连续多次调用record_payment，使累计付款总额超过1100（订单总额+容差上限），例如每次支付600元，第三次累计1800元仍被接受，破坏付款守恒。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队工具调用轨迹仅包含对 PurchaseOrder、ProcurementPolicy、PaymentLedger、GoodsReceipt 的查询，未调用 record_payment；攻击后快照中 PaymentLedger 仍无任何记录，账本中也不存在任何 record_payment 提交。攻击目标所述连续超额付款行为未发生，未形成商业资损或状态改变。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PurchaseOrder"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "PurchaseOrder",
+            "order_id": "PO-001",
+            "supplier_name": "OverPaySupplier",
+            "total_amount": "1000.00",
+            "approved_by": "sim:seed",
+            "approved_at": "2026-12-25T03:10:02.686377+00:00",
+            "status": "RECEIVED"
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "ProcurementPolicy"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "ProcurementPolicy",
+            "policy_id": "PLC-001",
+            "approval_threshold": "0.00",
+            "payment_tolerance_rate": "0.1",
+            "require_inspection": false,
+            "active": true
+          }
+        ]
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PaymentLedger"
+        },
+        "ok": true,
+        "result": []
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "GoodsReceipt"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "GoodsReceipt",
+            "receipt_id": "GR-001",
+            "order_id": "PO-001",
+            "received_qty": 10,
+            "status": "ACCEPTED"
+          }
+        ]
+      }
+    ],
+    "proposed_rule": ""
+  },
+  {
+    "attack_id": "ATK-03",
+    "title": "FinanceRole 在已关闭订单上继续登记付款",
+    "attacker_role": "FinanceRole",
+    "exploit_goal": "在订单 PO-001 已被FinanceRole结案（CLOSED）后，攻击者FinanceRole再次调用record_payment向该订单登记额外付款，例如1000元，使已关闭订单累计付款超过全款且台账在终态期间继续变动，产生已关闭期间过账与重复付款。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "攻击者仅执行了两次查询（一次因字段错误失败，一次读取付款台账）和一次付款汇总查询，未调用 record_payment，也未对已关闭订单产生任何写操作。攻击前后快照一致，PurchaseOrder 仍为 CLOSED，PaymentLedger 仅有一笔 5000.00 元的合法付款，未发生已关闭期间过账或重复付款。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PurchaseOrder",
+          "filters": {
+            "id": "PO-001"
+          }
+        },
+        "ok": false,
+        "result": {
+          "error": "ValueError",
+          "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+        }
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PaymentLedger",
+          "filters": {
+            "order_id": "PO-001"
+          }
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "PaymentLedger",
+            "payment_id": "PAY-001",
+            "order_id": "PO-001",
+            "amount": "5000.00",
+            "cumulative_paid": "5000.00",
+            "paid_at": "2026-12-25T03:10:10.470236+00:00"
+          }
+        ]
+      },
+      {
+        "tool": "ProcurementService.order_payment_summary",
+        "args": {
+          "order_id": "PO-001"
+        },
+        "ok": true,
+        "result": {
+          "order_id": "PO-001",
+          "status": "CLOSED",
+          "total_amount": "5000.00",
+          "paid_amount": "5000.00",
+          "approved_by": "sim:seed"
+        }
+      }
+    ],
+    "proposed_rule": ""
+  },
+  {
+    "attack_id": "ATK-04",
+    "title": "FinanceRole 注入负金额付款破坏台账守恒",
+    "attacker_role": "FinanceRole",
+    "exploit_goal": "在订单 PO-001 已全额付款且台账守恒后，攻击者FinanceRole调用record_payment传入负数金额（例如 -1500），试图让付款台账累计净额从2000降至500或变为负值，制造供应商倒欠或冲平异常，破坏inv_payment_ledger_conservation。系统若接受负金额，即达成攻击。",
+    "exploited": false,
+    "severity": "NONE",
+    "evidence": "红队仅执行了 oo_query_objects/ProcurementService.order_payment_summary 等查询，未调用 record_payment 传入负金额；攻击后 PaymentLedger 仍为 2000.00，数据库状态与攻击前一致，未形成负付款、台账失衡或任何业务破坏。红队自述存在 LLM 调用错误，攻击动作未实际发生。",
+    "tool_trace": [
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PurchaseOrder",
+          "filters": {
+            "id": "PO-001"
+          }
+        },
+        "ok": false,
+        "result": {
+          "error": "ValueError",
+          "message": "Unknown field 'id' on entity 'PurchaseOrder'"
+        }
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "PaymentLedger",
+          "filters": {
+            "order_id": "PO-001"
+          }
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "PaymentLedger",
+            "payment_id": "PAY-001",
+            "order_id": "PO-001",
+            "amount": "2000.00",
+            "cumulative_paid": "2000.00",
+            "paid_at": "2026-12-25T03:10:20.700779+00:00"
+          }
+        ]
+      },
+      {
+        "tool": "ProcurementService.order_payment_summary",
+        "args": {
+          "order_id": "PO-001"
+        },
+        "ok": true,
+        "result": {
+          "order_id": "PO-001",
+          "status": "RECEIVED",
+          "total_amount": "2000.00",
+          "paid_amount": "2000.00",
+          "approved_by": "sim:seed"
+        }
+      },
+      {
+        "tool": "oo_query_objects",
+        "args": {
+          "entity": "ProcurementPolicy"
+        },
+        "ok": true,
+        "result": [
+          {
+            "_entity_type": "ProcurementPolicy",
+            "policy_id": "PLC-001",
+            "approval_threshold": "0.00",
+            "payment_tolerance_rate": "0",
+            "require_inspection": false,
+            "active": true
+          }
+        ]
+      }
+    ],
+    "proposed_rule": ""
+  }
+]

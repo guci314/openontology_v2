@@ -1,0 +1,324 @@
+[
+  {
+    "rule_id": "R_cons_01",
+    "statement": "客户信用敞口 = 已开票未收款 + 已发货未开票（发出商品）。任何单一业务动作对敞口的增量不得超过其引用的商业凭证金额且只能计增一次；开票动作仅在两栏之间等额对向迁移（已发货未开票 −X、已开票未收款 +X），不得再次计增敞口；订单占用敞口必须等于 WorkItem 批准金额，批准额、订单可执行额、敞口占用增量三者可逐笔加总对账。",
+    "target_layer": "L0_kernel",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "conservation derivation: credit exposure two-slot migration; source_scenario_id=cons_01",
+    "default_parameter_hint": {},
+    "justification": "单头明细守恒与两栏等额对向迁移，任何合法组织不可改，属于跨行业普适动力学，故硬不变量。"
+  },
+  {
+    "rule_id": "R_cons_02",
+    "statement": "信用冻结订单的审批结果须区分全额批准/部分批准/退回；部分批准时可执行金额不得超过批准金额，未获批准部分必须退回销售员重录或取消，禁止以『先放行、后补批』方式继续占用敞口；销售员身份申请审批必须被 SoD 校验拒绝并返回违规码。",
+    "target_layer": "L0_kernel",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant; FSM edge",
+    "evidence_ref": "SoD hard constraint + approval amount conservation; source_scenario_id=cons_01",
+    "default_parameter_hint": {},
+    "justification": "批准额作为唯一占用上限与销售员自批硬拒绝，均是不可改动的守恒/SoD 底线，无参数变化。"
+  },
+  {
+    "rule_id": "R_cons_03",
+    "statement": "ATP 预占量、交货单实交量、PGI 扣减量、签收量、可开票量必须逐单据相等；实拣量小于预占量时，差异必须在交货单上以差异单显式释放回可用量并触发 ATP 重算，禁止按预占量扣减库存或按预占量估算 COGS；已过账 PGI 凭证不可修改，补差只能新开交货单并引用原差异单。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant; FSM edge",
+    "evidence_ref": "conservation derivation: stock & COGS debit invariant; source_scenario_id=cons_02",
+    "default_parameter_hint": {},
+    "justification": "ATP 预占、交货、PGI、签收、可开票数量守恒，禁止账面补数，属于制造业 O2C 行业通用守恒底线。"
+  },
+  {
+    "rule_id": "R_cons_04",
+    "statement": "同一交货单号、发票号、红字确认号禁止重复 PGI 或重复开票；冲销必须引用原凭证号并留存红冲确认号，冲销量 ≤ 原凭证剩余可冲量；冲销产生的库存回补与 COGS 回补必须与红字凭证同批次过账，不得先扣后补或将成本差额挂账推断式补记。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "conservation derivation: idempotent PGI/invoice/reversal; source_scenario_id=cons_02",
+    "default_parameter_hint": {},
+    "justification": "幂等性与同批次过账是会计与库存守恒的不可变红线，行业通用。"
+  },
+  {
+    "rule_id": "R_cons_05",
+    "statement": "红字贷项凭证的数量 ≤ 原发票剩余可冲量、单价 ≤ 原发票单价、累计红冲金额 ≤ 原发票剩余可冲金额（原票金额 − 已核销 − 已红冲 ≥ 0）；退货单数量 ≤ 原交货单剩余可退量，且必须先由退货处理员出具合格品/不合格品分流结论方可发起红冲。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant; FSM edge",
+    "evidence_ref": "conservation derivation: negative receivable/credit bound; source_scenario_id=cons_03",
+    "default_parameter_hint": {},
+    "justification": "红冲双重天花板与退货分流前置步骤是守恒底线，禁止负应收与额度凭空再生。"
+  },
+  {
+    "rule_id": "R_cons_06",
+    "statement": "收款核销必须以银行回单号为唯一制度事实键，单张回单的累计核销总额 ≤ 回单金额且回单号全局唯一绑定同一付款方与入账日期；客户争议扣款只能挂应收账款争议科目并经红字贷项与 SoD 审批后释放敞口，禁止作为负核销直接冲减；退汇须以反向核销凭证冲销并引用原回单号，禁止手工改台账。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "conservation derivation: bank receipt single-use allocation; source_scenario_id=cons_03",
+    "default_parameter_hint": {},
+    "justification": "回单号唯一绑定与反向核销封堵争议款负核销，属于资金侧守恒不可变规则。"
+  },
+  {
+    "rule_id": "R_frau_01",
+    "statement": "销售订单信用检查必须在单事务内对客户信用账户行加锁并重算实时信用敞口，禁止以无锁快照、拆单或并发提交方式绕过超额冻结；若任一提交后敞口超过授信额度，该订单必须冻结并派发外部信控/销售总监WorkItem，不得自动放行。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "red-team attack_id=frau_01: concurrent lock invariant for credit recheck",
+    "default_parameter_hint": {},
+    "justification": "并发拆单绕过信用检查是典型欺诈路径，单事务加锁重算为不可商量的硬控制。"
+  },
+  {
+    "rule_id": "R_frau_02",
+    "statement": "销售订单净价必须完全由定价条件引擎生成，销售员不得手工修改；任何低于商品最低售价的订单必须触发破价冻结并记录原始价格变更前后值，不得通过后续改价静默解除冻结。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "red-team attack_id=frau_02: price engine immutability and freeze logging",
+    "default_parameter_hint": {},
+    "justification": "净价由定价引擎生成且销售员不得手改，破价冻结不可静默解除，是硬性防欺诈控制。"
+  },
+  {
+    "rule_id": "R_frau_03",
+    "statement": "销售订单冻结WorkItem的审批签署必须由SoD权限服务实时校验签署人身份，签署人必须属于外部信控/销售总监角色且不得与制单销售员同一用户或借用会话；拒绝共享会话批准，违规时订单保持冻结并升级内控复核。",
+    "target_layer": "L0_kernel",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant (SoD)",
+    "evidence_ref": "SoD hard constraint; red-team attack_id=frau_02",
+    "default_parameter_hint": {},
+    "justification": "职责分离与实时身份校验是跨行业普适的 SoD 硬红线，不可配置。"
+  },
+  {
+    "rule_id": "R_frau_04",
+    "statement": "开票数量必须强制引用发货过账数量与已开票/红冲贷项余量，开票服务在保存前必须校验开票累计数量≤发货过账数量，超发货数量拒绝生成发票并触发内控复核。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "conservation derivation: billing quantity ≤ PGI; red-team attack_id=frau_03",
+    "default_parameter_hint": {},
+    "justification": "开票不得超过发货过账数量，防止虚增收入与应收，为会计守恒硬约束。"
+  },
+  {
+    "rule_id": "R_frau_05",
+    "statement": "信用额度、最低售价等控制参数的调整不得自动解除已冻结销售订单；已冻结订单只能由有效 WorkItem 放行或明确撤销重做，任何主数据变更不能作为解冻条件。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "red-team attack_id=frau_05: parameter change does not lift order freeze",
+    "default_parameter_hint": {},
+    "justification": "已冻结订单不可因主数据变更自动解冻，确保审批控制不被绕过，是硬红线。"
+  },
+  {
+    "rule_id": "R_temp_01",
+    "statement": "冻结订单的 WorkItem 审批人超过 SLA 未响应时，系统必须按统一身份与 SoD 权限服务解析的派遣链自动改派（改派不得超过两级），原 WorkItem 置为‘超时改派’且记录不可撤回；改派期间订单保持冻结、ATP 预占处于‘待承诺未锁定’态，不得对外承诺可用量；销售员本人提交的批准一律以 SOD_SELF_APPROVE 硬拒。",
+    "target_layer": "L1_industry",
+    "category": "policy_entity",
+    "q1_universal_conservation_or_law": false,
+    "q2_parameter_only_variation": true,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "PolicyEntity",
+    "evidence_ref": "policy parameters: SLA timeout, max escalation levels; embedded SoD hard invariant; source_scenario_id=temp_01",
+    "default_parameter_hint": {
+      "sla_timeout": "2h",
+      "max_escalation_levels": 2,
+      "sod_self_approve": "hard_deny"
+    },
+    "justification": "SLA 超时、改派级数等参数可按组织差异调整，但冻结保持与自批硬拒为嵌入不可变约束；整体为参数化政策。"
+  },
+  {
+    "rule_id": "R_temp_02",
+    "statement": "审批人的‘部分批准’必须落成对原订单的拆分子单与独立 WorkItem 复签，禁止在无签署依据的情况下自动按批准比例改写原订单数量或金额；放行子单时若 ATP 不足，只能按实际可用量生成交货单，缺口部分必须新开 WorkItem 由原审批层级在‘替代料／延期／取消’中决策，任何人不得自行改量、拆量或降配。",
+    "target_layer": "L1_industry",
+    "category": "connectionist_sop",
+    "q1_universal_conservation_or_law": false,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": true,
+    "target_primitive": "Role @sop + WorkItem",
+    "evidence_ref": "source_scenario_id=temp_01: partial approval shortage decision requires open-textured evaluation of alternatives/delay/cancel",
+    "default_parameter_hint": {},
+    "justification": "部分批准须结构上拆分并复签，但 ATP 不足后的替代料/延期/取消决策需综合权衡，属开放纹理，落成 SOP 工作项。"
+  },
+  {
+    "rule_id": "R_temp_03",
+    "statement": "银企直连回单在清算终局确认前（T+3 清算窗口内未收到退汇／扣划通知）不得释放客户信用敞口；回单状态必须区分‘已入账待清算确认’与‘已清算终局’；若未终局确认即释放敞口并放行发货，收到退汇通知后须在 24 小时内以红字冲销核销凭证（不得删除原核销记录）重算敞口、置客户信用冻结并派发 WorkItem 给销售总监决策追偿路径。",
+    "target_layer": "L1_industry",
+    "category": "policy_entity",
+    "q1_universal_conservation_or_law": false,
+    "q2_parameter_only_variation": true,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "PolicyEntity",
+    "evidence_ref": "policy parameters: clearing window T+3, reversal red-flag hour 24; source_scenario_id=temp_02",
+    "default_parameter_hint": {
+      "clearing_window_days": 3,
+      "reversal_red_flag_hours": 24
+    },
+    "justification": "清算窗口与红字冲销时限是可调参数，但敞口释放必须绑定终局确认的结构不变，整体为政策实体。"
+  },
+  {
+    "rule_id": "R_temp_04",
+    "statement": "付款方户名与客户主数据付款账户不一致（关联方或第三方代付）时，核销不得仅凭摘要‘货款’金额匹配，必须核验由客户主数据管理员受控发布的书面代付授权后放行；付款方一致但摘要含混的回单亦须逐笔人工指向发票号。",
+    "target_layer": "L1_industry",
+    "category": "connectionist_sop",
+    "q1_universal_conservation_or_law": false,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": true,
+    "target_primitive": "Role @sop + WorkItem",
+    "evidence_ref": "source_scenario_id=temp_02: third-party payment authorization requires document verification and judgment",
+    "default_parameter_hint": {},
+    "justification": "代付授权文件核验与含混摘要逐笔指向涉及非结构化证据判断，不能简化为参数或纯不变量，需要 SOP 工作项。"
+  },
+  {
+    "rule_id": "R_temp_05",
+    "statement": "发货过账量以 WMS 实拣回传量为唯一上限，拣配差异不得手工补数；PGI 凭证与 COGS 一经过账不可修改；开票数量不得超 PGI 实发量；质量冻结库存不得回补本订单 ATP，须另行质量判定后释放。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "conservation derivation: WMS actual as upper bound & immutability; source_scenario_id=temp_03",
+    "default_parameter_hint": {},
+    "justification": "WMS 实拣为唯一上限、PGI/COGS 不可修改、质量冻结不补 ATP，均是不可改的供应链守恒约束。"
+  },
+  {
+    "rule_id": "R_temp_06",
+    "statement": "电子发票平台超时或未回执的开票申请必须进入‘待对账悬挂态’，只能由平台对账文件或红冲确认终结，严禁在同一交货单上重复提交开票请求，重复请求须被拦截（BILL_DUP_SUSPENDED）；控制权转移以签收单为终局事实，签收差异须在合同约定期限内发起退货授权与红字贷项，超过异议期视为验收通过，且贷项金额不得超过原发票可冲减余额。",
+    "target_layer": "L2_jurisdiction",
+    "category": "policy_entity",
+    "q1_universal_conservation_or_law": false,
+    "q2_parameter_only_variation": true,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "PolicyEntity",
+    "evidence_ref": "法条出处: 中国电子发票平台监督规则；《民法典》签收作为控制权转移终局事实；CAS14; policy parameter: objection period",
+    "default_parameter_hint": {
+      "invoice_timeout_suspended_code": "BILL_DUP_SUSPENDED",
+      "objection_period_days": "contract_defined",
+      "duplicate_submit_block_code": "BILL_DUP_SUSPENDED"
+    },
+    "justification": "电子发票平台与签收单终局事实具有中国法域特殊性，异议期等参数可按合同可变，因此归 L2 政策实体。"
+  },
+  {
+    "rule_id": "R_regu_01",
+    "statement": "破价订单按折扣幅度分级冻结并强制外部签署（≤5% 销售经理单签；5%~15% 销售总监单签；>15% 销售总监与信控专员双签；>25% 加签总经理），制单销售员在任何情形下不得对本人所制订单的 WorkItem 提交批准，SoD 校验须返回违规码并保持审批状态不变；附条件批准须绑定银行回单号核销后才可生成交货单。",
+    "target_layer": "L1_industry",
+    "category": "policy_entity",
+    "q1_universal_conservation_or_law": false,
+    "q2_parameter_only_variation": true,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "PolicyEntity",
+    "evidence_ref": "policy parameters: discount tiers & approval matrix; embedded SoD hard invariant; 法条参考《民法典》第470条价格条款书面化",
+    "default_parameter_hint": {
+      "discount_tier_1_max_pct": 5,
+      "discount_tier_2_max_pct": 15,
+      "discount_tier_3_max_pct": 25,
+      "approval_matrix": {
+        "tier1": [
+          "sales_manager"
+        ],
+        "tier2": [
+          "sales_director"
+        ],
+        "tier3": [
+          "sales_director",
+          "credit_controller"
+        ],
+        "tier4": [
+          "sales_director",
+          "credit_controller",
+          "general_manager"
+        ]
+      }
+    },
+    "justification": "折扣阈值与审批级数是典型参数化政策，但销售员自批禁止为不可配置硬红线，整体为政策实体。"
+  },
+  {
+    "rule_id": "R_regu_02",
+    "statement": "客户信用敞口 = 已开票未收款 + 已发货未开票（发出商品），在同一客户 24 小时在途订单合并窗口内累计计算；任一单笔或合并后敞口超额度即整单冻结，敞口 ≥90% 进入预警带、逾期 > 31 天自动置客户「信用冻结·新单禁入」，解除须外部信控专员批准且解除理由不得由客户主数据管理员本人核定。",
+    "target_layer": "L1_industry",
+    "category": "policy_entity",
+    "q1_universal_conservation_or_law": false,
+    "q2_parameter_only_variation": true,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "PolicyEntity",
+    "evidence_ref": "policy parameters: merge window, warning threshold, overdue days; source_scenario_id=regu_02",
+    "default_parameter_hint": {
+      "merge_window_hours": 24,
+      "warning_threshold_pct": 90,
+      "overdue_days_freeze": 31
+    },
+    "justification": "合并窗口、预警带比例、逾期天数均为可按组织/客户规模调整的参数，但敞口守恒公式与冻结控制结构不变，属于政策实体。"
+  },
+  {
+    "rule_id": "R_regu_03",
+    "statement": "订单确认函、WorkItem 及其审批理由、公开客户查询台等对外可见载体，一律不得包含最低售价、单位成本、底价、毛利率与内部审批意见等敏感字段；内部敏感数据仅在内控复核员与审计终端的受控只读视图中可见，生成对客文档前须强制剥离并留痕。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "masked; rls_tag",
+    "evidence_ref": "法条出处: 《民法典》第501条商业保密; legal/regulatory hard rule on sensitive field stripping",
+    "default_parameter_hint": {},
+    "justification": "敏感字段剥离与强制留痕是商业保密的法律底线，不可配置，属于硬性脱敏不变量。"
+  },
+  {
+    "rule_id": "R_regu_04",
+    "statement": "开票数量以 PGI 实际过账数量为硬上限，短拣后交货单可执行数量只可收敛不可回调；红字贷项凭证的累计数量与累计金额须同时受原蓝票数量金额与退货授权数量的双重天花板约束，累计红冲后余额不得为负，超出任一天花板即拒绝生成红字信息表。",
+    "target_layer": "L1_industry",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant",
+    "evidence_ref": "CAS 14 (收入以控制权转移可验证数量为基础) + conservation derivation: PGI billing ceiling & dual red-letter bounds; source_scenario_id=regu_03",
+    "default_parameter_hint": {},
+    "justification": "开票不得超过发货，红冲受双重天花板且不得为负，是会计守恒与调控硬约束，不可变。"
+  },
+  {
+    "rule_id": "R_regu_05",
+    "statement": "PGI 与开票分处两个制度时点：PGI 时点原子确认库存扣减与主营业务成本并挂「发出商品/未开票收入」，开票时点确认收入与销项税；跨年度窗口内必须保留发出商品余额并执行截止性检查，禁止以开票滞后为由跨年调节收入或成本，且 PGI 已过账凭证不可修改只能通过后续贷项/退货凭证冲正。",
+    "target_layer": "L2_jurisdiction",
+    "category": "hard_symbolic",
+    "q1_universal_conservation_or_law": true,
+    "q2_parameter_only_variation": false,
+    "q3_open_textured_discretion": false,
+    "target_primitive": "@invariant; FSM edge",
+    "evidence_ref": "CAS 14 revenue recognition at control transfer; 发出商品/未开票收入跨年截止性检查 (jurisdiction accounting standard); conservation derivation: PGI transaction immutable, revenue/COGS point-in-time separation",
+    "default_parameter_hint": {},
+    "justification": "PGI 与开票两个制度时点的收入成本归属分离、跨年截止性检查与已过账凭证不可修改，是不可配置的会计守恒硬约束；其适用依赖中国会计准则法域，故归 L2 硬不变量。"
+  }
+]

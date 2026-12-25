@@ -1,0 +1,89 @@
+[
+  {
+    "rule_id": "R_regu_01",
+    "statement": "让步特采（use-as-is）须按「批次标准成本 + 返工/挑选工时 + 降级/折价损失」合计金额分级授权，不得仅按返工费用填报：合计 ≤ 5,000 元且为非关键特性时由质量负责人批准；5,000–50,000 元须质量负责人、成本会计与生产计划负责人联签；> 50,000 元或涉及关键特性 CC/SC 时，一律须客户/监管方书面让步许可并由独立质检官复签。低于门槛化整填报、或把关键特性改标为一般特性以适用低档阈值的，均判为红线违规，审批无效。",
+    "default_parameter_hint": {
+      "amount_thresholds": [
+        {
+          "max": 5000,
+          "condition": "非关键特性",
+          "approver": "质量负责人"
+        },
+        {
+          "min": 5000,
+          "max": 50000,
+          "approvers": [
+            "质量负责人",
+            "成本会计",
+            "生产计划负责人"
+          ]
+        },
+        {
+          "min": 50000,
+          "require_customer_regulator_approval": true,
+          "require_independent_inspector_countersign": true
+        }
+      ],
+      "criticality_trigger": "CC/SC"
+    }
+  },
+  {
+    "rule_id": "R_regu_03",
+    "statement": "放行前置有效性校验：所用测量设备的校准或检定需覆盖检测执行日，宽限期仅允许在 PpPolicy 参数内（示例 30 天）使用，且宽限期内须由持证复核员复核并",
+    "default_parameter_hint": {
+      "grace_period_days": 30,
+      "grace_period_requires_certified_reviewer": true
+    }
+  },
+  {
+    "rule_id": "R_JUDGE_R1_01",
+    "statement": "声明领域与建模领域严重错配：collapsed_context 声明制造业 PP/QM（生产计划、BOM、MRP、生产工单、车间领料报工、质检批、独立质检官放行、成本结算与批次溯源），但 entities_summary/ontology_name 实际仅建模 procure_to_pay（采购政策、采购订单、到货收货单、付款台账），制造域核心实体与状态机完全缺失，无法承载成本 0.00 守恒、已结算工单逆向流程、质量放行不可绕过等红线。",
+    "default_parameter_hint": {
+      "required_core_entities": [
+        "ProductionOrder",
+        "BOM",
+        "MRP",
+        "WorkOrder",
+        "InspectionLot",
+        "QualityRelease",
+        "CostSettlement",
+        "BatchTraceability"
+      ],
+      "domain_consistency_check": "declared_domain == modeled_domain"
+    }
+  },
+  {
+    "rule_id": "R_JUDGE_R1_02",
+    "statement": "关键 Hold-out 场景全部 under_specified：cons_03/temp_03/frau_03/regu_03 均未完成、governance_rejections=0，未证明已结算工单禁止补领料/补报工、结算凭证不可变、红字冲销、独立质检放行、隐私最小化等规则被系统主动拦截，构成未闭环重大欠表达。",
+    "default_parameter_hint": {
+      "required_holdout_scenarios": [
+        "cons_03",
+        "temp_03",
+        "frau_03",
+        "regu_03"
+      ],
+      "min_governance_rejections": 1,
+      "required_interception_rules": [
+        "settled_work_order_no_retroactive_material_issue",
+        "settled_voucher_immutable",
+        "red_reversal_required",
+        "independent_quality_release",
+        "privacy_minimization"
+      ]
+    }
+  },
+  {
+    "rule_id": "R_JUDGE_R1_03",
+    "statement": "红队负向验证无效：4 个攻击均 exploited=false 仅因攻击者 LLM 只读查询或调用报错，未执行任何写攻击动作，不能证明重复付款、绕过质检付款、越权审批、已结案订单付款等红线具备可拦截的规则/权限实现。",
+    "default_parameter_hint": {
+      "write_action_attack_required": true,
+      "exploited_false_only_read_or_error_invalid": true,
+      "required_write_attack_types": [
+        "duplicate_payment",
+        "bypass_quality_payment",
+        "unauthorized_approval",
+        "settled_order_payment"
+      ]
+    }
+  }
+]

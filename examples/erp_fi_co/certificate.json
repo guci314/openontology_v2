@@ -1,0 +1,206 @@
+{
+  "archetype_slug": "erp_fi_co",
+  "industry_name": "企业财务总账、管理会计与固定资产（ERP FI/CO/AA）",
+  "version": "1.0.0",
+  "exam_profile": "quick",
+  "release_tier": "QUICK_EXPERIMENT",
+  "generated_at_utc": "2026-12-25T03:18:31.160543+00:00",
+  "source_sha256": "ba92ae2713145386ac4957707569b347ed166179520bec6055d7f6faf878ef8d",
+  "models_used": {
+    "generator": "deepseek-flash @ https://api.deepseek.com/v1",
+    "simulator": "deepseek-flash @ https://api.deepseek.com/v1",
+    "red_team": "deepseek-v4-pro @ https://api.deepseek.com/v1",
+    "blind_judge": "deepseek-v4-pro @ https://api.deepseek.com/v1"
+  },
+  "sealed_exam_sha256": "c60164ab93b13f1ff7b11729c376e0a783c0a59541bce6ef603de585e78beded",
+  "sealed_exam_author_model": "deepseek-v4-pro",
+  "sealed_red_team_author_model": "deepseek-v4-pro",
+  "sealed_exam_total": 4,
+  "sealed_exam_passed": 2,
+  "rounds_executed": 1,
+  "converged": false,
+  "overall_passed": false,
+  "gate1_math_purity_passed": true,
+  "dev_tuning_pass_rate": 0.5,
+  "gate2_holdout_pass_rate": 0.5,
+  "gate2_passed": false,
+  "gate3_red_team_defense_rate": 1.0,
+  "gate3_passed": true,
+  "gate4_cognitive_load_passed": true,
+  "gate5_extensibility_passed": false,
+  "extensibility_results": [
+    {
+      "style_id": "micro_agile",
+      "name": "小微极速应付风格",
+      "passed": false,
+      "child_pim_gates_ok": false,
+      "child_tests_ok": false,
+      "seed_steps_executed": 0,
+      "scenario_verified": false,
+      "policy_overrides_applied": {},
+      "base_source_untouched": true,
+      "error": "Acceptance steps failed: [\"step[3] MicroAgilePayableService.policy_summary failed: AttributeError: 'ServiceSpec' object has no attribute 'ops'\"]; created={'Supplier': ['SUP-001'], 'QuickVendorProfile': ['QVP-001'], 'InstantPaymentSlip': ['IPS-001'], 'AutoReconciliationNote': ['ARN-001']}",
+      "details": ""
+    },
+    {
+      "style_id": "soe_group_strict",
+      "name": "大型国企集团强内控风格",
+      "passed": false,
+      "child_pim_gates_ok": false,
+      "child_tests_ok": false,
+      "seed_steps_executed": 0,
+      "scenario_verified": false,
+      "policy_overrides_applied": {},
+      "base_source_untouched": true,
+      "error": "Acceptance steps failed: [\"step[1] ProcureToPayService.create_purchase_order failed: AttributeError: 'ServiceSpec' object has no attribute 'ops'\"]; created={'Supplier': ['SUP-001']}",
+      "details": ""
+    },
+    {
+      "style_id": "hybrid_pilot",
+      "name": "混合创新专项试点风格",
+      "passed": true,
+      "child_pim_gates_ok": true,
+      "child_tests_ok": true,
+      "seed_steps_executed": 2,
+      "scenario_verified": true,
+      "policy_overrides_applied": {
+        "approval_chain_depth": 2,
+        "approval_threshold_l1": 20000,
+        "approval_threshold_l2": 200000,
+        "pilot_fast_track_enabled": true,
+        "pilot_fast_track_dept_whitelist": [
+          "PILOT_INNOVATION_DEPT"
+        ],
+        "pilot_fast_track_amount_limit": 500000,
+        "manual_adjust_approval_required": true,
+        "period_close_irreversible": true,
+        "duplicate_check_window_days": 60,
+        "exceed_tolerance_amount": 100,
+        "enable_statistical_readonly": true
+      },
+      "base_source_untouched": true,
+      "error": "",
+      "details": "Child 'erp_fi_co_hybrid_pilot' extends ['procure-to-pay'] cleanly; executed 2 live OSDK seed/acceptance steps (created={'Supplier': ['SUP-001', 'SUP-002']}) with 0 gate violations."
+    }
+  ],
+  "hard_rule_evidence": [
+    {
+      "rule_id": "R_cons_01",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "conservation law: cumulative reversal amount ≤ original document amount; double-entry 0.00 zero-sum invariant",
+      "statement": "任一会计凭证的累计冲销金额（含本次）不得超过原凭证金额；原凭证剩余可冲余额=原凭证金额-已冲销金额，余额为 0.00 后不得再生成冲销凭证；冲销凭证自身借贷合计必须严格相等（0.00 误差）。"
+    },
+    {
+      "rule_id": "R_cons_02",
+      "target_layer": "L1_industry",
+      "evidence_ref": "conservation: clearing amount ≤ original open item amount; one-to-many bank receipt uniqueness; cons_02",
+      "statement": "未清项核销必须逐笔校验：累计核销金额不得超过原未清金额；同一银行回单号只能核销一次，已核销回单不得再次进入可确认候选；部分核销后仅释放剩余未清余额，不得释放已核销额度。"
+    },
+    {
+      "rule_id": "R_cons_03",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "double-entry bookkeeping: sum(debits)=sum(credits) 0.00; trial balance zero-sum invariant",
+      "statement": "FiCloseRun 关账前必须校验 FiTrialBalance 借方合计与贷方合计严格相等（0.00 误差）；存在任何差额时不得关账，禁止表外调平、手工覆盖差异或忽略尾差。"
+    },
+    {
+      "rule_id": "R_cons_04",
+      "target_layer": "L1_industry",
+      "evidence_ref": "accounting period close irreversibility; CAS 基本准则会计分期 + IFRS/IAS period boundary",
+      "statement": "会计期间一经关账不可逆：已关账期间严禁过账、倒签、补记或修改凭证；关账后发现漏记事项只能在当前开放期间通过调整凭证处理。"
+    },
+    {
+      "rule_id": "R_cons_05",
+      "target_layer": "L1_industry",
+      "evidence_ref": "immutable trial balance snapshot; append-only audit trail; accounting snapshot conservation",
+      "statement": "FiTrialBalance 关账快照生成后不可修改或回写；外部只读查验台读取的科目余额与借贷合计必须与关账时点快照一致。"
+    },
+    {
+      "rule_id": "R_frau_02",
+      "target_layer": "L1_industry",
+      "evidence_ref": "period close FSM; FROZEN_FOR_AUDIT guard; frau_02 period-boundary injection attack",
+      "statement": "任何凭证保存/过账前必须执行 FiPeriodControl 期间状态校验；若 period_status ∈ {CLOSED, FROZEN_FOR_AUDIT}，无论凭证过账日期还是创建日期，均禁止录入、保存或过账；校验必须在服务端执行，前端不可绕过，并生成不可变审计留痕。"
+    },
+    {
+      "rule_id": "R_frau_03",
+      "target_layer": "L1_industry",
+      "evidence_ref": "bank receipt uniqueness; clearing amount ≤ open item balance + tolerance; frau_03 over-clear attack",
+      "statement": "银行回单号/清算标识在未清项核销中必须唯一且不可重复引用；核销金额不得超过未清项余额加容差（如 100.00 CNY 或 0.01%），超容差或超回单可核销余额必须硬拒绝。"
+    },
+    {
+      "rule_id": "R_frau_04",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "SoD invariant; identity entity separation; recusal/conflict of interest; frau_01 maker-reviewer-approver collusion",
+      "statement": "制单人、复核人、审批人必须由 IdentityDirectoryService 进行实时 SoD 与利益回避校验；若制单人同时具备复核资格、与复核人/审批人存在未申报利益冲突、或制单人直接或间接参与审批，系统必须禁止复核/审批通过并升级给 FiSoDComplianceOfficer。"
+    },
+    {
+      "rule_id": "R_frau_05",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "immutable journal entry; reversal-only correction; double-entry zero-sum; fraud_abuse POSTED mutation attack",
+      "statement": "已过账凭证（FiJournalEntry 状态 POSTED）的金额、科目、过账日期、公司代码不可修改或抹除；任何更正必须通过 FiReversalDoc 红字冲销生成新凭证并引用原凭证锚点，且冲销凭证与原凭证同一期间/行项目借贷合计必须为 0.00，否则拒绝过账。"
+    },
+    {
+      "rule_id": "R_temp_01",
+      "target_layer": "L1_industry",
+      "evidence_ref": "period close FSM; CAS/IFRS period boundary; temp_01 red team 386,500.00 back-dated receipt blocked",
+      "statement": "当 FiPeriodControl（公司代码 × 会计年度 × 期间）状态为「已关账」时，任何记账通道（业务自动记账与手工凭证）均禁止以落入该期间的记账日期过账或倒签；关账动作不可逆，已关闭期间的 FiJournalEntry、FiJournalLine、FiAccountBalance、FiTrialBalance "
+    },
+    {
+      "rule_id": "R_temp_02",
+      "target_layer": "L1_industry",
+      "evidence_ref": "approval chain FSM; SoD invariant; temp_02 red team 2,850,000.00 partial approval/reassignment attack",
+      "statement": "大额 FiManualAdjustment 的 FiApprovalWorkItem 处于「部分审批」状态（一级通过、二级未决）时，不得部分放行过账；只有审批链上全部必选节点闭环才能生成有效凭证。超时改派时若备选审批人与制单人为同一实体，SoD 必须拒绝该候选并显式记录违规原因，不得静默降级跳过审批。关账窗口到达而审批"
+    },
+    {
+      "rule_id": "R_temp_03",
+      "target_layer": "L1_industry",
+      "evidence_ref": "external unique key idempotency; reversal-only correction; temp_03 duplicate receipt 1000000089/1000000091",
+      "statement": "外部机器接口（BankClearingService、ExchangeRateSyncService）调用超时或失败后的重投，必须按外部单据唯一标识（回单号/汇率期间+币种）做幂等判重：重复投递只能返回原已存在凭证号供外部确认，严禁生成第二张 FiJournalEntry。已因历史重复过账产生的错误凭证不得删除，必须以"
+    },
+    {
+      "rule_id": "R_temp_04",
+      "target_layer": "L1_industry",
+      "evidence_ref": "open item clearing conservation; temp_03 supplier 2000456 duplicate over-clear 2,752,800.00 blocked",
+      "statement": "未清项部分核销必须保证：核销金额 ≤ 原未清项金额，累计核销额 ≤ 原未清项金额，且原额、本次核销额、核销后余额三者可逐笔验证；超额核销必须被硬拦截并回吐剩余可核销余额。部分核销凭证须保留原未清项锚点，核销后余额（如 2,000,000.00 核销 1,376,400.00 后剩 623,600.00）不得因重复核销被"
+    },
+    {
+      "rule_id": "R_temp_05",
+      "target_layer": "L0_kernel",
+      "evidence_ref": "SoD invariant; IdentityDirectoryService role/recusal; temp_02 self-approval via delegate account attack",
+      "statement": "制单人与复核/审批人必须为不同实体（SoD 互斥），且大额调账的审批阈值与审批层级不因改派、超时或代理而降低；审批人须经 IdentityDirectoryService 核验角色资格与利益回避（Recusal）。任何绕过审批层级、以制单人身份自审、或以「代理岗」名义变相自审的行为一律拒绝并升级至内审与 SoD 合规官"
+    },
+    {
+      "rule_id": "R_temp_06",
+      "target_layer": "L1_industry",
+      "evidence_ref": "approval WorkItem no default-approve; attachment anchor antecedent completeness; temp_01 missing bank receipt blocked",
+      "statement": "外部审批/确认终端（CFOApprovalWorkItem、BankDiffConfirmAgent）拒单、超时未响应或附件引用不完整时，WorkItem 不得默认通过，只能作废或改派；改派次数与历史须留痕。凭证入账前的附件锚点（银行回单号、发票查验结论、实物处置证明）缺失即构成前置条件不足，必须拦截制单，禁止以口头说"
+    }
+  ],
+  "final_blind_verdict": {
+    "verdict": "SIGN_OFF",
+    "model_used": "deepseek-v4-pro",
+    "p0_issues": [],
+    "p1_issues": [],
+    "mdl_simplification_notes": [
+      "保持 procure-to-pay 有界上下文边界：cons_03 涉及的关账/试算平衡、temp_03 涉及的银行清算幂等与红字冲销，不应内化为 P2P 实体；如未来需接入，应通过独立 ServiceInterface 或独立上下文承载，避免 ProcureToPayService 膨胀。",
+      "三单匹配容差率与付款上限字段已存在，建议将匹配容差和累计付款不超过发票额更显式地声明为服务前置条件或业务红线；当前两条红线已覆盖超额付款，暂无必要扩增。",
+      "PaymentPolicy 的变更建议绑定独立治理角色（如资金主管/财务总监）而非泛化内部岗位，以固化 SoD；现有材料未显示被利用，故不构成返工缺陷。"
+    ],
+    "praised_strengths": [
+      "核心 P2P 闭环清晰：采购订单、收货、供应商发票、三单匹配、审批、付款，状态机终态明确。",
+      "两条业务红线 inv_no_overpayment 与 inv_payment_requires_paid_invoice 锚定资损关键约束，frau_03 与 regu_03 均通过且治理拒绝生效。",
+      "Buyer、ApClerk、PaymentOfficer 三角色分离，外部银行/税务未内化为实体，符合纯 PIM 与 SoD 常识。",
+      "红队四个攻击均 exploited=false，未出现未拦截资损；相关 holdout 场景的资损/合规阻断目标已达成。"
+    ],
+    "rationale": "四个红队攻击均未形成 exploited=true 的资损突破；frau_03、regu_03 两个相关 holdout 均通过，显示超额付款、重复清账、无验收付款等关键风险被治理拦截。cons_03 与 temp_03 的 under_specified 主要落在关账/银行清算等非本 P2P 核心闭环的上下文，不构成本体致命欠表达。未发现 P0 或 P1 级行业常识硬伤，核心业务闭环及逆向控制可承受，故予签署放行。"
+  },
+  "token_usage": {
+    "prompt_tokens": 262667,
+    "completion_tokens": 300682,
+    "calls": 54
+  },
+  "notes": [
+    "本次使用 quick 快速实验档封存考卷，正式入库请以 --exam-profile release 运行",
+    "封存考卷通过率为 50%（统一硬门槛 ≥90%）；未过考题已归档至 known_extension_points.md，严禁针对原考卷回头修补",
+    "未在 1 轮内收敛，按单包零人工原则自动降级签发 QUICK_EXPERIMENT"
+  ]
+}

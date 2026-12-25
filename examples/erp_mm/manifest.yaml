@@ -1,0 +1,29 @@
+archetype_slug: erp_mm
+industry_name: "企业物料管理、采购与三单校验（ERP MM）"
+version: 1.0.0
+jurisdiction: 中国企业内控采购规范、合同法与标准供应链会计准则；SAP S/4HANA MM-PUR/IM/IV三单勾稽与容差红线；人民币记账与增值税发票查验；本模块独立命名为mm_procurement，业务对象、服务、岗位与红线统一使用Mm前缀。
+operating_model: "单一原型：中国境内中大型制造或流通企业，单一法人、单采购组织、多分仓，人民币记账，一般纳税人；B2B/G2B采购到付款。流程为采购申请PR转采购订单PO、收货过账MIGO、供应商发票三单校验MIRO、GR/IR清减与PPV核算、付款申请；MmPolicy配置数量与价格容差及MAP或标准价政策；大额PO与超容差发票触发外部采购总监审批WorkItem；供应商冻结拦截下单、收货与发票校验；分仓库存非负红线。"
+primary_domain_focus: "当前聚焦采购订单执行与三单校验主自治域（mm_procurement），核心实体控制在11个；供应商主数据与准入冻结域、仓库库存台账与计价域、采购例外审批与供应商对账域仅通过引用ID和契约弱耦合，不同步展开实体设计。"
+domain_entry: domain/erp_mm_domain.py
+source_sha256: d61e0596ba5041a8caa7bb8a6b04b6b84b898f00ff5a09cc8c48c70f1f5e68d9
+recommended_l0_patterns:
+  - "double-entry-ledger"
+  - "commitment-exchange"
+  - "policy-governance"
+  - "credential-lifecycle"
+  - "ticket-dispatch-sla"
+external_service_contracts:
+  - "[ServiceInterface] 供应商EDI与ASN接口：接收PO、发货通知ASN与电子发票，仅传业务凭证号，不传微信或ERP同步影子状态。"
+  - "[ServiceInterface] 税务发票查验平台：按发票代码、号码、金额与税额查验真伪及作废状态。"
+  - "[ServiceInterface] 财务应付与总账接口：推送GR/IR清减、PPV、应付凭证与付款申请，返回会计凭证号。"
+  - "[ServiceInterface] 银企直连与支付网关：接收付款指令并回传银行回单；本域不执行银行清算。"
+  - "[ServiceInterface] WMS与条码收货设备：上传收货数量、批次与差异；本域生成MIGO收货凭证。"
+  - "[ServiceInterface] 企业征信与工商接口：校验供应商主体存续、黑名单与年审状态。"
+external_agent_contracts:
+  - "[AgentInterface] 外部采购总监审批终端：接收大额PO与超容差特批WorkItem，批准、驳回或转例外，需身份与意见留痕。"
+  - "[AgentInterface] 供应商对账查询台：供应商联系人查看PO、收货、发票与付款状态并提交对账争议，不直接改账。"
+  - "[AgentInterface] 仓库收货员移动终端：确认收货、退货与调拨数量及差异，不能修改单价或发票。"
+  - "[AgentInterface] 采购员工作台：创建PR、转PO与选择供应商，不能审批自己提交的大额PO。"
+  - "[AgentInterface] 财务应付会计工作台：执行MIRO三单校验与GR/IR清账，不能修改PO单价。"
+  - "[AgentInterface] 供应商管理员工作台：执行供应商准入、冻结与解冻，不能下单或收货。"
+  - "[AgentInterface] 内控审计只读终端：查看凭证链与SoD冲突，不修改业务数据。"
