@@ -1091,3 +1091,44 @@ def test_oo_distill_workflow_script_syntax_and_hardening_contracts(tmp_path: Pat
     assert "and not actual_changed_files" in src
     assert '"--workers"' in src
     assert "stage_b_digest" in src
+
+
+def test_distill_prompts_have_no_bidding_contamination_and_guard_catches_leaked_templates() -> None:
+    """Distillation prompts must remain domain-agnostic and catch TenderProject/SealedBid leaks in non-bidding domains."""
+    from openontology import Entity, Ontology, Service, field
+    from openontology.distill.compiler import (
+        OPENONTOLOGY_V4_DSL_SPEC,
+        check_domain_template_contamination,
+    )
+
+    for forbidden in ("TenderProject", "TenderService", "SealedBid", "BidBondLedger", "BiddingPolicy"):
+        assert forbidden not in OPENONTOLOGY_V4_DSL_SPEC, f"Prompt leaked {forbidden}"
+    compiler_src = Path("openontology/distill/compiler.py").read_text(encoding="utf-8")
+    probes_src = Path("openontology/distill/probes.py").read_text(encoding="utf-8")
+    adv_src = Path("openontology/distill/adversarial.py").read_text(encoding="utf-8")
+    assert "create_*`/`submit_*`/`open_*`/`score_*`/`award`/`refund`/`forfeit`" not in compiler_src
+    assert "$BiddingPolicy[0]" not in adv_src
+    assert "串标" not in probes_src
+
+    fake_onto = Ontology("erp_fi_co")
+
+    @fake_onto.entity(kind="master")
+    class TenderProject(Entity):
+        pid: str = field(primary_key=True)
+
+    @fake_onto.service
+    class TenderService(Service):
+        pass
+
+    leaked = check_domain_template_contamination(
+        IndustrySpec(slug="erp_fi_co", industry_name="企业财务总账", description="FI/CO 统一日记账"),
+        fake_onto,
+    )
+    assert len(leaked) == 1 and leaked[0]["gate"] == "Gate_Distill_Domain_Template_Contamination"
+
+    # Legitimate bidding domain is still allowed!
+    allowed = check_domain_template_contamination(
+        IndustrySpec(slug="public_bidding", industry_name="政府采购招投标", description="公开招标"),
+        fake_onto,
+    )
+    assert allowed == []

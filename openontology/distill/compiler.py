@@ -60,21 +60,21 @@ OPENONTOLOGY_V4_DSL_SPEC = """
 
 2. 声明本体与模块（支持单文件导出一个顶级 Ontology 变量，如 `onto = Ontology("<slug>", description="...")`）：
    - 推荐用 `@onto.entity(kind="master" | "document" | "ledger")` 显式标注实体原型：
-     - `master`：主数据档案、Policy 参数实体、标的项目主档
-     - `document`：核心交易单据/投标单/开标记录/评标决议/质疑单
-     - `ledger`：资金/保证金/库存/额度台账（**注意：任何 `kind="ledger"` 实体都必须被至少一条直接写明该实体类名的 `@onto.invariant` 引用守护！**）
-   - 若涉及暗标/密投等状态依赖可见性，**采用 M1「作用域密文信封 + 解封销毁（Shred-on-Declassify）」模式**：
-     - 密封期写入 `Sealed...` 实体，仅设机构级 `agency_org: str = field(default="...", rls_tag=True)`（**严禁把单家投标人 `submitter_org` 设为 `rls_tag=True`**，否则开标主持人跨投标人查询 `tx.query(SealedBid)` 会被 RLS 挡空！），并把投标人与报价打包进单个作用域脱敏字段 `sealed_payload: str | None = field(default=None, nullable=True, masked=True)`（如 `f"SEALED::{proj.id}::{org}::{quote}"`），严禁对 `masked=True` 字段设置 `index=True`！
-     - 截止/开标后由受控 `Service.@op` 原子解封写入公开 `Opened...` / `Published...` 实体，并**立刻将原 `Sealed...` 的 `sealed_payload = None` 销毁密文**（避免内核反外泄引擎误伤后续对外公示台的中标单位名称与公开报价）！
+     - `master`：主数据档案、Policy 参数实体、业务对象主档（如科目/物料/客户/供应商/设备/BOM）
+     - `document`：核心交易单据/业务凭证/申请审批单/履约单/质检单/争议单
+     - `ledger`：资金/库存/额度/余额/成本台账（**注意：任何 `kind="ledger"` 实体都必须被至少一条直接写明该实体类名的 `@onto.invariant` 引用守护！**）
+   - 仅当当前目标行业**真实存在**密封报价/暗箱保密等状态依赖可见性需求时，才使用 M1「作用域密文信封 + 解封销毁（Shred-on-Declassify）」模式（普通会计、采购、销售、制造等无暗标需求的行业**切勿凭空造 `Sealed*`/`Opened*` 实体**！）：
+     - 密封期写入密文实体，仅设机构级 `org_scope: str = field(default="...", rls_tag=True)`，并把敏感内容打包进单个 `masked=True` 字段，严禁对 `masked=True` 字段设置 `index=True`！
+     - 解封后由受控 `Service.@op` 原子写入公开实体，并立刻清空原密文字段（`= None`）。
    - 严禁对 `masked=True` 字段设置 `index=True`（Gate 5 禁止脱敏字段索引）！
    - 严禁出现任何遗留同步字段名：`external_id`, `external_doc_no`, `sync_status`, `sync_revision`, `*_sync_status`！
 
 3. 字段、时间与状态机规范：
    - 主键：`id_field: str = field(primary_key=True, auto_generate=True, id_prefix="XXX-", description="...")`
-   - 外键：`proj_id: Ref[TenderProject] = field(description="...")`（前向引用用 `Ref["Target"]`）
+   - 外键：`doc_id: Ref[MainDoc] = field(description="...")`（前向引用用 `Ref["Target"]`）
    - 金额一律用 `Decimal`（`default=Decimal("0.00")`），严禁用 `float` 记钱！
    - **时间字段确定性铁律（严防虚拟时钟与预演 TOCTOU 失配）**：
-     - 自动记录时间字段（如 `effective_from`、`created_at`、`opened_at`）声明为 `datetime | None = field(default=None, nullable=True, description="...")` 并在 `@op` 内用 `_as_utc(tx.now)` 赋值，**严禁在实体字段上写 `default_factory=lambda: datetime.now(timezone.utc)`**！
+     - 自动记录时间字段（如 `effective_from`、`created_at`、`posted_at`）声明为 `datetime | None = field(default=None, nullable=True, description="...")` 并在 `@op` 内用 `_as_utc(tx.now)` 赋值，**严禁在实体字段上写 `default_factory=lambda: datetime.now(timezone.utc)`**！
      - 业务截止/排期时间比较一律先经 `_as_utc(dt)` 归一化（`dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)`），避免前端表单传入本地时间时抛出 naive/aware `TypeError`。
    - 任何带 FSM 的实体必须声明：
      `__transitions__: ClassVar[dict[str, tuple[str, ...]]] = { ... }`
@@ -83,30 +83,30 @@ OPENONTOLOGY_V4_DSL_SPEC = """
    - **FSM 活性与可达性硬门禁（极其重要！）**：
      - 每个声明在 `__transitions__` 里的状态都必须至少有一条路径能到达终态 `()`（零死胡同/纯循环陷阱）！
      - **每一个作为转移目标的 `dst` 状态，都必须在某个 `@action` 或 `Service.@op` 代码体里存在字面量 `.status = "<dst>"` 赋值**（否则触发 `FSM_Edge_Reachability` 告警）！
-     - 必须包含真实的逆向/取消/流标/退回/废标路径，不能只有单向快乐链。
+     - 必须包含真实的逆向/取消/退回/红字冲销/冻结/拒收路径，不能只有单向快乐链。
 
 4. Service / Role / Action / Interface / WorkItem 规范：
-   - `ServiceInterface`：外部确定性机器系统（如银行托管网关），方法用 `@op(readonly=True|False, description="...")`，**所有参数均用 `Annotated[T, field(description="中文业务名")]` 标注中文**（避免外发指令预演暴露英文参数名），**定义类后必须在模块顶层显式调用 `onto.use(BankEscrowApi)` 注册！**事务内通过 `tx.emit_service_call(BankEscrowApi, "op_name", params={...}, idempotency_key=..., dead_letter_role="...")` 异步发件箱调用（**严禁向 ServiceInterface 派发 WorkItem！**）。
-   - `AgentInterface`：外部人类/组织终端（如外部评标专家、纪检复核员），方法用裸 `@skill()`（**注意：`@skill()` 严禁传 `description=...` 参数，说明写在方法 docstring 中！**），**定义类后必须在模块顶层显式调用 `onto.use(SupervisorTerminal, trust="organ")` 或 `trust="counterparty"` 注册，否则 Gate 7 会报 `undeclared target`！****严禁把外部 AgentInterface 放进内部非 WorkItem 的 `@action(roles=...)` 里！** 必须通过 `WorkItem` 子类（带 `__result_model__: ClassVar[type[Value]] = ...` 且务必用**裸 `@onto.entity` 装饰器注册，严禁给 WorkItem 子类传 `kind=...`！**）协作，终态回执由内部 `Role` 调 `Service.@op` 消费。
+   - `ServiceInterface`：外部确定性机器系统（如银行清算、税控、设备检测接口），方法用 `@op(readonly=True|False, description="...")`，**所有参数均用 `Annotated[T, field(description="中文业务名")]` 标注中文**（避免外发指令预演暴露英文参数名），**定义类后必须在模块顶层显式调用 `onto.use(ExternalApi)` 注册！**事务内通过 `tx.emit_service_call(ExternalApi, "op_name", params={...}, idempotency_key=..., dead_letter_role="...")` 异步发件箱调用（**严禁向 ServiceInterface 派发 WorkItem！**）。
+   - `AgentInterface`：外部人类/组织终端（如外部审批总监、质检官、独立审计员），方法用裸 `@skill()`（**注意：`@skill()` 严禁传 `description=...` 参数，说明写在方法 docstring 中！**），**定义类后必须在模块顶层显式调用 `onto.use(SupervisorTerminal, trust="organ")` 或 `trust="counterparty"` 注册，否则 Gate 7 会报 `undeclared target`！****严禁把外部 AgentInterface 放进内部非 WorkItem 的 `@action(roles=...)` 里！** 必须通过 `WorkItem` 子类（带 `__result_model__: ClassVar[type[Value]] = ...` 且务必用**裸 `@onto.entity` 装饰器注册，严禁给 WorkItem 子类传 `kind=...`！**）协作，终态回执由内部 `Role` 调 `Service.@op` 消费。
    - **WorkItem 完整路由与个人实名绑定铁律**：
      - 每次实例化任何 `WorkItem` 子类（`tx.add(MyWorkItem(...))`）**必须显式传入 `item_id=tx.generate_id(MyWorkItem)`、`from_role=tx.actor.role`、`to_target="<目标Role或Organ>"`、`reply_role="<回执接收Role>"`、`operation="<技能或协作动作名>"`、`summary="中文摘要"` 以及纯中文键 `payload={...}`**（严禁裸建无 `to_target`/`summary` 的孤儿待办！）；
-     - 凡涉及个人实名问责（如专家回避声明、指定复核人）必须显式传入 `assignee_actor_id` 参数定向派发，禁止无主广播给他人误认领；
-     - 当上游质疑/审批单据在内部闭环结案时，同步将关联的复核 `WorkItem` 推进至 `COMPLETED`（零僵尸 `OPEN` 待办）。
+     - 凡涉及个人实名问责（如指定审批人、质检官、利益回避声明）必须显式传入 `assignee_actor_id` 参数定向派发，禁止无主广播给他人误认领；
+     - 当上游审批/复核单据在内部闭环结案时，同步将关联的复核 `WorkItem` 推进至 `COMPLETED`（零僵尸 `OPEN` 待办）。
    - `@onto.service` 装饰 `class XxxService(Service):`（**注意：`@onto.service` 无任何参数，禁止写 `@onto.service(description=...)`，服务说明写在类 docstring 里！**），方法用 `@op(readonly=False, roles=(...))`（入参首参 `self, tx: TxContext, *, ...`）或 `@op(readonly=True, roles=(...))`（入参首参 `self, ctx: ReadContext, *, ...`）。
-   - **对外公开只读门户（如涉及政务/国企公开透明）**：可声明 `class PublicPortal(Service): public: ClassVar[bool] = True` 提供只读公开查询，严禁泄露草稿或未解封暗标，且入参/出参只用基本类型或 `dict`（不得暴露内部 `Entity` / `Ref`）。
+   - **对外公开只读门户（如涉及对外查验/公示/客户对账）**：可声明 `class PublicPortal(Service): public: ClassVar[bool] = True` 提供只读公开查询，严禁泄露草稿或脱敏机密明文，且入参/出参只用基本类型或 `dict`（不得暴露内部 `Entity` / `Ref`）。
    - **空库可达创建硬铁律（极关键！）**：每一个核心主数据/政策/单据/台账实体，都必须至少有一个 `Service.@op` 或 `@onto.action` 通过 `tx.add(EntityCls(...))` 创建实例，确保系统可以从**完全空白的数据库**走完整个端到端业务闭环！
    - 注意：`TxContext` 支持 `tx.get(Cls, pk)`、`tx.require(Cls, pk)`、`tx.query(Cls, **filters)`、`tx.add(obj)`、`tx.delete(*objs)`、`tx.generate_id(Cls)`、`tx.now`、`tx.actor`、`tx.emit_service_call(...)`。`ReadContext` 支持 `ctx.get(Cls, pk)`、`ctx.query(Cls, **filters)`、`ctx.now`、`ctx.actor`。
    - `@onto.role` 装饰 `class XxxRole(Role):`，声明 `allowed_actions: ClassVar[tuple[str, ...]] = (...)`（**仅列写操作动作名，勿列 `readonly=True` 查询，且必须严格匹配真实声明的动作名**！）和 `can_delegate_to: ClassVar[tuple[str, ...]] = (...)`。
    - **SOP 可读性铁律**：每个 Role 必须声明 `@sop(trigger="<中文岗位操作指引标题>")`（**严禁裸写 `@sop` 暴露英文函数名 `guide`**），并把完整的分步中文操作指引与职责红线写在方法 docstring 中！
-   - 每个非公开写 `@action` / `@op` 都必须显式声明 `roles=(...)` 且严守**二道防线职责分离（SoD）**：合规/审计/风控岗不得兼办一线业务制单、打分或直接授标/拨付。
+   - 每个非公开写 `@action` / `@op` 都必须显式声明 `roles=(...)` 且严守**二道防线职责分离（SoD）**：合规/审计/风控/质检岗不得兼办一线业务制单或直接放行拨付。
    - **M0 表单与按钮排版铁律**：
-     - 凡引用已有实体的参数一律使用 `Annotated[Ref[Entity], field(description="中文名")]` 或按业务阶段预过滤 `Annotated[Ref.where(Entity, status="..."), field(description="中文名")]`（严禁裸用 `proj_id: str` 导致 M0 界面失去下拉选择器！）；
+     - 凡引用已有实体的参数一律使用 `Annotated[Ref[Entity], field(description="中文名")]` 或按业务阶段预过滤 `Annotated[Ref.where(Entity, status="..."), field(description="中文名")]`（严禁裸用 `doc_id: str` 导致 M0 界面失去下拉选择器！）；
      - 每个 `@op` docstring 的冒号 `：` 之前写成简短完整的 6～14 字中文动宾短语（**冒号前严禁出现未闭合括号 `（`**），确保 M0 卡片标题、面包屑和快捷按钮永不截断；
      - 返回值必须可 JSON 序列化（`dict` / `Value` / `str` / `None`）。
    - **法定政策红线真校验铁律（禁止装饰性字段！）**：
-     - 凡在 `Policy` 参数实体上声明的法定门槛/人数/奇偶/限额（如最低投标人家数、评委会最少人数与单数要求、审批限额），**必须在下游决策/审批/公示/授标 `@op` 中真实执行强校验**，严禁只存表不拦截；
-     - 凡存在多候选人/多标的评审后定标或审批的场景，必须校验**全部未淘汰的有效候选人均已完成评审/评分**，严禁漏评即定标；
-     - 凡专家/审核人如实申报利害关系命中或拒单退回，必须立即剥夺其本项目评分/审批资格并将其剔除出有效法定人数。
+     - 凡在 `Policy` 参数实体上声明的法定门槛/容差/限额/开关（如审批阈值、容差率、信用上限、强制质检开关），**必须在下游决策/审批/过账 `@op` 中真实执行强校验**，严禁只存表不拦截；
+     - 凡存在前置核验/质检/多人会签门槛的业务，必须校验全部必要前置环节已完成，严禁跳过放行；
+     - 凡审批人/审核人拒单退回或触发利益回避，必须阻断放行并保留完整审计追踪。
    - **严禁在 `WorkItem` 子类中重新声明 `status` 字段或覆盖 `__transitions__`**（`WorkItem` 基类已内置 `item_id` 主键与 `OPEN -> IN_PROGRESS -> COMPLETED|REJECTED|CANCELLED` 状态机；**注意：WorkItem 主键永远叫 `item_id` 而不是 `id`！创建时传 `item_id=tx.generate_id(MyWorkItem)`，访问时用 `wi.item_id`！**）。
    - **严禁使用 `tx.actor.role` 以外的伪造属性**；`tx.actor` 只有 `actor_id`, `role`, `rls_tags`, `unmasked` 四个字段。
    - **重要避坑**：`@onto.invariant` 函数签名必须是 `def inv_name(ctx: ReadContext) -> None:`，检查不通过时抛出 `InvariantError("中文说明", code="UPPER_CODE")`；且对 `kind="ledger"` 的台账守恒检查，请在直接装饰的 `@onto.invariant` 中显式写出 `ctx.query(YourLedgerClass)` 以便静态门禁确认该台账已被红线守护！
@@ -561,6 +561,33 @@ def apply_code_edits(source: str, edits: Sequence[_CodeEdit]) -> tuple[str, list
     return updated, []
 
 
+_OFF_DOMAIN_STEMS = ("tender", "sealedbid", "openedbid", "bidbond", "biddeposit", "biddingpolicy")
+
+
+def _is_bidding_domain(spec: IndustrySpec) -> bool:
+    hay = f"{spec.slug} {spec.industry_name} {spec.description}".lower()
+    return any(tok in hay for tok in ("bid", "tender", "auction", "招投标", "招标", "投标", "竞拍"))
+
+
+def check_domain_template_contamination(spec: IndustrySpec, onto: Any) -> list[dict[str, str]]:
+    """Reject cross-domain boilerplate contamination leaking into non-bidding domains."""
+    if _is_bidding_domain(spec):
+        return []
+    declared = sorted(set(onto.entities.keys()) | set(onto.services.keys()))
+    leaked = [name for name in declared if any(stem in name.lower() for stem in _OFF_DOMAIN_STEMS)]
+    if not leaked:
+        return []
+    return [
+        {
+            "gate": "Gate_Distill_Domain_Template_Contamination",
+            "detail": (
+                f"目标行业为 {spec.industry_name!r} (slug={spec.slug!r})，但生成的代码混入了无关的招投标模板符号 {leaked}！"
+                "必须彻底删除无关模板实体/服务，100% 围绕目标行业自身的核心主数据、单据、台账与服务重新建模。"
+            ),
+        }
+    ]
+
+
 class PimCompiler:
     """Stage 2B compiler: synthesizes, patches, MDL-compresses, and gate-heals Pure PIM Python code."""
 
@@ -581,27 +608,51 @@ class PimCompiler:
             "你是 OpenOntology v4 顶尖领域建模编译专家。请输出一份完整、可直接运行、100% 通过全部确定性门禁的纯 PIM Python 模块。\n"
             f"{OPENONTOLOGY_V4_DSL_SPEC}\n"
             "额外工程质量硬要求：\n"
-            "1. 【严控篇幅防 8K Token 截断！】总代码必须精炼控制在 280~380 行以内！方法参数直接用简洁类型签名（如 `proj_id: str, amount: Decimal`），无需给每个参数套冗长的 `Annotated[..., Field(description=...)]`，保留清晰的一行 docstring 即可！\n"
-            "2. 精准高内聚结构：6~8 个核心实体（1 个 Policy 参数实体 + 1 个主数据/项目实体 + 2 个暗标分离实体 Sealed/Opened + 1 个 `kind='ledger'` 保证金台账 + 1 个评分/评审实体 + 1~2 个裸 `@onto.entity` 的 WorkItem 子类），3~4 个内部 Role（带简明 `@sop`），2 个核心 Service（含全套 `create_*`/`submit_*`/`open_*`/`score_*`/`award`/`refund`/`forfeit` 动作），1~2 个 `ServiceInterface` + 1~2 个 `AgentInterface`（全部 `onto.use(...)` 注册）。\n"
-            "3. 严格落实三元规则分类结果：hard_symbolic -> @invariant/FSM/masked/rls_tag；policy_entity -> 可配置 Policy 实体（含 create_policy 与 update_threshold，核心 Service 读取该 Policy！）；connectionist_sop -> Role @sop + WorkItem。\n"
-            "4. 若存在暗标/密投需求，务必使用 M1 两实体分离法（密封实体的归属字段设 rls_tag=True、报价设 masked=True 且不加 index=True；开标服务原子生成公开实体）。\n"
-            "5. 每个非 WorkItem 实体都必须有至少一个 `Service.@op` 通过 `tx.add(...)` 创建实例，保证从空库即可跑通全链路与逆向流标/退还/没收/投诉暂停边。\n"
+            "1. 【100% 忠实于当前目标行业（最高红线！）】：所有实体、台账、单据、岗位、服务、动作与不变量必须 100% 源于当前目标行业规格、语境坍缩规划与分类规则！**严禁照抄任何与目标行业无关的招投标/暗标/保证金样板实体或服务！**\n"
+            "2. 【严控篇幅防 8K Token 截断！】总代码精炼控制在 280~420 行以内，保留清晰的一行中文 docstring 即可；同时保证结构高内聚：约 6~12 个属于目标行业自身的核心实体（1 个 Policy 参数实体 + 2~4 个主数据实体 + 2~4 个核心业务单据实体 + 1~2 个 `kind='ledger'` 守恒台账实体 + 1~2 个裸 `@onto.entity` 的 WorkItem 协作待办子类），3~5 个贴合目标行业的内部 Role（带明确中文 `@sop(trigger=...)`），1~2 个核心写 Service + 可选 1 个对外公开只读门户 Service，1~2 个 `ServiceInterface` + 1~2 个 `AgentInterface`（全部 `onto.use(...)` 注册）。\n"
+            "3. 严格落实三元规则分类结果：hard_symbolic -> @invariant/FSM/masked/rls_tag；policy_entity -> 可配置 Policy 实体（含建档与阈值调整，核心 Service 真实读取并强校验该 Policy！）；connectionist_sop -> Role @sop + WorkItem。\n"
+            "4. 若目标行业声明了命名空间前缀或模块名（如 Fi/Co/Fa、Mm、Sd、Pp/Qm），务必严格遵守以便后续跨模块 `extends` 菱形总装零撞名。\n"
+            "5. 每个非 WorkItem 实体都必须有至少一个 `Service.@op` 通过 `tx.add(...)` 创建实例，保证从空库即可跑通全链路与目标行业自身的逆向/冲销/退回/冻结/作废边。\n"
             "6. 只输出完整 Python 代码（放在 ```python ... ``` 中），严禁省略方法体或中途截断。"
         )
         rules_json = json.dumps([r.model_dump() for r in classified_rules], ensure_ascii=False, indent=2)
         scen_json = json.dumps([s.model_dump() for s in train_scenarios], ensure_ascii=False, indent=2)
-        user = (
+        base_user = (
             f"目标行业：{spec.industry_name}（slug={spec.slug}）\n"
+            f"行业范围描述：{spec.description}\n"
             f"语境坍缩规划：\n{plan.model_dump_json(indent=2)}\n\n"
             f"经三元分类器裁决的规则清单（必须全部忠实落盘）：\n{rules_json}\n\n"
             f"建模训练集场景（用于指导完整动作与逆向路径设计）：\n{scen_json}\n\n"
             f"请生成完整的纯 PIM 模块（顶级 Ontology 变量名请用 `{spec.slug}`）。"
         )
-        raw = self.router.complete_text("generator", system=system, user=user, temperature=0.25, max_tokens=8192)
-        code = extract_python_code(raw)
         output_file.parent.mkdir(parents=True, exist_ok=True)
-        output_file.write_text(code, encoding="utf-8")
-        return self.heal_until_green(output_file, max_attempts=max_heal_attempts)
+        last_snap: GateCheckSnapshot | None = None
+        extra_guard = ""
+        for gen_try in range(2):
+            user = base_user if not extra_guard else f"{base_user}\n\n【严重纠偏（上次生成被拒）】：\n{extra_guard}"
+            raw = self.router.complete_text("generator", system=system, user=user, temperature=0.25, max_tokens=8192)
+            code = extract_python_code(raw)
+            output_file.write_text(code, encoding="utf-8")
+            snap = self.heal_until_green(output_file, max_attempts=max_heal_attempts)
+            last_snap = snap
+            if snap.passed:
+                try:
+                    mod = load_fresh_runtime_module(str(output_file))
+                    onto = find_ontology_in_module(mod)
+                    contam = check_domain_template_contamination(spec, onto)
+                except Exception:
+                    contam = []
+                if not contam:
+                    return snap
+                extra_guard = "\n".join(c["detail"] for c in contam)
+                last_snap = snap.model_copy(
+                    update={"passed": False, "pim_gate_ok": False, "pim_violations": list(snap.pim_violations) + contam}
+                )
+                print(f"[distill:compile] {extra_guard} — regenerating clean module (attempt {gen_try + 2}/2)...", flush=True)
+                continue
+            return snap
+        assert last_snap is not None
+        return last_snap
 
     def patch_and_compress(
         self,
