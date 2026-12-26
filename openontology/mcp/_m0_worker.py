@@ -1049,13 +1049,47 @@ class M0SessionWorker:
                         "lot_released",
                         "signed",
                         "paid",
+                        "completed",
+                        "fulfilled",
+                        "delivered",
+                        "available",
                     }
                 )
+                _actionable_pending_tokens = frozenset(
+                    {
+                        "open",
+                        "pending",
+                        "draft",
+                        "in_progress",
+                        "submitted",
+                        "waiting",
+                        "review",
+                        "pending_approval",
+                        "pending_review",
+                        "dispatched",
+                        "assigned",
+                        "new",
+                        "unpaid",
+                        "requested",
+                        "created",
+                        "queued",
+                        "preparing",
+                    }
+                )
+                entity_kind = self.runtime.ontology.resolve_entity_kind(ename)
                 cand_states = [
                     s
                     for s in transitions
                     if transitions.get(s) and str(s).lower() not in _steady_non_pending
                 ]
+                if entity_kind == "master":
+                    # Master-data catalog records should not flood pending alerts with normal operational states
+                    cand_states = [
+                        s
+                        for s in cand_states
+                        if str(s).lower() in _actionable_pending_tokens
+                        or str(st_lbl_map.get(s) or "").startswith(("待", "未", "草稿", "审核", "审批"))
+                    ]
                 picked = [s for s in init_states if s in cand_states] + [s for s in cand_states if s not in init_states]
                 for wf_st in picked:
                     try:
@@ -1064,7 +1098,23 @@ class M0SessionWorker:
                     except Exception:
                         p_cnt = 0
                     if p_cnt > 0:
-                        pending_summary.append({"entity": ename, "entity_label": entity_labels_map.get(ename) or ename, "status_field": st_field, "status": wf_st, "status_label": str(st_lbl_map.get(wf_st) or ""), "count": p_cnt})
+                        st_lbl_zh = str(st_lbl_map.get(wf_st) or "")
+                        st_low = str(wf_st).lower()
+                        is_actionable_pending = bool(
+                            st_low in _actionable_pending_tokens
+                            or st_lbl_zh.startswith(("待", "未", "草稿", "审核", "审批", "处理中", "已派", "已提", "已受", "异常", "挂起"))
+                        )
+                        pending_summary.append(
+                            {
+                                "entity": ename,
+                                "entity_label": entity_labels_map.get(ename) or ename,
+                                "status_field": st_field,
+                                "status": wf_st,
+                                "status_label": st_lbl_zh,
+                                "count": p_cnt,
+                                "is_pending": is_actionable_pending,
+                            }
+                        )
 
         flat_field_labels = self._all_flat_field_labels()
 

@@ -63,12 +63,15 @@ WORKBENCH_HOST_HTML = """<!doctype html>
   }
   .tab-btn.active { background: rgba(9,105,218,0.14); border-color: var(--accent); font-weight: 700; }
   .spacer { margin-left: auto; }
-  .layout { max-width: 1380px; margin: 14px auto; padding: 0 14px 40px; display: flex; flex-direction: column; gap: 12px; }
-  .card-host { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px; }
+  .layout { width: 100%; max-width: min(1680px, 98vw); margin: 10px auto; padding: 0 12px 32px; display: flex; flex-direction: column; gap: 10px; }
+  .card-host { width: 100%; min-width: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px; }
   iframe { width: 100%; min-height: 540px; border: none; display: block; background: transparent; }
-  .chat-log { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
-  .chat-log-title { font-size: 11.5px; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
-  .chat-msg { padding: 6px 8px; border-radius: 6px; background: rgba(9,105,218,0.08); margin-top: 4px; font-size: 12px; }
+  details.chat-log { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+  details.chat-log summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; font-size: 12px; font-weight: 600; color: var(--muted); user-select: none; }
+  details.chat-log summary::-webkit-details-marker { display: none; }
+  .chat-log-clear { margin-left: auto; border: 1px solid var(--border); background: transparent; color: var(--muted); padding: 2px 8px; border-radius: 5px; cursor: pointer; font-size: 11px; }
+  .chat-log-clear:hover { color: var(--text); border-color: var(--accent); }
+  .chat-msg { padding: 6px 8px; border-radius: 6px; background: rgba(9,105,218,0.08); margin-top: 6px; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -80,22 +83,49 @@ WORKBENCH_HOST_HTML = """<!doctype html>
   </div>
   <div class="layout">
     <div class="card-host"><iframe id="mcp-app-frame" src="/app.html" scrolling="no"></iframe></div>
-    <div class="chat-log">
-      <div class="chat-log-title">卡片同步到对话的消息记录</div>
-      <div id="chat-messages"><span style="color:var(--muted)">暂无同步消息</span></div>
-    </div>
+    <details class="chat-log" id="chat-log-box">
+      <summary>
+        <span id="chat-log-title">💬 卡片同步到对话的消息记录（0）</span>
+        <button id="chat-log-clear" class="chat-log-clear" type="button">清空记录</button>
+      </summary>
+      <div id="chat-messages" style="margin-top:6px;"><span style="color:var(--muted)">暂无同步消息</span></div>
+    </details>
   </div>
 <script>
 const SCENARIOS = __SCENARIOS_JSON__;
 const CSRF_TOKEN = __CSRF_TOKEN_JSON__;
 const TARGET_ORIGIN = window.location.origin;
+const IS_DEBUG = /[?&]debug=1(?:&|$)/.test(window.location.search);
 let currentTheme = "light";
 let currentScenarioKey = Object.keys(SCENARIOS)[0];
 let appInitialized = false;
 const frame = document.getElementById("mcp-app-frame");
 const tabsEl = document.getElementById("scenario-tabs");
+const chatBox = document.getElementById("chat-log-box");
+const chatTitle = document.getElementById("chat-log-title");
+const chatClearBtn = document.getElementById("chat-log-clear");
 const chatEl = document.getElementById("chat-messages");
 const themeBtn = document.getElementById("theme-toggle");
+let chatMsgCount = 0;
+
+if (chatBox && !IS_DEBUG) {
+  chatBox.style.display = "none";
+}
+
+function resetChatLog() {
+  chatMsgCount = 0;
+  chatEl.innerHTML = '<span style="color:var(--muted)">暂无同步消息</span>';
+  if (chatTitle) chatTitle.textContent = "💬 卡片同步到对话的消息记录（0）";
+  if (chatBox) chatBox.open = false;
+}
+
+if (chatClearBtn) {
+  chatClearBtn.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    resetChatLog();
+  });
+}
 
 function hostThemeVars(theme) {
   if (theme === "dark") {
@@ -130,7 +160,7 @@ function makeHostContext() {
   return {
     theme: currentTheme, styles: { variables: hostThemeVars(currentTheme) },
     platform: "web", displayMode: "inline", locale: "zh-CN", containerDimensions: { maxHeight: 10000 },
-    hideSessionBar: false
+    hideSessionBar: false, showDebugTools: IS_DEBUG
   };
 }
 
@@ -146,8 +176,10 @@ async function rpcCallTool(name, args) {
 }
 
 async function loadScenario(key) {
+  const changed = key !== currentScenarioKey;
   currentScenarioKey = key;
   renderTabs();
+  if (changed) resetChatLog();
   const sc = SCENARIOS[key];
   if (!sc || !appInitialized) return;
   frame.contentWindow.postMessage(
@@ -190,7 +222,7 @@ window.addEventListener("message", async (ev) => {
       result: {
         protocolVersion: (msg.params && msg.params.protocolVersion) || "2026-01-26",
         hostInfo: { name: "OpenOntology-Workbench", version: "1.0.0" },
-        hostCapabilities: { serverTools: {}, message: {} },
+        hostCapabilities: IS_DEBUG ? { serverTools: {}, message: {} } : { serverTools: {} },
         hostContext: makeHostContext()
       }
     }, TARGET_ORIGIN);
@@ -207,8 +239,8 @@ window.addEventListener("message", async (ev) => {
       const toolArgs = msg.params.arguments || {};
       if (toolArgs.session_id) {
         const matched = Object.values(SCENARIOS).find((sc) => sc.session_id === toolArgs.session_id);
-        if (matched && matched.key !== currentScenarioKey) { currentScenarioKey = matched.key; renderTabs(); }
-        else if (!matched && currentScenarioKey) { currentScenarioKey = ""; renderTabs(); }
+        if (matched && matched.key !== currentScenarioKey) { currentScenarioKey = matched.key; renderTabs(); resetChatLog(); }
+        else if (!matched && currentScenarioKey) { currentScenarioKey = ""; renderTabs(); resetChatLog(); }
       }
       const result = await rpcCallTool(msg.params.name, toolArgs);
       if (msg.params.name === "open_session") {
@@ -217,7 +249,10 @@ window.addEventListener("message", async (ev) => {
           const matchedNew = Object.values(SCENARIOS).find((sc) => sc.session_id === newSid);
           currentScenarioKey = matchedNew ? matchedNew.key : "";
           renderTabs();
+          resetChatLog();
         }
+      } else if (msg.params.name === "world_ops" && toolArgs.op === "reset_sandbox") {
+        resetChatLog();
       }
       frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result }, TARGET_ORIGIN);
     } catch (err) {
@@ -230,11 +265,14 @@ window.addEventListener("message", async (ev) => {
   if (msg.method === "ui/message") {
     const content = (msg.params && msg.params.content) || [];
     const txt = content.map((c) => c.text || "").join(" ").trim();
-    if (chatEl.textContent === "暂无同步消息") chatEl.innerHTML = "";
+    if (chatMsgCount === 0) chatEl.innerHTML = "";
+    chatMsgCount += 1;
     const div = document.createElement("div");
     div.className = "chat-msg";
     div.textContent = txt || "(空消息)";
     chatEl.appendChild(div);
+    if (chatTitle) chatTitle.textContent = `💬 卡片同步到对话的消息记录（${chatMsgCount}）`;
+    if (chatBox) chatBox.open = true;
     frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result: {} }, TARGET_ORIGIN);
     return;
   }

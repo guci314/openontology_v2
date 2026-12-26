@@ -288,11 +288,20 @@ def test_antigravity_plugin_bundle_manifest_and_skills() -> None:
     for key in ("builder", "fde", "m0"):
         assert mcp_cfg["mcpServers"][key]["args"] == ["-m", "openontology.mcp", key]
 
-    for skill_name in ("oo-builder", "oo-fde", "oo-run", "oo-team", "oo-distill"):
+    for skill_name in ("oo-builder", "oo-fde", "oo-run", "oo-team", "oo-distill", "oo-m2"):
         skill_file = PLUGIN_DIR / "skills" / skill_name / "SKILL.md"
         assert skill_file.is_file(), f"Missing {skill_file}"
         text = skill_file.read_text(encoding="utf-8")
         assert f"name: {skill_name}" in text
+
+    oo_m2_text = (PLUGIN_DIR / "skills" / "oo-m2" / "SKILL.md").read_text(encoding="utf-8")
+    assert "test_architecture_boundaries.py" in oo_m2_text
+    assert "m0_cards_app.html" in oo_m2_text and "dsh-openontology-m0" in oo_m2_text
+    assert "严禁触碰" in oo_m2_text and "行业特判" in oo_m2_text
+
+    oo_team_text = (PLUGIN_DIR / "skills" / "oo-team" / "SKILL.md").read_text(encoding="utf-8")
+    assert "M2 平台工程师" in oo_team_text and "oo-m2" in oo_team_text
+    assert "严禁" in oo_team_text and "混改 M2" in oo_team_text
 
     distill_wf = PLUGIN_DIR / "skills" / "oo-distill" / "scripts" / "distill_and_accept.py"
     assert distill_wf.is_file(), f"Missing workflow script {distill_wf}"
@@ -912,5 +921,213 @@ def build_runtime(brain_db_url: str = "sqlite:///:memory:", *, db_url: str | Non
         assert ("VoucherB", "OPEN") in statuses
         assert ("VoucherA", "POSTED") not in statuses
         assert ("VoucherB", "CLEARED") not in statuses
+    finally:
+        srv.session_manager.close_all()
+
+
+def test_r6_m2_reset_sandbox_live_guard_no_run_id_and_workbench_layout(tmp_path: Path) -> None:
+    """Verify world_ops(op='reset_sandbox') sandbox-only reset, hidden run_id subtitle & workbench host layout."""
+    from openontology.mcp.workbench_harness import WORKBENCH_HOST_HTML
+
+    # Workbench host widens layout, collapses chat sync log by default, and clears stale messages on scenario switch
+    assert "min(1680px, 98vw)" in WORKBENCH_HOST_HTML
+    assert '<details class="chat-log"' in WORKBENCH_HOST_HTML
+    assert "function resetChatLog()" in WORKBENCH_HOST_HTML
+
+    facility_rt = str(REPO_ROOT / "examples" / "facility" / "runtime" / "facility_runtime.py")
+    live_db = tmp_path / "fac_live.sqlite3"
+    srv = create_m0_mcp_server(allow_admin=True, session_store_path=tmp_path / "r6_sessions.json")
+    try:
+        # 1. Open live session and seed 1 baseline unit
+        live_res = srv.call_tool(
+            "open_session",
+            {
+                "runtime_module": facility_rt,
+                "role": "DispatcherRole",
+                "mode": "live",
+                "db_path": str(live_db),
+            },
+        )
+        assert live_res["ok"] is True
+        live_sid = live_res["data"]["session_id"]
+
+        reg_live = srv.call_tool(
+            "invoke_action",
+            {
+                "session_id": live_sid,
+                "action": "register_asset_unit",
+                "params": {"unit_code": "LIVE-01", "building": "主楼", "tenant_name": "正式租户"},
+            },
+        )
+        assert reg_live["ok"] is True
+        # Committed service card subtitle must NOT expose engineering run_xxx IDs to business users
+        assert "流水号" not in (reg_live["data"]["card"].get("subtitle") or "")
+
+        # Live session MUST reject reset_sandbox with RESET_SANDBOX_FORBIDDEN_IN_LIVE
+        bad_reset = srv.call_tool("world_ops", {"session_id": live_sid, "op": "reset_sandbox"})
+        assert bad_reset["ok"] is False
+        assert bad_reset["error"] == "RESET_SANDBOX_FORBIDDEN_IN_LIVE"
+
+        # 2. Open sandbox session + sibling mailbox sharing sandbox_dir
+        sb_res = srv.call_tool(
+            "open_session",
+            {
+                "runtime_module": facility_rt,
+                "role": "DispatcherRole",
+                "mode": "sandbox",
+                "db_path": str(live_db),
+            },
+        )
+        assert sb_res["ok"] is True
+        sb_sid = sb_res["data"]["session_id"]
+
+        mb_res = srv.call_tool(
+            "open_session",
+            {
+                "runtime_module": facility_rt,
+                "surface": "mailbox",
+                "role": "FieldTechnicianOrgan",
+                "actor_id": "organ:tech_wang",
+                "mode": "sandbox",
+                "db_path": str(live_db),
+                "sandbox_peer_session_id": sb_sid,
+            },
+        )
+        assert mb_res["ok"] is True
+        mb_sid = mb_res["data"]["session_id"]
+
+        # Mutate sandbox by adding a temporary sandbox-only unit
+        reg_sb = srv.call_tool(
+            "invoke_action",
+            {
+                "session_id": sb_sid,
+                "action": "register_asset_unit",
+                "params": {"unit_code": "SB-TEMP-99", "building": "演练楼", "tenant_name": "临时演练户"},
+            },
+        )
+        assert reg_sb["ok"] is True
+        q_before = srv.call_tool("query_objects", {"session_id": sb_sid, "entity": "AssetUnit", "view_mode": "table"})
+        codes_before = {r["unit_code"] for r in q_before["data"]["items"]}
+        assert {"LIVE-01", "SB-TEMP-99"}.issubset(codes_before)
+
+        # 3. Reset sandbox -> reverts sandbox DB to clean live snapshot, keeps sibling mailbox alive, live untouched
+        reset_res = srv.call_tool("world_ops", {"session_id": sb_sid, "op": "reset_sandbox", "ui_initiated": True})
+        assert reset_res["ok"] is True, reset_res
+        assert reset_res["data"]["reset"] is True
+        assert reset_res["data"]["peers_reset"] == 2
+        assert reset_res["data"]["card"]["card_type"] == "role"
+
+        q_after = srv.call_tool("query_objects", {"session_id": sb_sid, "entity": "AssetUnit", "view_mode": "table"})
+        codes_after = {r["unit_code"] for r in q_after["data"]["items"]}
+        assert "LIVE-01" in codes_after
+        assert "SB-TEMP-99" not in codes_after
+
+        # Sibling sandbox mailbox still responds cleanly after shared sandbox reset
+        mb_inbox = srv.call_tool("work_items", {"session_id": mb_sid, "op": "inbox"})
+        assert mb_inbox["ok"] is True
+    finally:
+        srv.session_manager.close_all()
+
+
+def test_r7_m2_ref_option_state_labels_master_pending_filter_and_standalone_debug_gate(tmp_path: Path) -> None:
+    """Verify Ref dropdown options surface __state_labels__ unless ref_where locks status,
+    master catalog operational states are excluded from pending_summary alerts, and standalone
+    workbench hides chat-sync noise unless ?debug=1.
+    """
+    from openontology.mcp.workbench_harness import WORKBENCH_HOST_HTML
+
+    assert "IS_DEBUG" in WORKBENCH_HOST_HTML
+    assert 'hostCapabilities: IS_DEBUG ? { serverTools: {}, message: {} } : { serverTools: {} }' in WORKBENCH_HOST_HTML
+
+    mod_file = tmp_path / "catalog_rt.py"
+    mod_file.write_text(
+        '''from __future__ import annotations
+from decimal import Decimal
+from typing import Annotated, ClassVar
+from openontology import Actor, Entity, Ontology, Ref, Role, Service, TxContext, field, op, sop
+from openontology.runtime import OntologyRuntime
+
+onto = Ontology("catalog_p2_demo", description="商品与订单门店测试")
+
+@onto.entity(kind="master")
+class MenuSku(Entity):
+    __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
+        "ON_SALE": ("SOLD_OUT",),
+        "SOLD_OUT": ("ON_SALE",),
+    }
+    __state_labels__: ClassVar[dict[str, str]] = {"ON_SALE": "在售", "SOLD_OUT": "暂售罄"}
+    sku_id: str = field(primary_key=True)
+    name: str = field(description="饮品名称")
+    price: Decimal = field(default=Decimal("28.00"), description="单价")
+    status: str = field(default="ON_SALE")
+
+@onto.service
+class MenuSvc(Service):
+    @op(readonly=False, roles=("ClerkRole", "admin"))
+    def toggle_sku(
+        self,
+        tx: TxContext,
+        sku_id: Annotated[Ref[MenuSku], field(description="饮品")],
+        sale_sku_id: Annotated[Ref.where(MenuSku, status="ON_SALE"), field(description="仅在售饮品")] | None = None,
+    ) -> dict:
+        s = tx.require(MenuSku, sku_id)
+        s.status = "SOLD_OUT" if s.status == "ON_SALE" else "ON_SALE"
+        return {"sku_id": s.sku_id, "status": s.status}
+
+    @op(readonly=False, roles=("admin",))
+    def seed(self, tx: TxContext) -> dict:
+        tx.add(MenuSku(sku_id="MENU-001", name="桂花拿铁", price=Decimal("32.00"), status="ON_SALE"))
+        tx.add(MenuSku(sku_id="MENU-002", name="生椰美式", price=Decimal("26.00"), status="SOLD_OUT"))
+        return {"ok": True}
+
+@onto.role
+class ClerkRole(Role):
+    allowed_actions: ClassVar[tuple[str, ...]] = ("MenuSvc.toggle_sku",)
+    @sop(trigger="门市作业")
+    def guide(self) -> str:
+        """按需上下架饮品。"""
+        return "按需操作"
+
+def build_runtime(brain_db_url: str = "sqlite:///:memory:", *, db_url: str | None = None, **_kw):
+    rt = OntologyRuntime(onto, db_url=db_url or brain_db_url, auto_dispatch=False)
+    rt.bind_human_role(ClerkRole)
+    rt.osdk(Actor(actor_id="seed", role="admin", unmasked=True)).services.invoke(MenuSvc, "seed")
+    return rt
+''',
+        encoding="utf-8",
+    )
+    srv = create_m0_mcp_server(allow_admin=False)
+    try:
+        opened = srv.call_tool(
+            "open_session",
+            {
+                "runtime_module": str(mod_file),
+                "role": "ClerkRole",
+                "mode": "live",
+                "db_path": str(tmp_path / "cat.sqlite3"),
+            },
+        )
+        assert opened["ok"] is True, opened
+        sid = opened["data"]["session_id"]
+
+        # Master-data MenuSku ON_SALE / SOLD_OUT must NOT pollute pending_summary alerts
+        hb = srv.call_tool("get_role_handbook", {"session_id": sid})
+        assert hb["ok"] is True
+        pending = hb["data"]["card"]["payload"].get("pending_summary") or []
+        assert not any(p["entity"] == "MenuSku" for p in pending), f"Unexpected master pending alert: {pending}"
+
+        # Unfiltered Ref[MenuSku] surfaces [在售] & [暂售罄]; single-status Ref.where(status="ON_SALE") omits redundant tag
+        form = srv.call_tool(
+            "dry_run_action",
+            {"session_id": sid, "action": "MenuSvc.toggle_sku", "params": {}, "form_only": True},
+        )
+        assert form["ok"] is True
+        props = form["data"]["card"]["payload"]["input_schema"]["properties"]
+        all_opts = {o["value"]: o["label"] for o in props["sku_id"]["x-oo-options"]}
+        assert "[在售]" in all_opts["MENU-001"], all_opts
+        assert "[暂售罄]" in all_opts["MENU-002"], all_opts
+        sale_opts = {o["value"]: o["label"] for o in props["sale_sku_id"]["x-oo-options"]}
+        assert list(sale_opts.keys()) == ["MENU-001"]
+        assert "[在售]" not in sale_opts["MENU-001"], sale_opts
     finally:
         srv.session_manager.close_all()

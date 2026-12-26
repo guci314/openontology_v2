@@ -76,6 +76,14 @@ export {
 
 export function createM0CardController({ root, doc, bridge }) {
   const documentRef = doc || root.ownerDocument || globalThis.document;
+  const urlHasDebug = (() => {
+    try {
+      const loc = (documentRef && documentRef.defaultView && documentRef.defaultView.location) || globalThis.location;
+      return Boolean(loc && typeof loc.search === "string" && /[?&]debug=1(?:&|$)/.test(loc.search));
+    } catch {
+      return false;
+    }
+  })();
   const state = {
     currentCard: null,
     history: [],
@@ -86,6 +94,7 @@ export function createM0CardController({ root, doc, bridge }) {
     rawFallback: null,
     activeRelTabByKey: new Map(), dismissedReplies: new Set(), lastCommittedCard: null,
     focusSeq: 0, focusSeqBySession: {}, isFormDirty: false, pendingRemoteCard: null, hideSessionBar: false,
+    showDebugJson: urlHasDebug,
     switcherMode: "directory", identityRoster: null, _switcherOpen: false, _switcherUi: null,
   };
   let dirtyGuardHost = null;
@@ -170,10 +179,25 @@ export function createM0CardController({ root, doc, bridge }) {
     return err.code === "SESSION_NOT_FOUND" || /Unknown or (?:already )?closed M0 session_id/i.test(String(err.message || ""));
   }
 
+  function _historyFrameKey(c) {
+    if (!c) return "";
+    if (c.card_type === "entity") {
+      const view = c.payload?.view || "";
+      const et = c.payload?.entity_type || c.payload?.entity || "";
+      const pk = view === "detail" ? String(c.payload?.primary_key ?? "") : "";
+      return `entity:${view}:${et}:${pk}`;
+    }
+    if (c.card_type === "service") {
+      return `service:${c.payload?.phase || ""}:${c.payload?.target?.name || c.title || ""}`;
+    }
+    return `${c.card_type}:${c.title || ""}`;
+  }
+
   function pushCard(card, { replaceTop = false, keepBanner = false } = {}) {
     if (!card || card.schema !== CARD_SCHEMA) return;
+    const isCommittedService = card.card_type === "service" && card.payload?.phase === "committed";
     if (
-      (card.card_type === "service" && card.payload?.phase === "committed") ||
+      isCommittedService ||
       (card.card_type === "mailbox" && state.currentCard?.card_type === "mailbox")
     ) {
       state.writeGeneration = (state.writeGeneration || 0) + 1;
@@ -201,14 +225,38 @@ export function createM0CardController({ root, doc, bridge }) {
         prev.payload?.view === "table" &&
         card.payload?.view === "table" &&
         prev.payload?.entity_type === card.payload?.entity_type;
-      const replaceFailedService =
-        prev.card_type === "service" &&
-        card.card_type === "service" &&
-        prev.payload?.phase === "rejected";
-      if (!sameEntityDetail && !sameEntityTable && !replaceFailedService) {
+      // Never stack ephemeral failed/preview/form frames behind a committed or next screen
+      const prevPhase = prev.card_type === "service" ? (prev.payload?.phase || "") : "";
+      const skipPrevEphemeral =
+        prevPhase === "rejected" ||
+        (isCommittedService && (prevPhase === "dry_run_preview" || prevPhase === "form")) ||
+        (card.card_type === "service" && card.payload?.phase === "dry_run_preview" && prevPhase === "dry_run_preview");
+      if (!sameEntityDetail && !sameEntityTable && !skipPrevEphemeral) {
+        const prevKey = _historyFrameKey(prev);
+        const dupIdx = prevKey ? state.history.findIndex((h) => _historyFrameKey(h) === prevKey) : -1;
+        if (dupIdx >= 0) {
+          state.history = state.history.slice(0, dupIdx);
+        }
         state.history.push({ ...prev, _ooWriteGen: prev._ooWriteGen ?? (state.writeGeneration || 0) });
-        if (state.history.length > 15) state.history.shift();
       }
+    }
+    // After any committed write, purge expired dry_run_preview / rejected / form frames so user cannot replay them
+    if (isCommittedService) {
+      state.history = state.history.filter(
+        (h) => !(h.card_type === "service" && (h.payload?.phase === "dry_run_preview" || h.payload?.phase === "rejected" || h.payload?.phase === "form"))
+      );
+    }
+    // Deduplicate if the incoming card already exists earlier in history (avoid A -> B -> A -> B loops)
+    const curKey = _historyFrameKey(card);
+    if (curKey && state.history.length > 0) {
+      const existingIdx = state.history.findIndex((h) => _historyFrameKey(h) === curKey);
+      if (existingIdx >= 0) {
+        state.history = state.history.slice(0, existingIdx);
+      }
+    }
+    // Keep breadcrumb stack bounded while preserving root home screen at index 0
+    if (state.history.length > 8) {
+      state.history = [state.history[0], ...state.history.slice(-7)];
     }
     state.currentCard = { ...card, _ooWriteGen: state.writeGeneration || 0 };
     state.isFormDirty = false;
@@ -586,14 +634,21 @@ export function createM0CardController({ root, doc, bridge }) {
             if (subType === "ref_select") {
               subCtrl = el("select", "oo-input oo-line-input");
               const opts = subS["x-oo-options"] || [];
-              const blank = el("option", "", "-- 请选择 --");
-              blank.value = "";
-              subCtrl.appendChild(blank);
+              const hasSeed = seedObj && seedObj[subK] !== undefined && seedObj[subK] !== null && String(seedObj[subK]) !== "";
+              const autoSelectSoleSub = !hasSeed && itemReqSet.has(subK) && opts.length === 1;
+              if (!autoSelectSoleSub) {
+                const blank = el("option", "", "-- 请选择 --");
+                blank.value = "";
+                subCtrl.appendChild(blank);
+              }
               for (const item of opts) {
                 const o = el("option", "", String(item.label || item.value));
                 o.value = String(item.value);
                 if (item.meta && item.meta.unit_price !== undefined) o.dataset.ooUnitPrice = String(item.meta.unit_price);
-                if (seedObj && seedObj[subK] !== undefined && String(seedObj[subK]) === String(item.value)) o.selected = true;
+                if ((hasSeed && String(seedObj[subK]) === String(item.value)) || autoSelectSoleSub) {
+                  o.selected = true;
+                  subCtrl.value = String(item.value);
+                }
                 subCtrl.appendChild(o);
               }
               subCtrl.addEventListener("change", () => {
@@ -699,7 +754,8 @@ export function createM0CardController({ root, doc, bridge }) {
         ctrl = el("select", "oo-input");
         const opts = fschema["x-oo-options"] || [];
         const hasMatch = rawInit !== undefined && rawInit !== null && opts.some((o) => String(o.value) === String(rawInit));
-        if (!hasMatch) {
+        const autoSelectSole = !hasMatch && requiredSet.has(fname) && opts.length === 1;
+        if (!hasMatch && !autoSelectSole) {
           const curHint = fschema["x-oo-current-value"] ? `（当前：${fschema["x-oo-current-value"]}）` : "";
           const blankOpt = el("option", "", `-- 请选择${curHint} --`);
           blankOpt.value = "";
@@ -709,8 +765,9 @@ export function createM0CardController({ root, doc, bridge }) {
         for (const item of opts) {
           const opt = el("option", "", String(item.label || item.value));
           opt.value = String(item.value);
-          if (rawInit !== undefined && rawInit !== null && String(rawInit) === String(item.value)) {
+          if ((rawInit !== undefined && rawInit !== null && String(rawInit) === String(item.value)) || autoSelectSole) {
             opt.selected = true;
+            ctrl.value = String(item.value);
           }
           ctrl.appendChild(opt);
         }
@@ -810,9 +867,12 @@ export function createM0CardController({ root, doc, bridge }) {
           ctrl.placeholder = "为保障数据安全，请重新输入新值";
         } else if (fschema && fschema["x-oo-ref-entity"] && (!fschema["x-oo-options"] || fschema["x-oo-options"].length === 0)) {
           const isCurPublic = Boolean(state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__");
+          const curEntLabels = (state.currentCard && state.currentCard.payload && state.currentCard.payload.entity_labels) || {};
+          const refLabelRaw = formatEntityLabel(fschema["x-oo-ref-entity"], curEntLabels);
+          const refLabel = /^[A-Za-z][A-Za-z0-9_]*$/.test(String(refLabelRaw || "")) ? fieldTitle : refLabelRaw;
           ctrl.placeholder = isCurPublic
             ? "请输入编号（可先通过上方公开查询获取或联系对接人员）"
-            : "暂无可选对象，请先登记对应记录或手动输入编号";
+            : `当前暂无可用的${refLabel}，请先在工作台新增或直接填写编号`;
         } else if (fschema && fschema["x-oo-current-value"]) {
           ctrl.placeholder = `当前值：${fschema["x-oo-current-value"]}，请输入新${fieldTitle}`;
         } else if (fschema && fschema.description) {
@@ -1319,6 +1379,41 @@ export function createM0CardController({ root, doc, bridge }) {
     const fieldLabels = p.field_labels && typeof p.field_labels === "object" ? p.field_labels : {};
     const isPublicPortal = Boolean((card.actor && card.actor.role === "__public__") || role.public);
 
+    // 0. 岗位操作指引置顶简报（首屏醒目可见摘要，点击可展开完整细则）
+    const sops = Array.isArray(role.sops) ? role.sops : [];
+    if (sops.length > 0) {
+      const sopWrap = el("div", "oo-sop-banner");
+      const sopHead = el("div", "oo-sop-head");
+      const firstSop = sops[0] || {};
+      const firstTitle = firstSop.trigger || firstSop.name || "操作指引";
+      const firstSnippet = String(firstSop.instructions || "").replace(/\s+/g, " ").trim();
+      const shortSnippet = firstSnippet.length > 48 ? `${firstSnippet.slice(0, 48)}…` : firstSnippet;
+      const previewEl = el("div", "oo-sop-preview");
+      previewEl.appendChild(el("strong", "", `📖 岗位操作指引（${sops.length}）：${firstTitle}`));
+      if (shortSnippet) previewEl.appendChild(el("span", "", ` — ${shortSnippet}`));
+      const sopToggle = el("button", "oo-btn oo-btn-subtle", "展开全文 ▸");
+      sopToggle.type = "button";
+      sopHead.append(previewEl, sopToggle);
+      const sopBody = el("div", "oo-collapse-body");
+      sopBody.style.display = "none";
+      for (const s of sops) {
+        const box = el("div", "oo-item");
+        const top = el("div", "oo-item-top");
+        top.appendChild(el("strong", "", s.trigger || s.name || "操作指引"));
+        box.appendChild(top);
+        if (s.instructions) box.appendChild(el("div", "", s.instructions));
+        sopBody.appendChild(box);
+      }
+      let sopOpen = false;
+      sopToggle.addEventListener("click", () => {
+        sopOpen = !sopOpen;
+        sopBody.style.display = sopOpen ? "" : "none";
+        sopToggle.textContent = sopOpen ? "收起指引 ▾" : "展开全文 ▸";
+      });
+      sopWrap.append(sopHead, sopBody);
+      body.appendChild(sopWrap);
+    }
+
     // 1. 常用快捷办理（置顶首屏，统一表单交互）
     const wOps = Array.isArray(shortcuts.write_ops) ? shortcuts.write_ops : [];
     const rOps = Array.isArray(shortcuts.readonly_ops) ? shortcuts.readonly_ops : [];
@@ -1420,7 +1515,17 @@ export function createM0CardController({ root, doc, bridge }) {
         for (const ps of pendingSummary) {
           const eDisp = formatEntityLabel(ps.entity, { [ps.entity]: ps.entity_label });
           const stDisp = ps.status_label || formatStatus(ps.status);
-          const pBtn = el("button", "oo-pending-pill", `🔔 ${stDisp}${eDisp}：${ps.count} 条`);
+          const stLow = String(ps.status || "").toLowerCase();
+          const looksPending =
+            typeof ps.is_pending === "boolean"
+              ? ps.is_pending
+              : /^(open|pending|draft|in_progress|submitted|waiting|review|pending_approval|pending_review|dispatched|assigned|new|unpaid|requested|created|queued|preparing)$/.test(stLow) ||
+                /^(待|未|草稿|审核|审批|处理中|已派|已提|已受|异常|挂起)/.test(stDisp);
+          const pBtn = el(
+            "button",
+            looksPending ? "oo-pending-pill" : "oo-pending-pill oo-pending-pill-neutral",
+            `${looksPending ? "🔔" : "📋"} ${stDisp}${eDisp}：${ps.count} 条`
+          );
           pBtn.type = "button";
           pBtn.addEventListener("click", () =>
             invokeServerTool(
@@ -1602,32 +1707,6 @@ export function createM0CardController({ root, doc, bridge }) {
         body.appendChild(el("div", "oo-sec-title", "协作待办收件箱"));
         body.appendChild(el("div", "oo-kv", "暂无跨岗位指派待办"));
       }
-    }
-
-    // 4. 岗位操作指引（默认折叠，避免霸占首屏）
-    const sops = Array.isArray(role.sops) ? role.sops : [];
-    if (sops.length > 0) {
-      const sopWrap = el("div", "oo-collapse-wrap");
-      const sopToggle = el("button", "oo-btn", `📖 查看岗位操作指引（${sops.length}） ▸`);
-      sopToggle.type = "button";
-      const sopBody = el("div", "oo-collapse-body");
-      sopBody.style.display = "none";
-      for (const s of sops) {
-        const box = el("div", "oo-item");
-        const top = el("div", "oo-item-top");
-        top.appendChild(el("strong", "", s.trigger || s.name || "操作指引"));
-        box.appendChild(top);
-        if (s.instructions) box.appendChild(el("div", "", s.instructions));
-        sopBody.appendChild(box);
-      }
-      let sopOpen = false;
-      sopToggle.addEventListener("click", () => {
-        sopOpen = !sopOpen;
-        sopBody.style.display = sopOpen ? "" : "none";
-        sopToggle.textContent = `📖 查看岗位操作指引（${sops.length}） ${sopOpen ? "▾" : "▸"}`;
-      });
-      sopWrap.append(sopToggle, sopBody);
-      body.appendChild(sopWrap);
     }
   }
 
@@ -2017,11 +2096,11 @@ export function createM0CardController({ root, doc, bridge }) {
                     : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string"
                       ? formatStatus(rawV, tStateLabels)
                       : formatValue(rawV, c.name, c.label || "");
-              const td = el("td", txt.length > 28 ? "oo-cell-wrap" : "");
+              const td = el("td", txt.length > 16 ? "oo-cell-wrap" : "");
               const pillCls = !mappedRef ? semanticPillClass(c.name, rawV) : "";
               if (pillCls) td.appendChild(el("span", pillCls, txt));
               else td.textContent = txt;
-              if (txt.length > 28) td.title = txt;
+              if (txt.length > 16) td.title = txt;
               tr.appendChild(td);
             }
             tbody.appendChild(tr);
@@ -2234,11 +2313,11 @@ export function createM0CardController({ root, doc, bridge }) {
               : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string"
                 ? formatStatus(rawV, p.state_labels)
                 : formatValue(rawV, c.name, c.label || "");
-        const td = el("td", txt.length > 28 ? "oo-cell-wrap" : "");
+        const td = el("td", txt.length > 16 ? "oo-cell-wrap" : "");
         const pillCls = !mappedRef ? semanticPillClass(c.name, rawV) : "";
         if (pillCls) td.appendChild(el("span", pillCls, txt));
         else td.textContent = txt;
-        if (txt.length > 28) td.title = txt;
+        if (txt.length > 16) td.title = txt;
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -2278,7 +2357,7 @@ export function createM0CardController({ root, doc, bridge }) {
           : "oo-badge oo-badge-service";
     strip.appendChild(el("span", phaseCls, phase === "rejected" ? "校验未通过" : PHASE_LABELS[phase] || phase));
     if (p.invariants_passed === true) strip.appendChild(el("span", "oo-badge oo-badge-live", "✓ 业务规则校验通过"));
-    if (p.run_id) strip.appendChild(el("span", "oo-badge oo-badge-mask", `流水号：${p.run_id}`));
+    if (p.run_id && state.showDebugJson) strip.appendChild(el("span", "oo-badge oo-badge-mask", `流水号：${p.run_id}`));
     body.appendChild(strip);
 
     if (p.error) {
@@ -2593,8 +2672,8 @@ export function createM0CardController({ root, doc, bridge }) {
 
     const diffs = Array.isArray(p.diffs) ? p.diffs : [];
     if (diffs.length > 0 && !isPublicSvcCard) {
-      body.appendChild(el("div", "oo-sec-title", `数据变更对比（${diffs.length} 个对象）`));
-      const tbl = el("table", "oo-table");
+      body.appendChild(el("div", "oo-sec-title", `变动明细（${diffs.length} 项）`));
+      const tbl = el("table", "oo-table oo-table-diff");
       const thead = documentRef.createElement("thead");
       const trH = documentRef.createElement("tr");
       for (const h of ["操作", "对象", "字段", "变更前 → 变更后"]) trH.appendChild(el("th", "", h));
@@ -2610,12 +2689,12 @@ export function createM0CardController({ root, doc, bridge }) {
           const tr = documentRef.createElement("tr");
           tr.appendChild(el("td", "", DIFF_OP_LABELS[d.op] || d.op || "修改"));
           const dispObjType = formatEntityLabel(d.entity_type, { [d.entity_type]: d.entity_label });
-          tr.appendChild(el("td", "", `${dispObjType} · ${d.entity_id}`));
+          tr.appendChild(el("td", "oo-cell-wrap", `${dispObjType} · ${d.entity_id}`));
           const dispField = formatFieldLabel(ch.field, ch.label);
           const tdField = el("td", "", ch.masked ? `🔒 ${dispField}` : dispField);
           if (ch.field && dispField !== ch.field) tdField.title = ch.field;
           tr.appendChild(tdField);
-          const tdVal = documentRef.createElement("td");
+          const tdVal = el("td", "oo-cell-wrap oo-diff-cell");
           const dStateLabels =
             d.state_labels && typeof d.state_labels === "object" && Object.keys(d.state_labels).length > 0
               ? d.state_labels
@@ -2667,15 +2746,49 @@ export function createM0CardController({ root, doc, bridge }) {
     wrap.setAttribute("data-oo-card-type", card.card_type);
     wrap.setAttribute("data-oo-card-mode", card.mode || "live");
 
+    const navigateToHistoryIdx = (idx) => {
+      const target = state.history[idx];
+      if (!target) return;
+      const isStale = (target._ooWriteGen ?? 0) < (state.writeGeneration || 0);
+      state.history = state.history.slice(0, idx);
+      state.banner = null;
+      if (isStale && target.session_id) {
+        if (target.card_type === "entity" && target.payload?.view === "detail" && target.payload?.entity_type && target.payload?.primary_key_field && target.payload?.primary_key !== undefined) {
+          return invokeServerTool(
+            "query_objects",
+            {
+              session_id: target.session_id,
+              entity: target.payload.entity_type,
+              where: { [target.payload.primary_key_field]: target.payload.primary_key },
+            },
+            "正在刷新最新单据状态...",
+            { replaceTop: true }
+          );
+        }
+        if (target.card_type === "entity" && target.payload?.view === "table" && target.payload?.entity_type) {
+          return invokeServerTool(
+            "query_objects",
+            { session_id: target.session_id, entity: target.payload.entity_type, limit: 20, view_mode: "table" },
+            "正在刷新最新列表...",
+            { replaceTop: true }
+          );
+        }
+        if (target.card_type === "role") {
+          return invokeServerTool("get_role_handbook", { session_id: target.session_id }, "正在刷新工作台...", { replaceTop: true });
+        }
+        if (target.card_type === "mailbox") {
+          return invokeServerTool("work_items", { session_id: target.session_id, op: "inbox" }, "正在刷新收件箱...", { replaceTop: true });
+        }
+      }
+      state.currentCard = target;
+      render();
+    };
+
     const head = el("div", "oo-head");
     if (state.history.length > 0) {
       const backBtn = el("button", "oo-btn", "← 返回");
       backBtn.type = "button";
-      backBtn.addEventListener("click", () => {
-        state.currentCard = state.history.pop();
-        state.banner = null;
-        render();
-      });
+      backBtn.addEventListener("click", () => navigateToHistoryIdx(state.history.length - 1));
       head.appendChild(backBtn);
     }
 
@@ -2703,55 +2816,28 @@ export function createM0CardController({ root, doc, bridge }) {
     const btnJson = el("button", "oo-btn oo-btn-subtle", "原始数据");
     btnJson.type = "button";
     btnJson.title = "查看/隐藏原始结构化数据";
-    if (!isPublicCard) head.appendChild(btnJson);
+    if (!isPublicCard && state.showDebugJson) head.appendChild(btnJson);
     wrap.appendChild(head);
 
-    // Clickable Breadcrumbs when navigated deeper than home
+    // Clickable Breadcrumbs when navigated deeper than home (collapsed cleanly when > 4 ancestors)
     if (state.history.length > 0 && !isPublicCard) {
       const bc = el("div", "oo-breadcrumbs");
-      state.history.forEach((hCard, idx) => {
+      const hLen = state.history.length;
+      const visibleIndices = hLen <= 4 ? state.history.map((_, i) => i) : [0, -1, hLen - 2, hLen - 1];
+      for (const idx of visibleIndices) {
+        if (idx === -1) {
+          bc.appendChild(el("span", "oo-crumb-ellipsis", "…"));
+          bc.appendChild(el("span", "oo-crumb-sep", "›"));
+          continue;
+        }
+        const hCard = state.history[idx];
         const shortT = (hCard.title || CARD_TYPE_LABELS[hCard.card_type] || "上级").replace(/\s*·\s*上岗工作台$/, "");
         const cBtn = el("button", "oo-crumb-btn", shortT);
         cBtn.type = "button";
-        cBtn.addEventListener("click", () => {
-          const target = state.history[idx];
-          const isStale = (target._ooWriteGen ?? 0) < (state.writeGeneration || 0);
-          state.history = state.history.slice(0, idx);
-          state.banner = null;
-          if (isStale && target.session_id) {
-            if (target.card_type === "entity" && target.payload?.view === "detail" && target.payload?.entity_type && target.payload?.primary_key_field && target.payload?.primary_key !== undefined) {
-              return invokeServerTool(
-                "query_objects",
-                {
-                  session_id: target.session_id,
-                  entity: target.payload.entity_type,
-                  where: { [target.payload.primary_key_field]: target.payload.primary_key },
-                },
-                "正在刷新最新单据状态...",
-                { replaceTop: true }
-              );
-            }
-            if (target.card_type === "entity" && target.payload?.view === "table" && target.payload?.entity_type) {
-              return invokeServerTool(
-                "query_objects",
-                { session_id: target.session_id, entity: target.payload.entity_type, limit: 20, view_mode: "table" },
-                "正在刷新最新列表...",
-                { replaceTop: true }
-              );
-            }
-            if (target.card_type === "role") {
-              return invokeServerTool("get_role_handbook", { session_id: target.session_id }, "正在刷新工作台...", { replaceTop: true });
-            }
-            if (target.card_type === "mailbox") {
-              return invokeServerTool("work_items", { session_id: target.session_id, op: "inbox" }, "正在刷新收件箱...", { replaceTop: true });
-            }
-          }
-          state.currentCard = target;
-          render();
-        });
+        cBtn.addEventListener("click", () => navigateToHistoryIdx(idx));
         bc.appendChild(cBtn);
         bc.appendChild(el("span", "oo-crumb-sep", "›"));
-      });
+      }
       bc.appendChild(el("span", "oo-crumb-cur", card.title || CARD_TYPE_LABELS[card.card_type] || "当前"));
       wrap.appendChild(bc);
     }
@@ -2794,20 +2880,63 @@ export function createM0CardController({ root, doc, bridge }) {
     if (card.session_id) {
       const isMailbox = card.card_type === "mailbox";
       const isRoleHome = card.card_type === "role";
-      const wbBtn = el(
-        "button",
-        "oo-btn",
-        isMailbox ? "↻ 刷新收件箱" : isRoleHome ? "↻ 刷新工作台" : "🏠 返回工作台"
-      );
-      wbBtn.type = "button";
-      wbBtn.style.marginLeft = "auto";
-      wbBtn.addEventListener("click", () => {
-        if (!isMailbox && !isRoleHome) state.history = [];
-        return isMailbox
-          ? invokeServerTool("work_items", { session_id: card.session_id, op: "inbox" }, "正在刷新任务收件箱...")
-          : invokeServerTool("get_role_handbook", { session_id: card.session_id }, "正在加载岗位工作台...");
-      });
-      sub.appendChild(wbBtn);
+      const subActions = el("div", "oo-actions oo-actions-inline");
+      subActions.style.marginLeft = "auto";
+      if (card.mode === "sandbox" && !isPublicCard) {
+        const resetHost = el("span", "oo-sandbox-reset-confirm");
+        const renderResetIdle = () => {
+          clearNode(resetHost);
+          const resetBtn = el("button", "oo-btn oo-btn-warn-subtle", "🧹 重置沙盘");
+          resetBtn.type = "button";
+          resetBtn.setAttribute("data-oo-reset-sandbox", "1");
+          resetBtn.title = "清空当前沙盘演练改动，恢复为当前正式库最新快照（不影响正式数据）";
+          resetBtn.addEventListener("click", () => {
+            clearNode(resetHost);
+            resetHost.appendChild(el("span", "", "确认清空沙盘改动并恢复为当前正式库最新快照？"));
+            const okBtn = el("button", "oo-btn oo-btn-danger", "确认重置");
+            okBtn.type = "button";
+            okBtn.setAttribute("data-oo-confirm-reset-sandbox", "1");
+            okBtn.addEventListener("click", () => {
+              state.history = [];
+              return invokeServerTool(
+                "world_ops",
+                { session_id: card.session_id, op: "reset_sandbox", ui_initiated: true },
+                "正在同步正式库最新快照到沙盘...",
+                { replaceTop: true, successToast: "✓ 已同步为当前正式库最新快照（沙盘独立演练，不影响正式数据）" }
+              );
+            });
+            const cancelBtn = el("button", "oo-btn", "取消");
+            cancelBtn.type = "button";
+            cancelBtn.addEventListener("click", renderResetIdle);
+            resetHost.append(okBtn, cancelBtn);
+          });
+          resetHost.appendChild(resetBtn);
+        };
+        renderResetIdle();
+        subActions.appendChild(resetHost);
+      }
+      const isDirectChildOfHome =
+        !isMailbox &&
+        !isRoleHome &&
+        state.history.length === 1 &&
+        state.history[0] &&
+        (state.history[0].card_type === "role" || state.history[0].card_type === "mailbox");
+      if (!isDirectChildOfHome) {
+        const wbBtn = el(
+          "button",
+          "oo-btn",
+          isMailbox ? "↻ 刷新收件箱" : isRoleHome ? "↻ 刷新工作台" : "🏠 返回工作台"
+        );
+        wbBtn.type = "button";
+        wbBtn.addEventListener("click", () => {
+          if (!isMailbox && !isRoleHome) state.history = [];
+          return isMailbox
+            ? invokeServerTool("work_items", { session_id: card.session_id, op: "inbox" }, "正在刷新任务收件箱...")
+            : invokeServerTool("get_role_handbook", { session_id: card.session_id }, "正在加载岗位工作台...");
+        });
+        subActions.appendChild(wbBtn);
+      }
+      if (subActions.children.length > 0) sub.appendChild(subActions);
     }
     wrap.appendChild(sub);
 
@@ -2825,7 +2954,7 @@ export function createM0CardController({ root, doc, bridge }) {
           "oo-confirm-hint",
           servicePhase === "committed"
             ? "操作已提交生效，可直接进入关联单据继续下一步："
-            : "变更预演通过，核对下方变更无误后请点击确认："
+            : "核对下方变动无误后请点击确认："
         )
       );
       const btnGroup = el("div", "oo-actions oo-actions-inline");
@@ -2859,19 +2988,21 @@ export function createM0CardController({ root, doc, bridge }) {
       body.appendChild(syncBar);
     }
 
-    const jsonPre = el("pre", "oo-json", JSON.stringify(card, null, 2));
-    jsonPre.style.display = "none";
-    let showingJson = false;
-    btnJson.addEventListener("click", () => {
-      showingJson = !showingJson;
-      body.style.display = showingJson ? "none" : "";
-      jsonPre.style.display = showingJson ? "" : "none";
-      btnJson.textContent = showingJson ? "返回卡片" : "原始数据";
-      if (showingJson) btnJson.classList.add("oo-btn-on");
-      else btnJson.classList.remove("oo-btn-on");
-    });
-
-    wrap.append(body, jsonPre);
+    wrap.append(body);
+    if (!isPublicCard && state.showDebugJson) {
+      const jsonPre = el("pre", "oo-json", JSON.stringify(card, null, 2));
+      jsonPre.style.display = "none";
+      let showingJson = false;
+      btnJson.addEventListener("click", () => {
+        showingJson = !showingJson;
+        body.style.display = showingJson ? "none" : "";
+        jsonPre.style.display = showingJson ? "" : "none";
+        btnJson.textContent = showingJson ? "返回卡片" : "原始数据";
+        if (showingJson) btnJson.classList.add("oo-btn-on");
+        else btnJson.classList.remove("oo-btn-on");
+      });
+      wrap.append(jsonPre);
+    }
     return wrap;
   }
 
@@ -2936,7 +3067,12 @@ export function createM0CardController({ root, doc, bridge }) {
     startFocusPolling: (w, d, ms) => focusSync.startAutoPoll(w, d, ms),
     stopFocusPolling: () => focusSync.stopAutoPoll(),
     markFormDirty: (v) => { state.isFormDirty = Boolean(v); },
-    setHostOptions: (opts) => { if (opts && typeof opts.hideSessionBar === "boolean") { state.hideSessionBar = opts.hideSessionBar; render(); } },
+    setHostOptions: (opts) => {
+      let changed = false;
+      if (opts && typeof opts.hideSessionBar === "boolean") { state.hideSessionBar = opts.hideSessionBar; changed = true; }
+      if (opts && typeof opts.showDebugTools === "boolean") { state.showDebugJson = opts.showDebugTools; changed = true; }
+      if (changed) render();
+    },
     setLoading(text) {
       state.loadingText = text || "";
       if (bannerHost && (state.isFormDirty || state.currentCard)) {

@@ -993,17 +993,17 @@ def build_service_card(
         "rejected": f"校验未通过 · {nice_target}",
     }
     phase_subtitles = {
-        "readonly_result": "只读查询（不修改业务数据）",
+        "readonly_result": "查询（不修改业务数据）",
         "form": "请填写业务参数后提交",
         "dry_run_preview": (
-            "提交前变更预演（尚未生效，含待外发外部系统指令，请核对后确认）"
+            "提交前确认核对（尚未生效，含待发送外部系统指令，请核对后确认）"
             if safe_outbox
-            else "提交前变更预演（尚未生效，请核对以下数据变更）"
+            else "提交前确认核对（尚未生效，请核对以下变动明细）"
         ),
         "committed": (
             "沙盘演练已生效（已自动熔断外部系统真实写入）"
             if (mode == "sandbox" and safe_outbox)
-            else (f"已提交生效 · 流水号 {run_id}" if run_id else "已提交生效")
+            else "已提交生效"
         ),
         "rejected": "未通过业务规则校验",
     }

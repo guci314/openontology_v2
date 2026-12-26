@@ -263,6 +263,7 @@ class WorldOpsParams(BaseModel):
         "disable_actor",
         "enable_actor",
         "identity_directory",
+        "reset_sandbox",
         "reload",
         "close",
     ]
@@ -1100,6 +1101,8 @@ class M0SessionManager:
             "world_id": world_id,
             "db_url": effective_db_url,
             "db_path": str(live_db_path) if mode == "live" else "",
+            "sandbox_source_db": str(live_db_path) if mode == "sandbox" else "",
+            "sandbox_source_adapter_dir": str(live_adapter_dir) if mode == "sandbox" else "",
             "adapter_state_dir": effective_adapter_dir,
             "role": resolved["role"],
             "surface": resolved.get("surface", "role"),
@@ -1418,6 +1421,93 @@ class M0SessionManager:
         self._persist_session(rec)
         return {"session_id": session_id, "reloaded": True, "focus_seq": rec.focus_seq, **summary}
 
+    def reset_sandbox_session(self, session_id: str, *, ui_initiated: bool = False) -> dict[str, Any]:
+        """Reset a sandbox world's SQLite snapshot back to the clean live baseline (sandbox-only)."""
+        rec = self._get_session(session_id)
+        if rec.init_cfg.get("mode") != "sandbox" or rec.sandbox_dir is None:
+            raise GovernanceViolationError(
+                "仅沙盘演练模式支持一键重置，正式库数据受保护禁止重置",
+                code="RESET_SANDBOX_FORBIDDEN_IN_LIVE",
+            )
+        sb_dir = rec.sandbox_dir.resolve()
+        # Find all live sessions sharing this sandbox_dir (e.g. Role sandbox + Mailbox sandbox peers)
+        peer_recs = [
+            r for r in self._sessions.values()
+            if r.sandbox_dir is not None and r.sandbox_dir.resolve() == sb_dir
+        ]
+        if rec not in peer_recs:
+            peer_recs.append(rec)
+
+        # Terminate all workers attached to this sandbox_dir to release SQLite locks cleanly
+        for r in peer_recs:
+            self._terminate_proc(r.proc)
+
+        # Wipe dirty sandbox DB files (including WAL/SHM sidecars) and re-snapshot from live source
+        sb_dir.mkdir(parents=True, exist_ok=True)
+        for pattern in ("brain.sqlite3*", "adapters.sqlite3*"):
+            for fp in sb_dir.glob(pattern):
+                try:
+                    fp.unlink()
+                except OSError:
+                    pass
+
+        src_db_raw = str(rec.init_cfg.get("sandbox_source_db") or "")
+        src_ad_raw = str(rec.init_cfg.get("sandbox_source_adapter_dir") or "")
+        if not src_db_raw:
+            rt_mod = str(rec.init_cfg.get("runtime_module") or "")
+            if rt_mod:
+                default_dir = _default_data_dir(rt_mod).resolve()
+                src_db_raw = str(default_dir / "brain.sqlite3")
+                src_ad_raw = str(default_dir)
+        if src_db_raw:
+            src_db = Path(src_db_raw)
+            if src_db.exists():
+                _sqlite_online_copy(src_db, sb_dir / "brain.sqlite3")
+        if src_ad_raw:
+            src_ad = Path(src_ad_raw) / "adapters.sqlite3"
+            if src_ad.exists():
+                _sqlite_online_copy(src_ad, sb_dir / "adapters.sqlite3")
+
+        # Respawn calling session first (so seed/bootstrap runs once), then respawn sibling peers
+        ordered_peers = [rec] + [r for r in peer_recs if r.session_id != rec.session_id]
+        caller_summary: dict[str, Any] = {}
+        for r in ordered_peers:
+            new_proc, new_buf, summary = self._spawn_worker(r.init_cfg, r.project_root)
+            r.proc = new_proc
+            r.read_buf = new_buf
+            if isinstance(summary.get("card"), dict):
+                self._record_focus(r, summary["card"], from_ui=ui_initiated if r.session_id == rec.session_id else True)
+            self._persist_session(r)
+            if r.session_id == rec.session_id:
+                caller_summary = summary
+
+        # Refresh caller home card cleanly
+        card = caller_summary.get("card") if isinstance(caller_summary, dict) else rec.last_card
+        try:
+            is_mb = rec.init_cfg.get("surface") == "mailbox"
+            fresh = (
+                self.call(session_id, "work_items", {"op": "inbox"}, ui_initiated=ui_initiated)
+                if is_mb
+                else self.call(session_id, "get_role_handbook", {}, ui_initiated=ui_initiated)
+            )
+            if isinstance(fresh, dict) and isinstance(fresh.get("card"), dict):
+                card = fresh["card"]
+        except Exception:
+            pass
+
+        out: dict[str, Any] = {
+            "session_id": session_id,
+            "reset": True,
+            "mode": "sandbox",
+            "world_id": rec.world_id,
+            "peers_reset": len(ordered_peers),
+            "focus_seq": rec.focus_seq,
+            "sessions": self.list_sessions(),
+        }
+        if isinstance(card, dict):
+            out["card"] = card
+        return out
+
     def _sandbox_dir_in_use(self, sb_path: Path) -> bool:
         target = sb_path.resolve()
         for r in self._sessions.values():
@@ -1582,6 +1672,8 @@ def create_m0_mcp_server(
         world_id: str | None = None,
         ui_initiated: bool = False,
     ) -> dict[str, Any]:
+        if op == "reset_sandbox":
+            return mgr.reset_sandbox_session(session_id, ui_initiated=ui_initiated)
         if op == "reload":
             return mgr.reload_session(session_id)
         if op == "close":

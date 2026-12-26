@@ -1160,7 +1160,7 @@ test("Three-industry UI fixes: integer total_qty, public portal isolation, list[
     })
   );
   assert.doesNotMatch(root.textContent, /修改参数重试/);
-  assert.ok(root.textContent.indexOf("自动派发与下游执行状态") < root.textContent.indexOf("数据变更对比"));
+  assert.ok(root.textContent.indexOf("自动派发与下游执行状态") < root.textContent.indexOf("变动明细"));
 
   // 3. Public portal hides internal session switcher, inbox, raw JSON toggle & renders list[Value] as table!
   ctrl.applyToolResult(
@@ -3614,4 +3614,300 @@ test("Round v5 UI ratchets: persistent 🤖 数字员工 badge, public portal wr
   const { readFileSync } = await import("node:fs");
   const cssText = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
   assert.match(cssText, /\.oo-table\s*\{[^}]*width:\s*max-content/s);
+});
+
+test("Round v6 M2 UI ratchets: wide diff wrap, sole Ref auto-select, breadcrumb commit purge & collapse, hidden raw JSON/run_id, top SOP banner & sandbox reset", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => true,
+    sendMessage: async () => {},
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "world_ops" && req.arguments.op === "reset_sandbox") {
+        return wrapToolResult({
+          session_id: req.arguments.session_id,
+          reset: true,
+          mode: "sandbox",
+          card: {
+            schema: "oo.card/v1",
+            card_type: "role",
+            card_id: "card_role_reset",
+            ontology: "coffee_demo",
+            session_id: req.arguments.session_id,
+            mode: "sandbox",
+            clock_now: "2026-12-26T09:00:00Z",
+            actor: { actor_id: "human:barista_1", display_name: "小晴", role: "BaristaRole", rls_tags: {} },
+            title: "咖啡师 · 上岗工作台",
+            payload: {
+              ontology_label: "精品咖啡门店",
+              role: { sops: [{ name: "sop_order", trigger: "点单出杯规范", instructions: "核对饮品口味后先预演再确认提交，切勿重复扣款。" }] },
+              inbox: { open_count: 0, in_progress_count: 0, items: [] },
+              shortcuts: { entities: [], write_ops: [], readonly_ops: [] },
+            },
+            interactions: [],
+          },
+        });
+      }
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. Role workbench (sandbox): top SOP banner before shortcuts, NO '原始数据' button by default, has '🧹 重置沙盘'
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_role_1",
+        ontology: "coffee_demo",
+        session_id: "s_sb_1",
+        mode: "sandbox",
+        clock_now: "2026-12-26T08:00:00Z",
+        actor: { actor_id: "human:barista_1", display_name: "小晴", role: "BaristaRole", rls_tags: {} },
+        title: "咖啡师 · 上岗工作台",
+        payload: {
+          ontology_label: "精品咖啡门店",
+          role: { sops: [{ name: "sop_order", trigger: "点单出杯规范", instructions: "核对饮品口味后先预演再确认提交，切勿重复扣款。" }] },
+          inbox: { open_count: 0, in_progress_count: 0, items: [] },
+          shortcuts: {
+            entities: ["CashRegister"],
+            entity_labels: { CashRegister: "门店收银台" },
+            entity_counts: { CashRegister: 1 },
+            write_ops: [{ name: "ShopService.take_order", description: "受理顾客点单", input_schema: { type: "object", properties: {} } }],
+            readonly_ops: [],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const bodyEl = root.querySelector(".oo-body");
+  assert.ok(bodyEl.firstChild && bodyEl.firstChild.className.includes("oo-sop-banner"), "SOP banner must appear prominently at the top of Role workbench");
+  assert.match(bodyEl.firstChild.textContent, /点单出杯规范/);
+  assert.ok(!root.querySelectorAll("button").some((b) => b.textContent === "原始数据"), "Raw JSON debug button must be hidden by default");
+  const resetBtn = root.querySelector('[data-oo-reset-sandbox="1"]');
+  assert.ok(resetBtn, "Sandbox mode must expose 🧹 重置沙盘 button");
+  await resetBtn.dispatch("click");
+  const confirmResetBtn = root.querySelector('[data-oo-confirm-reset-sandbox="1"]');
+  assert.ok(confirmResetBtn, "Clicking 重置沙盘 must show inline confirmation button");
+  await confirmResetBtn.dispatch("click");
+  assert.ok(calls.some((c) => c.name === "world_ops" && c.arguments.op === "reset_sandbox" && c.arguments.session_id === "s_sb_1"));
+
+  // 2. Sole candidate auto-selected for required Ref, optional Ref stays blank, empty Ref uses natural Chinese wording
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_form_ref",
+        ontology: "coffee_demo",
+        session_id: "s_sb_1",
+        mode: "sandbox",
+        clock_now: "2026-12-26T08:05:00Z",
+        actor: { actor_id: "human:barista_1", display_name: "小晴", role: "BaristaRole", rls_tags: {} },
+        title: "填写表单 · 受理顾客点单",
+        payload: {
+          phase: "form",
+          target: { name: "ShopService.take_order", description: "受理顾客点单", readonly: false },
+          params: {},
+          input_schema: {
+            type: "object",
+            required: ["register_id", "coupon_id"],
+            properties: {
+              register_id: {
+                type: "string",
+                description: "收银台",
+                "x-oo-ref-entity": "CashRegister",
+                "x-oo-options": [{ value: "REG-001", label: "前厅收银台 (REG-001)" }],
+              },
+              backup_register_id: {
+                type: "string",
+                description: "备用收银台",
+                "x-oo-ref-entity": "CashRegister",
+                "x-oo-options": [{ value: "REG-001", label: "前厅收银台 (REG-001)" }],
+              },
+              coupon_id: {
+                type: "string",
+                description: "优惠券",
+                "x-oo-ref-entity": "Coupon",
+                "x-oo-options": [],
+              },
+            },
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const regSel = root.querySelector('[data-oo-field="register_id"]');
+  assert.equal(regSel.value, "REG-001", "Required Ref with exactly 1 candidate must auto-select it");
+  assert.equal(regSel.children.length, 1, "Auto-selected sole Ref should not prepend '-- 请选择 --'");
+  const backupSel = root.querySelector('[data-oo-field="backup_register_id"]');
+  assert.equal(backupSel.value, "", "Optional Ref must keep blank '-- 请选择 --' option");
+  const couponInp = root.querySelector('[data-oo-field="coupon_id"]');
+  assert.doesNotMatch(couponInp.placeholder, /暂无可选对象/);
+  assert.match(couponInp.placeholder, /当前暂无可用的/);
+
+  // 3. Dry-run preview -> committed purges stale dry_run_preview & form from breadcrumbs, hides run_id, wraps diff cells
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_dry_1",
+        ontology: "coffee_demo",
+        session_id: "s_sb_1",
+        mode: "sandbox",
+        clock_now: "2026-12-26T08:06:00Z",
+        actor: { actor_id: "human:barista_1", display_name: "小晴", role: "BaristaRole", rls_tags: {} },
+        title: "变更预演 · 受理顾客点单",
+        payload: {
+          phase: "dry_run_preview",
+          target: { name: "ShopService.take_order", description: "受理顾客点单" },
+          diffs: [{ op: "UPDATE", entity_type: "CashRegister", entity_label: "门店收银台", entity_id: "REG-001", changes: [{ field: "cash_balance", label: "现金余额", before: "100.00", after: "132.00" }] }],
+        },
+        interactions: [{ id: "commit_take_order", label: "确认提交执行", style: "primary", execution: { tool: "invoke_action", params: {} } }],
+      },
+    })
+  );
+  assert.ok(root.querySelector(".oo-table-diff"), "Diff table must carry oo-table-diff for wide-screen wrapping");
+  assert.ok(root.querySelector(".oo-diff-cell"), "Diff value cell must carry oo-diff-cell to prevent clipping");
+
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_committed_1",
+        ontology: "coffee_demo",
+        session_id: "s_sb_1",
+        mode: "live",
+        clock_now: "2026-12-26T08:07:00Z",
+        actor: { actor_id: "human:barista_1", display_name: "小晴", role: "BaristaRole", rls_tags: {} },
+        title: "执行成功 · 受理顾客点单",
+        payload: { phase: "committed", run_id: "run_secret_999", invariants_passed: true, target: { name: "ShopService.take_order", description: "受理顾客点单" } },
+        interactions: [],
+      },
+    })
+  );
+  assert.ok(
+    !ctrl.state.history.some((h) => h.card_type === "service" && (h.payload?.phase === "dry_run_preview" || h.payload?.phase === "form")),
+    "Committed card must purge expired dry_run_preview and form frames from history stack"
+  );
+  assert.doesNotMatch(root.textContent, /run_secret_999/, "Internal run_id must be hidden from business users by default");
+  assert.ok(!root.querySelector('[data-oo-reset-sandbox="1"]'), "Live mode card must NOT render 重置沙盘 button");
+
+  // Debug opt-in re-exposes 原始数据 & 流水号 for developers
+  ctrl.setHostOptions({ showDebugTools: true });
+  assert.ok(root.querySelectorAll("button").some((b) => b.textContent === "原始数据"));
+  assert.match(root.textContent, /run_secret_999/);
+
+  // 4. Long breadcrumb trail (>4 ancestors) collapses middle crumbs with ellipsis
+  ctrl.setHostOptions({ showDebugTools: false });
+  for (let i = 1; i <= 6; i++) {
+    ctrl.applyToolResult(
+      wrapToolResult({
+        card: {
+          schema: "oo.card/v1",
+          card_type: "entity",
+          card_id: `card_ent_${i}`,
+          ontology: "coffee_demo",
+          session_id: "s_sb_1",
+          mode: "live",
+          clock_now: "2026-12-26T08:10:00Z",
+          actor: { actor_id: "human:barista_1", display_name: "小晴", role: "BaristaRole", rls_tags: {} },
+          title: `单据 #${i}`,
+          payload: { view: "detail", entity_type: "Order", primary_key_field: "id", primary_key: `O-${i}`, fields: [] },
+          interactions: [],
+        },
+      })
+    );
+  }
+  assert.ok(root.querySelector(".oo-crumb-ellipsis"), "Breadcrumbs longer than 4 ancestors must collapse middle crumbs");
+
+  const { readFileSync } = await import("node:fs");
+  const cssText = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  assert.match(cssText, /@media\s*\(min-width:\s*820px\)/);
+  assert.match(cssText, /minmax\(340px,\s*1fr\)/);
+  assert.match(cssText, /\.oo-diff-cell\s*\{[^}]*white-space:\s*normal/s);
+  assert.match(cssText, /\.oo-pending-pill-neutral/);
+});
+
+test("Round v7 M2 P2 polish: neutral steady count pill vs pending bell, natural copy, snapshot reset wording & non-redundant back", async () => {
+  const { doc, root } = createFakeDoc();
+  const bridge = {
+    canSendMessage: () => false,
+    sendMessage: async () => {},
+    callServerTool: async () => wrapToolResult({ ok: true }),
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. Pending summary differentiates real pending bell (🔔) vs steady operational pill (📋)
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_p2_home",
+        ontology: "shop_demo",
+        session_id: "s_p2",
+        mode: "sandbox",
+        clock_now: "2026-12-26T10:00:00Z",
+        actor: { actor_id: "human:staff_1", display_name: "小晴", role: "StaffRole", rls_tags: {} },
+        title: "店员 · 上岗工作台",
+        payload: {
+          ontology_label: "门店经营",
+          role: { sops: [] },
+          pending_summary: [
+            { entity: "Order", entity_label: "订单", status: "PENDING", status_label: "待制作", count: 3, is_pending: true },
+            { entity: "MenuItem", entity_label: "常备饮品", status: "ON_SALE", status_label: "在售", count: 6, is_pending: false },
+          ],
+          inbox: { open_count: 0, in_progress_count: 0, items: [] },
+          shortcuts: { entities: [], write_ops: [], readonly_ops: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const pills = root.querySelectorAll(".oo-pending-pill");
+  assert.equal(pills.length, 2);
+  assert.match(pills[0].textContent, /^🔔 待制作订单：3 条$/);
+  assert.ok(!pills[0].className.includes("oo-pending-pill-neutral"));
+  assert.match(pills[1].textContent, /^📋 在售常备饮品：6 条$/);
+  assert.ok(pills[1].className.includes("oo-pending-pill-neutral"));
+
+  // Sandbox reset inline confirmation mentions syncing live snapshot
+  const rBtn = root.querySelector('[data-oo-reset-sandbox="1"]');
+  await rBtn.dispatch("click");
+  assert.match(root.textContent, /恢复为当前正式库最新快照/);
+  // Standalone workbench (canSendMessage=false) hides sync-to-chat button
+  assert.doesNotMatch(root.textContent, /同步当前状态到对话/);
+
+  // 2. Depth-1 form under Role home omits redundant 3rd '🏠 返回工作台' button
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_p2_dry",
+        ontology: "shop_demo",
+        session_id: "s_p2",
+        mode: "sandbox",
+        clock_now: "2026-12-26T10:01:00Z",
+        actor: { actor_id: "human:staff_1", display_name: "小晴", role: "StaffRole", rls_tags: {} },
+        title: "变更预演 · 受理订单",
+        payload: {
+          phase: "dry_run_preview",
+          target: { name: "Shop.take_order", description: "受理订单" },
+          diffs: [{ op: "CREATE", entity_type: "Order", entity_label: "订单", entity_id: "O-1", changes: [{ field: "amount", label: "金额", before: null, after: "32.00" }] }],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.textContent, /确认前核对/);
+  assert.match(root.textContent, /变动明细（1 项）/);
+  assert.ok(!root.querySelectorAll("button").some((b) => b.textContent.includes("返回工作台")), "Depth-1 child of home should not repeat 返回工作台 alongside ← 返回 & breadcrumb");
 });

@@ -16,7 +16,7 @@ export const CARD_TYPE_LABELS = {
 export const PHASE_LABELS = {
   readonly_result: "查询结果",
   form: "信息填写",
-  dry_run_preview: "变更预演核对",
+  dry_run_preview: "确认前核对",
   committed: "已提交生效",
   rejected: "校验未通过",
 };

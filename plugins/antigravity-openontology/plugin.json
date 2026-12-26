@@ -1,6 +1,6 @@
 {
   "name": "openontology",
-  "description": "OpenOntology v4 两层本体论工程与运行时工作台：设计时（Builder 纯 PIM 建模 + DeepSeek 脑内仿真 / AI-FDE 企业接线）与运行时（M0 OSDK + 原生 MCP Apps 交互式 Entity/Service/Role 卡片）。",
+  "description": "OpenOntology v4 两层本体论工程与运行时工作台：M1 设计时（Builder 纯 PIM 建模 + DeepSeek 脑内仿真 / AI-FDE 企业接线）、M0 运行时（OSDK + 原生 MCP Apps 交互式四卡片）、以及 M2 平台底座工程规范（oo-m2 认知隔离维护与六大架构门禁）。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "盘点当前目录下的本体论，并用四段式确定性 Mermaid 图阐述其中一个",

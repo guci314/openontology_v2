@@ -42,7 +42,12 @@ async function boot() {
   app.onhostcontextchanged = (ctx) => {
     if (ctx?.theme) applyDocumentTheme(ctx.theme);
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-    if (ctx && typeof ctx.hideSessionBar === "boolean") controller.setHostOptions({ hideSessionBar: ctx.hideSessionBar });
+    if (ctx && (typeof ctx.hideSessionBar === "boolean" || typeof ctx.showDebugTools === "boolean")) {
+      controller.setHostOptions({
+        ...(typeof ctx.hideSessionBar === "boolean" ? { hideSessionBar: ctx.hideSessionBar } : {}),
+        ...(typeof ctx.showDebugTools === "boolean" ? { showDebugTools: ctx.showDebugTools } : {}),
+      });
+    }
   };
 
   controller.render();
@@ -51,7 +56,12 @@ async function boot() {
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-  if (ctx && typeof ctx.hideSessionBar === "boolean") controller.setHostOptions({ hideSessionBar: ctx.hideSessionBar });
+  if (ctx && (typeof ctx.hideSessionBar === "boolean" || typeof ctx.showDebugTools === "boolean")) {
+    controller.setHostOptions({
+      ...(typeof ctx.hideSessionBar === "boolean" ? { hideSessionBar: ctx.hideSessionBar } : {}),
+      ...(typeof ctx.showDebugTools === "boolean" ? { showDebugTools: ctx.showDebugTools } : {}),
+    });
+  }
   controller.startFocusPolling(window, document, 2500);
 }
 

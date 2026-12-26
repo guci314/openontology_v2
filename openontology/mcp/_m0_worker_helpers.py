@@ -438,6 +438,11 @@ def query_ref_options(
     options: list[dict[str, Any]] = []
     st_field = getattr(ecls, "__oo_status_field__", "status")
     st_labels = getattr(ecls, "__oo_state_labels__", {}) or {}
+    locked_single_status = bool(
+        ref_where
+        and st_field in ref_where
+        and not isinstance(ref_where.get(st_field), (list, tuple, set))
+    )
     for proxy in proxies:
         row = proxy.to_dict()
         pk_val = row.get(pk_name)
@@ -445,9 +450,18 @@ def query_ref_options(
             continue
         pk_str, friendly = str(pk_val), worker._format_object_label(ecls, row)
         cur_st = str(row.get(st_field) or "").strip()
-        if cur_st in ("suspended", "archived", "blacklisted", "inactive", "disabled", "cancelled", "voided"):
+        is_inactive_st = cur_st.lower() in (
+            "suspended",
+            "archived",
+            "blacklisted",
+            "inactive",
+            "disabled",
+            "cancelled",
+            "voided",
+        )
+        if cur_st and (is_inactive_st or (not locked_single_status and cur_st in st_labels)):
             st_zh = str(st_labels.get(cur_st) or cur_st)
-            if f"[{st_zh}]" not in friendly:
+            if st_zh and f"[{st_zh}]" not in friendly:
                 friendly = f"{friendly} [{st_zh}]"
         price_val = select_ref_option_price(
             row,
