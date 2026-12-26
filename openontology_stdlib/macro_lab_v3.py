@@ -33,6 +33,17 @@ from openontology import (
     PersonObjectiveSpec,
     SurvivalFloorSpec,
 )
+from openontology.federation import (
+    ADICOExecutionEvent,
+    MacroVitalSigns,
+    SocietyCharter,
+    compute_adico_effective_cit_rate,
+    compute_hhi,
+    evaluate_adico_antitrust_clauses,
+    evaluate_adico_counter_cyclical_rescue,
+    evaluate_adico_repeat_offender_clauses,
+    evaluate_macro_sustainability,
+)
 from openontology.runtime import OntologyRuntime
 from .l1.capital_formation import capital_formation
 from .l1.credit_banking import (
@@ -127,6 +138,56 @@ class MacroLabConfig(BaseModel):
     # Optional full SQLite OntologyRuntime double-entry mirror for audit/equivalence tests
     verify_with_osdk_runtime: bool = False
 
+    # Unified v2 × v3 Institutional Charter, De-Godified Compliance & Live 4-Authority China Federation (RFC-0009)
+    charter: SocietyCharter | None = None
+    firm_tax_compliance_map: dict[str, Decimal] = Field(
+        default_factory=dict,
+        description="Optional per-firm voluntary CIT compliance ratio in [0, 1] (de-godified tax evasion testing)",
+    )
+    enable_cn_authorities: bool = Field(
+        default=False,
+        description="When True, mounts all 4 SIGN_OFF China Public Authority OntologyRuntimes (SAMR/Tax/Clearing/Arbitration)",
+    )
+
+    @classmethod
+    def from_charter(cls, charter: SocietyCharter, **overrides: Any) -> "MacroLabConfig":
+        """Compile a declarative ``SocietyCharter`` directly into a unified ``MacroLabConfig``."""
+        up_bps = charter.ownership_bps_for("upstream")
+        if up_bps == 0 and charter.sector_rule("upstream") is None:
+            up_bps = charter.ownership_bps_for("upstream_extraction")
+        dn_bps = charter.ownership_bps_for("downstream")
+        if dn_bps == 0 and charter.sector_rule("downstream") is None:
+            dn_bps = charter.ownership_bps_for("downstream_manufacturing")
+        up_util = charter.is_public_utility_sector("upstream") or charter.is_public_utility_sector("upstream_extraction")
+        up_rule = charter.sector_rule("upstream") or charter.sector_rule("upstream_extraction")
+        n_up = 1 if (up_rule is not None and up_rule.entry_mode == "state_monopoly") else 2
+        pit_rate = charter.personal_income_tax_rate if charter.personal_income_tax_rate is not None else charter.cit_rate
+        base_kw: dict[str, Any] = {
+            "scenario_name": charter.charter_id,
+            "charter": charter,
+            "monetary_regime": charter.monetary.regime,
+            "policy_rate": charter.monetary.policy_rate,
+            "min_car_ratio": charter.monetary.min_car_ratio,
+            "min_reserve_ratio": charter.monetary.min_reserve_ratio,
+            "enable_qe_backstop": charter.monetary.enable_qe_backstop,
+            "liquidity_injection_to_rich": charter.monetary.liquidity_injection_to_rich,
+            "upstream_ownership": "soe" if up_bps >= 5000 else "private",
+            "downstream_ownership": "soe" if dn_bps >= 5000 else "private",
+            "n_upstream_firms": n_up,
+            "upstream_public_utility_pricing": up_util,
+            "soe_efficiency_factor": charter.soe_efficiency_factor,
+            "soe_soft_budget_backstop": charter.soe_soft_budget_backstop,
+            "soe_dividend_to_state_ratio": charter.min_dividend_for("upstream"),
+            "tax_rate": pit_rate,
+            "public_goods_budget_share": charter.welfare.public_goods_budget_share,
+            "welfare_regime": charter.welfare.regime,
+            "welfare_budget_per_period": charter.welfare.budget_per_period,
+            "allow_deficit_bonds": charter.welfare.allow_deficit_bonds,
+            "bond_coupon_rate": charter.welfare.bond_coupon_rate,
+        }
+        base_kw.update(overrides)
+        return cls(**base_kw)
+
 
 class MacroPeriodMetrics(BaseModel):
     """Complete per-period macroeconomic dashboard + L0 SFC conservation audit."""
@@ -206,6 +267,10 @@ class MacroLabReport(BaseModel):
     final_tfp: Decimal
     osdk_mirror_verified: bool = False
     osdk_mirror_max_drift: Decimal = Decimal("0.00")
+    charter_id: str | None = None
+    adico_events: list[dict[str, Any]] = Field(default_factory=list)
+    authority_audit_summary: dict[str, Any] | None = None
+    macro_sustainability: dict[str, Any] | None = None
 
 
 @dataclass
@@ -248,6 +313,9 @@ class _SimFirm:
     last_dividend: Decimal = Decimal("0.00")
     active: bool = True
     consecutive_losses: int = 0
+    evasion_strikes: int = 0
+    consecutive_dominant_periods: int = 0
+    last_capex_spent: Decimal = Decimal("0.00")
 
 
 @dataclass
@@ -828,6 +896,24 @@ class VirtualSocietyV3:
     def run(self) -> MacroLabReport:
         cfg = self.cfg
         w = self._initialize_world()
+        cn_fed: Any = None
+        if cfg.enable_cn_authorities:
+            from .cn_authority_federation import ChinaPublicAuthorityFederation
+
+            cn_fed = ChinaPublicAuthorityFederation()
+            cn_fed.bootstrap_public_institutions(
+                treasury_opening_balance=w.deposits["treasury"],
+                bank_opening_balance=w.bank_reserves,
+            )
+            for idx_f, f in enumerate(w.firms):
+                sector_zh = "上游基础能源材料" if f.sector == "upstream" else "下游先进制造"
+                own_zh = "国有公用" if f.ownership == "soe" else "民营"
+                cn_fed.onboard_enterprise(
+                    firm_id=f.firm_id,
+                    company_name=f"华启{own_zh}{sector_zh}第{idx_f + 1}有限公司",
+                    registered_capital=max(Decimal("1000.00"), f.book_value),
+                    opening_balance=w.deposits[f.firm_id],
+                )
         try:
             metrics_list: list[MacroPeriodMetrics] = []
             base_cpi = Decimal("20.00")
@@ -838,6 +924,16 @@ class VirtualSocietyV3:
             total_credit_rej = 0
             max_cons_err = Decimal("0.00")
             all_sfc_ok = True
+            adico_events_log: list[ADICOExecutionEvent] = []
+            init_household_cash = _q2(sum((w.deposits[p.person_id] for p in w.persons), Decimal("0.00")))
+            total_tax_due = Decimal("0.00")
+            total_tax_voluntary = Decimal("0.00")
+            total_tax_recovered = Decimal("0.00")
+            total_penalties_collected = Decimal("0.00")
+            hhi_samples: list[Decimal] = []
+            total_produced_units_int = 0
+            total_sold_units_int = 0
+            capex_upgrades_count = 0
 
             for t in range(1, cfg.periods + 1):
                 period_credit_rej = 0
@@ -903,18 +999,32 @@ class VirtualSocietyV3:
                 )
                 planned_welfare: dict[str, Decimal] = {p.person_id: Decimal("0.00") for p in w.persons}
                 wb = _q2(cfg.welfare_budget_per_period * Decimal(cfg.n_persons) / Decimal("40"))
+                eff_welfare_regime = cfg.welfare_regime
+                if cfg.charter is not None:
+                    extra_wb, rescue_evs = evaluate_adico_counter_cyclical_rescue(
+                        cfg.charter,
+                        period=t,
+                        cpi_inflation=last_inf_obs,
+                        unemployment_rate=prev_unemp,
+                        base_welfare_budget=wb,
+                    )
+                    if extra_wb > Decimal("0.00"):
+                        wb = _q2(wb + extra_wb)
+                        adico_events_log.extend(rescue_evs)
+                        if eff_welfare_regime == "NONE":
+                            eff_welfare_regime = "MEANS_TESTED_WELFARE"
                 if wb > Decimal("0.00"):
-                    if cfg.welfare_regime == "UNIVERSAL_UBI":
+                    if eff_welfare_regime == "UNIVERSAL_UBI":
                         each = _q2(wb / Decimal(len(w.persons)))
                         for p in w.persons:
                             planned_welfare[p.person_id] = each
-                    elif cfg.welfare_regime == "MEANS_TESTED_WELFARE":
+                    elif eff_welfare_regime == "MEANS_TESTED_WELFARE":
                         bottom_k = max(1, int(len(w.persons) * 0.40))
                         elig = sorted_by_nw[:bottom_k]
                         each = _q2(wb / Decimal(len(elig)))
                         for p in elig:
                             planned_welfare[p.person_id] = each
-                    elif cfg.welfare_regime == "TOP_TAX_CUT":
+                    elif eff_welfare_regime == "TOP_TAX_CUT":
                         top_k = max(1, int(len(w.persons) * 0.20))
                         elig = sorted_by_nw[-top_k:]
                         each = _q2(wb / Decimal(len(elig)))
@@ -1411,7 +1521,27 @@ class VirtualSocietyV3:
                             w.transfer("treasury", f.firm_id, bailout)
                             f.consecutive_losses = 0
                         else:
-                            # HARD BANKRUPTCY: write off unpaid loans (hits Bank Equity/CAR!), delist equity, lay off workers!
+                            # HARD BANKRUPTCY: adjudicate debt default in cn_arbitration (when enabled),
+                            # write off unpaid loans (hits Bank Equity/CAR!), delist equity, lay off workers!
+                            firm_active_loans = [x for x in w.loans if x.status == "active" and x.borrower_id == f.firm_id]
+                            if cn_fed is not None and firm_active_loans:
+                                tot_def = _q2(sum((ln.principal_remaining for ln in firm_active_loans), Decimal("0.00")))
+                                recov = _q2(min(tot_def, max(Decimal("0.00"), w.deposits[f.firm_id])))
+                                if recov > Decimal("0.00"):
+                                    # Apply residual deposit toward principal repayment cleanly before arbitration write-off
+                                    rem_rec = recov
+                                    for ln in firm_active_loans:
+                                        if rem_rec <= Decimal("0.00"):
+                                            break
+                                        pay_p = min(rem_rec, ln.principal_remaining)
+                                        w.repay_loan(ln, pay_p, Decimal("0.00"))
+                                        rem_rec = _q2(rem_rec - pay_p)
+                                cn_fed.adjudicate_corporate_default_arbitration(
+                                    firm_id=f.firm_id,
+                                    period=t,
+                                    disputed_amount=tot_def,
+                                    recovery_amount=recov,
+                                )
                             for ln in [x for x in w.loans if x.status == "active" and x.borrower_id == f.firm_id]:
                                 w.write_off_loan(ln)
                             f.active = False
@@ -1465,6 +1595,7 @@ class VirtualSocietyV3:
                     real_loan_rate = _q4(loan_rate - avg_pi_exp)
                     firm_debt_now = sum((ln.principal_remaining for ln in w.loans if ln.status == "active" and ln.borrower_id == f.firm_id), Decimal("0.00"))
                     leverage_ok = firm_debt_now < _q2(f.book_value * Decimal("1.80"))
+                    f.last_capex_spent = Decimal("0.00")
                     if expected_roc > real_loan_rate and util_f > util_gate and leverage_ok:
                         target_add_cap = _q2(f.capacity_units * min(capex_cap_frac, Decimal("0.04") + (expected_roc - real_loan_rate) * Decimal("0.85")))
                         capex_cost = _q2(target_add_cap * capex_unit_cost)
@@ -1484,7 +1615,10 @@ class VirtualSocietyV3:
                             added_cap = _q2(capex_paid / capex_unit_cost)
                             f.capacity_units = _q2(f.capacity_units + added_cap)
                             f.book_value = _q2(f.book_value + capex_paid)
+                            f.last_capex_spent = capex_paid
                             period_capex = _q2(period_capex + capex_paid)
+                            if capex_paid > Decimal("0.00"):
+                                capex_upgrades_count += 1
                             if w._cap_sdk is not None and capex_paid > Decimal("0.00"):
                                 w._cap_sdk.actions.invoke(
                                     "CapitalFormationService.invest_capacity",
@@ -1498,7 +1632,8 @@ class VirtualSocietyV3:
                         else:
                             period_credit_rej += 1
 
-                    # Exact cashflow-consistent corporate profit, CIT & dividend payout to registered shareholders
+                    # Exact cashflow-consistent corporate profit, ADICO progressive CIT / CapEx credits,
+                    # de-godified tax compliance + audit/levy + repeat-offender revocation, and dividend payout
                     realized_rev = firm_revenue.get(f.firm_id, Decimal("0.00"))
                     realized_costs = _q2(
                         firm_input_cost.get(f.firm_id, Decimal("0.00"))
@@ -1510,22 +1645,122 @@ class VirtualSocietyV3:
                     f.last_profit = profit
                     cash_buffer = _q2(f.fixed_sunk_cost * Decimal("2.50") + f.wage_rate * Decimal("120"))
                     distributable = max(Decimal("0.00"), _q2(w.deposits[f.firm_id] - cash_buffer))
-                    if profit > Decimal("0.00") and distributable > Decimal("0.00"):
-                        cit = _q2(min(distributable, profit * cfg.tax_rate))
-                        period_tax_rev = _q2(period_tax_rev + w.transfer(f.firm_id, "treasury", cit))
-                        after_tax = max(Decimal("0.00"), _q2(min(w.deposits[f.firm_id] - cash_buffer, profit - cit)))
-                        payout_ratio = cfg.soe_dividend_to_state_ratio if f.ownership == "soe" else Decimal("0.50")
-                        div_pool = _q2(after_tax * payout_ratio)
-                        f.last_dividend = div_pool
-                        if div_pool >= Decimal("10.00"):
-                            for hid, bps in w.shares[f.firm_id].items():
-                                if bps > 0:
-                                    share_div = _q2(div_pool * Decimal(bps) / Decimal("10000"))
-                                    if share_div > Decimal("0.00"):
-                                        paid_div = w.transfer(f.firm_id, hid, share_div)
-                                        # SOE dividends remitted to Treasury count as fiscal receipts recycled into public goods!
-                                        if hid == "treasury":
-                                            period_tax_rev = _q2(period_tax_rev + paid_div)
+                    revoked_now = False
+                    taxable_trigger = (
+                        (profit > Decimal("0.00") and w.deposits[f.firm_id] > Decimal("1.00"))
+                        if cfg.charter is not None
+                        else (profit > Decimal("0.00") and distributable > Decimal("0.00"))
+                    )
+                    if taxable_trigger:
+                        if cfg.charter is not None:
+                            eff_cit_rate, cit_evs = compute_adico_effective_cit_rate(
+                                cfg.charter,
+                                period=t,
+                                org_id=f.firm_id,
+                                sector=f.sector,
+                                pretax_profit=profit,
+                                capex_spent=f.last_capex_spent,
+                            )
+                            adico_events_log.extend(cit_evs)
+                            cit_due = _q2(min(w.deposits[f.firm_id], profit * eff_cit_rate))
+                        else:
+                            eff_cit_rate = cfg.tax_rate
+                            cit_due = _q2(min(distributable, profit * eff_cit_rate))
+                        comp_ratio = max(
+                            Decimal("0.00"),
+                            min(Decimal("1.00"), cfg.firm_tax_compliance_map.get(f.firm_id, Decimal("1.00"))),
+                        )
+                        voluntary_cit = _q2(cit_due * comp_ratio)
+                        evaded_cit = _q2(cit_due - voluntary_cit)
+                        total_tax_due = _q2(total_tax_due + cit_due)
+                        paid_vol = w.transfer(f.firm_id, "treasury", voluntary_cit)
+                        total_tax_voluntary = _q2(total_tax_voluntary + paid_vol)
+                        period_tax_rev = _q2(period_tax_rev + paid_vol)
+                        if cn_fed is not None and paid_vol > Decimal("0.00"):
+                            cn_fed.record_cit_filing(
+                                firm_id=f.firm_id,
+                                period=t,
+                                paid_tax=paid_vol,
+                                effective_rate=eff_cit_rate,
+                            )
+
+                        # De-godified compliance audit & enforcement governed by charter.enforcement + ADICO
+                        if evaded_cit > Decimal("0.00") and cfg.charter is not None:
+                            audit_prob = float(cfg.charter.enforcement.audit_probability)
+                            if audit_prob >= 1.0 or (audit_prob > 0.0 and w.rng.random() < audit_prob):
+                                pen_mult = cfg.charter.enforcement.penalty_multiplier
+                                pen_due = _q2(evaded_cit * pen_mult)
+                                levy_target = _q2(evaded_cit + pen_due)
+                                paid_levy = Decimal("0.00")
+                                if cfg.charter.enforcement.allow_compulsory_levy and levy_target > Decimal("0.00"):
+                                    paid_levy = w.transfer(f.firm_id, "treasury", levy_target)
+                                    period_tax_rev = _q2(period_tax_rev + paid_levy)
+                                rec_tax = min(evaded_cit, paid_levy)
+                                rec_pen = max(Decimal("0.00"), _q2(paid_levy - rec_tax))
+                                total_tax_recovered = _q2(total_tax_recovered + rec_tax)
+                                total_penalties_collected = _q2(total_penalties_collected + rec_pen)
+                                f.evasion_strikes += 1
+                                if cn_fed is not None and paid_levy > Decimal("0.00"):
+                                    cn_fed.enforce_tax_evasion_audit(
+                                        firm_id=f.firm_id,
+                                        period=t,
+                                        verified_tax_due=cit_due,
+                                        declared_tax_paid=paid_vol,
+                                        penalty_multiplier=pen_mult,
+                                        levy_amount=paid_levy,
+                                        reason=f"第 {t} 期查实少报企业所得税（应缴 {cit_due} / 实报 {paid_vol}）",
+                                    )
+                                rev_hits = evaluate_adico_repeat_offender_clauses(
+                                    cfg.charter,
+                                    period=t,
+                                    org_id=f.firm_id,
+                                    sector=f.sector,
+                                    evasion_strikes=f.evasion_strikes,
+                                )
+                                if rev_hits:
+                                    for _cl, rev_ev in rev_hits:
+                                        adico_events_log.append(rev_ev)
+                                    if cn_fed is not None:
+                                        cn_fed.revoke_repeat_offender_license(
+                                            firm_id=f.firm_id,
+                                            period=t,
+                                            reason=rev_hits[0][1].summary,
+                                        )
+                                    for ln in [x for x in w.loans if x.status == "active" and x.borrower_id == f.firm_id]:
+                                        w.write_off_loan(ln)
+                                    f.active = False
+                                    f.capacity_units = Decimal("0.00")
+                                    f.book_value = Decimal("0.00")
+                                    w.issuer_listed[f.firm_id] = False
+                                    w.share_price[f.firm_id] = Decimal("0.00")
+                                    for hid in list(w.shares[f.firm_id].keys()):
+                                        w.shares[f.firm_id][hid] = 0
+                                    for p in w.persons:
+                                        if p.employer_id == f.firm_id:
+                                            p.employer_id = None
+                                    bankrupt_cum += 1
+                                    revoked_now = True
+
+                        if not revoked_now:
+                            after_tax = max(Decimal("0.00"), _q2(min(w.deposits[f.firm_id] - cash_buffer, profit - cit_due)))
+                            payout_ratio = (
+                                cfg.charter.min_dividend_for(f.sector)
+                                if cfg.charter is not None
+                                else (cfg.soe_dividend_to_state_ratio if f.ownership == "soe" else Decimal("0.50"))
+                            )
+                            div_pool = _q2(after_tax * payout_ratio)
+                            f.last_dividend = div_pool
+                            if div_pool >= Decimal("10.00"):
+                                for hid, bps in w.shares[f.firm_id].items():
+                                    if bps > 0:
+                                        share_div = _q2(div_pool * Decimal(bps) / Decimal("10000"))
+                                        if share_div > Decimal("0.00"):
+                                            paid_div = w.transfer(f.firm_id, hid, share_div)
+                                            # SOE dividends remitted to Treasury count as fiscal receipts recycled into public goods!
+                                            if hid == "treasury":
+                                                period_tax_rev = _q2(period_tax_rev + paid_div)
+                    if revoked_now:
+                        continue
 
                     # Downward-rigid wage update based on utilization & inventory
                     inv_r = f.inventory / max(Decimal("10"), f.capacity_units)
@@ -1541,6 +1776,54 @@ class VirtualSocietyV3:
                     f.book_value = max(Decimal("0.00"), _q2(f.book_value - dep_v))
                     if w._cap_sdk is not None:
                         w._cap_sdk.actions.invoke("CapitalFormationService.depreciate_asset", asset_id=f"CAP-{f.firm_id}")
+
+                # ── 6B. Declarative ADICO Antitrust Windfall Surtax & Sector HHI Telemetry ──
+                if cfg.charter is not None:
+                    total_produced_units_int += int(round(float(total_out_sum)))
+                    total_sold_units_int += int(round(float(total_cons_qty)))
+                    for sec_name in ("upstream", "downstream"):
+                        sec_firms = [f for f in w.firms if f.active and f.sector == sec_name]
+                        sec_revs = [firm_revenue.get(f.firm_id, Decimal("0.00")) for f in sec_firms]
+                        tot_sec_rev = sum(sec_revs, Decimal("0.00"))
+                        if tot_sec_rev > Decimal("0.00"):
+                            hhi_samples.append(
+                                compute_hhi({sf.firm_id: firm_revenue.get(sf.firm_id, Decimal("0.00")) for sf in sec_firms})
+                            )
+                            anti_thresholds = [
+                                c.threshold
+                                for c in cfg.charter.adico_clauses
+                                if c.aim == "ANTITRUST_WINDFALL_SURTAX" and c.applies_to(sec_name)
+                            ]
+                            min_dom_th = min(anti_thresholds) if anti_thresholds else Decimal("0.65")
+                            for sf in sec_firms:
+                                srev = firm_revenue.get(sf.firm_id, Decimal("0.00"))
+                                share = _q4(srev / tot_sec_rev)
+                                if not sf.public_utility_pricing and share >= min_dom_th:
+                                    sf.consecutive_dominant_periods += 1
+                                else:
+                                    sf.consecutive_dominant_periods = 0
+                                if not sf.public_utility_pricing and anti_thresholds:
+                                    hits = evaluate_adico_antitrust_clauses(
+                                        cfg.charter,
+                                        period=t,
+                                        org_id=sf.firm_id,
+                                        sector=sec_name,
+                                        market_share=share,
+                                        consecutive_dominant_periods=sf.consecutive_dominant_periods,
+                                        period_revenue=srev,
+                                    )
+                                    for _cl, surtax, aev in hits:
+                                        paid_sur = w.transfer(sf.firm_id, "treasury", surtax)
+                                        period_tax_rev = _q2(period_tax_rev + paid_sur)
+                                        total_penalties_collected = _q2(total_penalties_collected + paid_sur)
+                                        adico_events_log.append(aev)
+                                        if cn_fed is not None and paid_sur > Decimal("0.00"):
+                                            cn_fed.enforce_antitrust_penalty(
+                                                firm_id=sf.firm_id,
+                                                period=t,
+                                                surtax_amount=paid_sur,
+                                                summary=aev.summary,
+                                            )
 
                 # ── 7. Fiscal Public Goods Investment (TFP Externality!) & Harberger Tax-Collection Friction ──
                 # Invest public_goods_budget_share of tax revenues into PublicCapitalLedger (100% paid back in cash -> exact SFC!).
@@ -1755,6 +2038,36 @@ class VirtualSocietyV3:
             cum_inf = _q4((last.cpi - first.cpi) / max(Decimal("0.01"), first.cpi))
             eq_gain = last.equity_price_index / max(Decimal("0.01"), first.equity_price_index)
             cpi_gain = last.cpi / max(Decimal("0.01"), first.cpi)
+            macro_sust_dict: dict[str, Any] | None = None
+            if cfg.charter is not None:
+                final_hh_cash = _q2(sum((w.deposits[p.person_id] for p in w.persons), Decimal("0.00")))
+                ending_unsold = int(round(float(sum((f.inventory for f in w.firms if f.active), Decimal("0.00")))))
+                avg_hhi_val = (
+                    _q4(sum(hhi_samples, Decimal("0.0000")) / Decimal(len(hhi_samples)))
+                    if hhi_samples
+                    else Decimal("0.0000")
+                )
+                max_abs_inf = max((abs(m.cpi_inflation) * Decimal("100") for m in metrics_list), default=Decimal("0.00"))
+                vitals = MacroVitalSigns(
+                    periods_observed=len(metrics_list),
+                    initial_household_cash=init_household_cash,
+                    final_household_cash=final_hh_cash,
+                    total_produced_units=max(1, total_produced_units_int),
+                    total_sold_units=total_sold_units_int,
+                    ending_unsold_units=ending_unsold,
+                    total_gdp_nominal=_q2(sum((m.nominal_gdp for m in metrics_list), Decimal("0.00"))),
+                    avg_hhi=avg_hhi_val,
+                    max_abs_inflation_pct=_q2(max_abs_inf),
+                    total_tax_due=total_tax_due,
+                    total_tax_voluntarily_paid=total_tax_voluntary,
+                    total_tax_recovered_by_audit=total_tax_recovered,
+                    total_penalties_collected=total_penalties_collected,
+                    insolvent_firm_count=bankrupt_cum,
+                    capex_upgrades_completed=capex_upgrades_count,
+                )
+                macro_sust_dict = evaluate_macro_sustainability(vitals, cfg.charter).model_dump(mode="json")
+
+            authority_summary = cn_fed.summary() if cn_fed is not None else None
             return MacroLabReport(
                 scenario_name=cfg.scenario_name,
                 config=cfg,
@@ -1782,8 +2095,14 @@ class VirtualSocietyV3:
                 final_tfp=last.tfp_multiplier,
                 osdk_mirror_verified=bool(cfg.verify_with_osdk_runtime and osdk_drift == Decimal("0.00")),
                 osdk_mirror_max_drift=osdk_drift,
+                charter_id=(cfg.charter.charter_id if cfg.charter is not None else None),
+                adico_events=[ev.model_dump(mode="json") for ev in adico_events_log],
+                authority_audit_summary=authority_summary,
+                macro_sustainability=macro_sust_dict,
             )
         finally:
+            if cn_fed is not None:
+                cn_fed.close()
             w.close()
 
 

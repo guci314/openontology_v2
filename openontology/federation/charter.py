@@ -37,8 +37,42 @@ ADICOClauseKind = Literal[
     "ANTITRUST_WINDFALL_SURTAX",
     "REPEAT_OFFENDER_REVOCATION",
     "CAPEX_TAX_CREDIT",
+    "COUNTER_CYCLICAL_RESCUE_TRIGGER",
 ]
 SectorEntryMode = Literal["open_competition", "state_monopoly", "licensed_oligopoly"]
+MonetaryRegimeKind = Literal["FIXED_GOLD", "ENDOGENOUS_CREDIT", "TAYLOR_QE"]
+WelfareRegimeKind = Literal[
+    "NONE",
+    "UNIVERSAL_UBI",
+    "MEANS_TESTED_WELFARE",
+    "TOP_TAX_CUT",
+    "JOB_GUARANTEE_SOE",
+]
+
+
+class MonetaryPolicyRule(BaseModel):
+    """Declarative monetary & macroprudential banking regime attached to a ``SocietyCharter``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    regime: MonetaryRegimeKind = "ENDOGENOUS_CREDIT"
+    policy_rate: Decimal = Field(default=Decimal("0.0300"), ge=Decimal("0.0000"), le=Decimal("0.4000"))
+    min_car_ratio: Decimal = Field(default=Decimal("0.0800"), ge=Decimal("0.0100"), le=Decimal("0.5000"))
+    min_reserve_ratio: Decimal = Field(default=Decimal("0.1000"), ge=Decimal("0.0100"), le=Decimal("0.5000"))
+    enable_qe_backstop: bool = False
+    liquidity_injection_to_rich: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+
+
+class WelfarePolicyRule(BaseModel):
+    """Declarative fiscal redistribution, public goods & sovereign debt policy on a ``SocietyCharter``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    regime: WelfareRegimeKind = "MEANS_TESTED_WELFARE"
+    budget_per_period: Decimal = Field(default=Decimal("600.00"), ge=Decimal("0.00"))
+    public_goods_budget_share: Decimal = Field(default=Decimal("0.4500"), ge=Decimal("0.0000"), le=Decimal("1.0000"))
+    allow_deficit_bonds: bool = True
+    bond_coupon_rate: Decimal = Field(default=Decimal("0.0250"), ge=Decimal("0.0000"), le=Decimal("0.3000"))
 
 
 class SectorOwnershipRule(BaseModel):
@@ -164,8 +198,19 @@ class SocietyCharter(BaseModel):
         default=(),
         description="Optional per-sector ownership & entry overrides (e.g. SOE upstream + private downstream)",
     )
+    soe_efficiency_factor: Decimal = Field(
+        default=Decimal("0.9000"),
+        gt=Decimal("0.1000"),
+        le=Decimal("1.0000"),
+        description="Institutional agency-efficiency factor for state-owned enterprises",
+    )
+    soe_soft_budget_backstop: bool = True
     vat_rate_default: Decimal = Decimal("0.13")
     cit_rate: Decimal = Decimal("0.20")
+    personal_income_tax_rate: Decimal | None = Field(
+        default=None,
+        description="Optional personal income tax rate override (defaults to cit_rate when omitted)",
+    )
     enable_capital_return: bool = True
     min_dividend_payout_ratio: Decimal = Decimal("0.50")
     base_fiscal_transfer_ratio: Decimal = Field(
@@ -176,6 +221,10 @@ class SocietyCharter(BaseModel):
         default=Decimal("1.15"),
         description="Counter-cyclical fiscal transfer ratio during exogenous shocks",
     )
+
+    # 2B. Unified Macro Monetary & Fiscal Welfare Rules (v2 + v3 Unified Charter, RFC-0009)
+    monetary: MonetaryPolicyRule = Field(default_factory=MonetaryPolicyRule)
+    welfare: WelfarePolicyRule = Field(default_factory=WelfarePolicyRule)
 
     # 3. CapEx / Productivity Reinvestment Rules
     capex_enabled: bool = True
@@ -370,6 +419,59 @@ def evaluate_adico_repeat_offender_clauses(
             )
             triggered.append((cl, ev))
     return triggered
+
+
+def evaluate_adico_counter_cyclical_rescue(
+    charter: SocietyCharter,
+    *,
+    period: int,
+    cpi_inflation: Decimal,
+    unemployment_rate: Decimal,
+    base_welfare_budget: Decimal,
+) -> tuple[Decimal, list[ADICOExecutionEvent]]:
+    """Evaluate declarative ``COUNTER_CYCLICAL_RESCUE_TRIGGER`` clauses (deflation / unemployment backstop).
+
+    * If ``threshold <= 0``: fires when ``cpi_inflation <= threshold`` (deflation rescue trigger).
+    * If ``threshold > 0``: fires when ``unemployment_rate >= threshold`` (unemployment rescue trigger).
+    Returns ``(extra_welfare_budget, events)``.
+    """
+    extra = Decimal("0.00")
+    events: list[ADICOExecutionEvent] = []
+    anchor = base_welfare_budget if base_welfare_budget > Decimal("0.00") else Decimal("400.00")
+    for cl in charter.adico_clauses:
+        if cl.aim != "COUNTER_CYCLICAL_RESCUE_TRIGGER":
+            continue
+        fired = False
+        obs = Decimal("0.0000")
+        reason = ""
+        if cl.threshold <= Decimal("0.0000"):
+            obs = _q4(cpi_inflation)
+            if obs <= cl.threshold:
+                fired = True
+                reason = f"通胀率 {obs * 100:.1f}% 跌破反通缩救助阈值 {cl.threshold * 100:.1f}%"
+        else:
+            obs = _q4(unemployment_rate)
+            if obs >= cl.threshold:
+                fired = True
+                reason = f"失业率 {obs * 100:.1f}% 突破稳就业救助阈值 {cl.threshold * 100:.1f}%"
+        if fired:
+            boost = _q2(anchor * cl.rate)
+            if boost > Decimal("0.00"):
+                extra = _q2(extra + boost)
+                events.append(
+                    ADICOExecutionEvent(
+                        period=period,
+                        clause_id=cl.clause_id,
+                        aim="COUNTER_CYCLICAL_RESCUE_TRIGGER",
+                        subject_org="treasury",
+                        sector="public_fiscal",
+                        observed_value=obs,
+                        threshold=cl.threshold,
+                        effect_amount=boost,
+                        summary=f"{reason}，自动触发逆周期财政救助追加预算 {boost}（比例 {cl.rate * 100:.0f}%）",
+                    )
+                )
+    return extra, events
 
 
 class MacroVitalSigns(BaseModel):
@@ -567,6 +669,10 @@ __all__ = [
     "ADICODeontic",
     "ADICOClauseKind",
     "SectorEntryMode",
+    "MonetaryRegimeKind",
+    "WelfareRegimeKind",
+    "MonetaryPolicyRule",
+    "WelfarePolicyRule",
     "EnforcementPolicy",
     "SectorOwnershipRule",
     "ADICOClause",
@@ -578,5 +684,6 @@ __all__ = [
     "compute_adico_effective_cit_rate",
     "evaluate_adico_antitrust_clauses",
     "evaluate_adico_repeat_offender_clauses",
+    "evaluate_adico_counter_cyclical_rescue",
     "evaluate_macro_sustainability",
 ]

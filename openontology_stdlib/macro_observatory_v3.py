@@ -356,6 +356,36 @@ table.data-table th { color: var(--muted); font-weight: 600; font-size: 12px; }
       <div class="rationale-grid" id="ds10-rationales"></div>
     </div>
   </section>
+
+  <section id="unified-section" style="display:none;">
+    <div class="sec-head">
+      <h2>七、v2 × v3 大统一联邦社会实盘（声明式 SocietyCharter/ADICO × 四大中国威权本体 × 真大模型意志律）</h2>
+      <span id="unified-meta"></span>
+    </div>
+    <div class="kpi-grid" id="unified-kpi-grid" style="margin-top:0;margin-bottom:16px;"></div>
+    <div class="panel" style="margin-bottom:16px;">
+      <h3>7A · 三大宪章制度全景对比（自由放任 vs 现代法治混合 vs 强反垄断强福利）</h3>
+      <p class="psub">同一套融合内核：所有企业经市监局国标 18 位 USCC 核准登记、税务局立账稽查、清算中心司法强扣、商事仲裁委独任裁决，与银行/股市/自然人 SQLite 全线 0.00 守恒</p>
+      <div style="overflow-x:auto;">
+        <table class="data-table" id="unified-compare-table"></table>
+      </div>
+    </div>
+    <div class="panel">
+      <h3>7B · 声明式 ADICO 法条执行流水 & 四大中国威权机构真实执法审计</h3>
+      <p class="psub">切换体制查看 4 大威权 SQLite 实例 OSDK 计数、企业国标 USCC 公开信用状态、ADICO 触发事件与跨机关执法实录</p>
+      <div class="tab-row" id="unified-regime-tabs"></div>
+      <div class="two-col" style="margin-top:10px;">
+        <div>
+          <h4 style="margin:0 0 8px;font-size:14px;">四大威权机构动作计数 & 企业公开信用状态</h4>
+          <div id="unified-auth-box"></div>
+        </div>
+        <div>
+          <h4 style="margin:0 0 8px;font-size:14px;">ADICO 声明式法条 & 跨机关真实执法事件流</h4>
+          <div id="unified-events-box" style="max-height:360px;overflow-y:auto;"></div>
+        </div>
+      </div>
+    </div>
+  </section>
 </div>
 
 <script>
@@ -845,6 +875,101 @@ function renderDeepSeek10Worlds() {
   document.getElementById("ds10-rationales").innerHTML = cards.join("") || `<div class="rat-meta">暂无样本记录</div>`;
 }
 
+// Section 7: Unified v2 × v3 Society (SocietyCharter/ADICO × 4 CN Authorities × Live LLM)
+let unifiedActiveIdx = 1;
+function renderUnifiedSociety() {
+  const uni = DATA.unified_v2_v3_society;
+  const sec = document.getElementById("unified-section");
+  if (!uni || !uni.regimes || !uni.regimes.length) { sec.style.display = "none"; return; }
+  sec.style.display = "block";
+  if (unifiedActiveIdx >= uni.regimes.length) unifiedActiveIdx = 0;
+
+  document.getElementById("unified-meta").textContent =
+    `意志大脑：${uni.model} · 耗时 ${uni.elapsed_seconds}s · 4 大威权 OSDK 落账 ${uni.total_authority_osdk_actions} 笔 · ADICO 法条触发 ${uni.total_adico_events_fired} 次`;
+
+  document.getElementById("unified-kpi-grid").innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-label">四大中国威权真实 SQLite 落账</div>
+      <div class="kpi-val accent">${uni.total_authority_osdk_actions} 笔</div>
+      <div class="kpi-sub">市监 (SAMR) · 税务 · 清算中心 · 商事仲裁委全职责分离</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">声明式 ADICO 法条动态触发</div>
+      <div class="kpi-val purple">${uni.total_adico_events_fired} 次</div>
+      <div class="kpi-sub">累进税 · 研发抵免 · 反垄断暴利税 · 累犯吊销 · 反通缩救助</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">全融合 L0 复式守恒（0.00）</div>
+      <div class="kpi-val green">${uni.sfc_exact_zero_passed} / ${uni.total_regimes}</div>
+      <div class="kpi-sub">银行/央行/股权/自然人账本与四大威权全程零漂移</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">真大模型意志律调用 / 回退</div>
+      <div class="kpi-val green">${uni.total_llm_calls} / ${uni.total_llm_fallbacks}</div>
+      <div class="kpi-sub">NaturalPersonRole @sop + @objective 驱动</div>
+    </div>
+  `;
+
+  document.getElementById("unified-compare-table").innerHTML = `<thead><tr>
+    <th>宪章体制</th><th>均 GDP / 均 PPI</th><th>基尼</th><th>ADICO 触发</th>
+    <th>税务稽查 / 市监罚单 / 吊销 / 仲裁裁决</th><th>四威权 OSDK</th><th>L_macro 制度梯度诊断</th><th>守恒</th>
+  </tr></thead><tbody>` + uni.regimes.map(r => {
+    const a = r.authority_audit_summary || {};
+    const s = r.macro_sustainability || {};
+    const iss = (s.issues || []).map(x => x.code).join(", ") || "健康无警报";
+    return `<tr>
+      <td><strong>${r.title_zh}</strong><div style="font-size:11px;color:var(--muted);">${r.description_zh}</div></td>
+      <td><strong>${r.avg_real_gdp.toFixed(0)}</strong> / PPI ${r.avg_ppi.toFixed(2)}</td>
+      <td>${r.final_gini.toFixed(3)}</td>
+      <td><strong>${r.adico_events_count}</strong> 次</td>
+      <td>稽查 ${a.tax_audits_enforced || 0} · 罚单 ${a.samr_penalties_issued || 0} · 吊销 ${(a.samr_licenses_revoked || []).length} · 仲裁 ${a.arbitration_awards_issued || 0}</td>
+      <td>${a.total_authority_osdk_actions || 0} 笔</td>
+      <td style="font-size:11.5px;color:${s.healthy ? "var(--green)" : "var(--amber)"};">L=${s.l_macro ?? "0"} · ${iss}</td>
+      <td><span class="tag-pass">${r.max_conservation_error}</span></td>
+    </tr>`;
+  }).join("") + `</tbody>`;
+
+  document.getElementById("unified-regime-tabs").innerHTML = uni.regimes.map((r, idx) => `
+    <button class="tab-btn ${idx === unifiedActiveIdx ? "active" : ""}" data-uidx="${idx}">${r.title_zh.split("（")[0]}</button>
+  `).join("");
+  document.querySelectorAll("#unified-regime-tabs .tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => { unifiedActiveIdx = Number(btn.dataset.uidx); renderUnifiedSociety(); });
+  });
+
+  const cur = uni.regimes[unifiedActiveIdx];
+  const ca = cur.authority_audit_summary || {};
+  const byAuth = ca.osdk_actions_by_authority || {};
+  const stRows = (ca.enterprise_standings || []).map(st => `<tr>
+    <td><strong>${st.firm_id}</strong></td>
+    <td style="font-family:ui-monospace,monospace;font-size:11px;">${st.uscc}</td>
+    <td>${st.active ? `<span class="tag-pass">${st.standing}</span>` : `<span class="tag-crisis">${st.standing}</span>`}</td>
+  </tr>`).join("");
+  document.getElementById("unified-auth-box").innerHTML = `
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+      <span class="tool-chip">市监 cn_aic_samr: ${byAuth.cn_aic_samr || 0} 笔</span>
+      <span class="tool-chip">税务 cn_tax_authority: ${byAuth.cn_tax_authority || 0} 笔</span>
+      <span class="tool-chip">清算 cn_clearing_settlement: ${byAuth.cn_clearing_settlement || 0} 笔</span>
+      <span class="tool-chip">仲裁 cn_arbitration: ${byAuth.cn_arbitration || 0} 笔</span>
+    </div>
+    <table class="data-table"><thead><tr><th>企业编号</th><th>国标 18 位 USCC</th><th>市监公开信用状态</th></tr></thead><tbody>${stRows}</tbody></table>
+  `;
+
+  const evItems = [];
+  (ca.events || []).forEach(e => {
+    evItems.push(`<div class="rat-card" style="margin-bottom:8px;">
+      <div class="rat-head"><span><span class="tag-crisis">${e.authority}</span> · P${e.period}</span><span class="tool-chip">${e.event_type}</span></div>
+      <div class="rat-body">${e.summary}</div>
+    </div>`);
+  });
+  (cur.adico_events || []).forEach(e => {
+    evItems.push(`<div class="rat-card" style="margin-bottom:8px;">
+      <div class="rat-head"><span><span class="tag-calm">ADICO ${e.clause_id}</span> · P${e.period} · ${e.subject_org}</span><span class="tool-chip">${e.aim}</span></div>
+      <div class="rat-body">${e.summary}</div>
+    </div>`);
+  });
+  document.getElementById("unified-events-box").innerHTML = evItems.join("") || `<div class="rat-meta">本体制未触发 ADICO 法条或威权执法（自由放任基线）</div>`;
+}
+
 function renderAllCharts() {
   renderT5Heatmap();
   renderT2Heatmap();
@@ -853,6 +978,7 @@ function renderAllCharts() {
   renderTrajectoryChart();
   renderLLMProbe();
   renderDeepSeek10Worlds();
+  renderUnifiedSociety();
 }
 
 renderAllCharts();
