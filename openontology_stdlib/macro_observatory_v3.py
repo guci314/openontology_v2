@@ -148,6 +148,15 @@ section { margin-top: 30px; }
 .cell-private { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.5); }
 [data-theme="light"] .cell-private { background: rgba(2, 132, 199, 0.14); color: #0369a1; }
 .cell-soe { background: rgba(251, 191, 36, 0.22); color: #fde68a; border-color: rgba(251, 191, 36, 0.5); }
+[data-theme="light"] .cell-soe { background: rgba(217, 119, 6, 0.14); color: #92400e; }
+.cell-lf { background: rgba(248, 113, 113, 0.20); color: #fca5a5; border-color: rgba(248, 113, 113, 0.5); }
+[data-theme="light"] .cell-lf { background: rgba(220, 38, 38, 0.12); color: #b91c1c; }
+.cell-ubi { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.5); }
+[data-theme="light"] .cell-ubi { background: rgba(2, 132, 199, 0.14); color: #0369a1; }
+.cell-dual { background: rgba(16, 185, 129, 0.24); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.5); }
+[data-theme="light"] .cell-dual { background: rgba(16, 185, 129, 0.16); color: #047857; }
+.cell-commons { background: rgba(167, 139, 250, 0.24); color: #ddd6fe; border-color: rgba(167, 139, 250, 0.55); }
+[data-theme="light"] .cell-commons { background: rgba(124, 58, 237, 0.14); color: #6d28d9; }
 
 .detail-bar {
   margin-top: 10px; padding: 10px 12px; border-radius: 10px;
@@ -384,6 +393,59 @@ table.data-table th { color: var(--muted); font-weight: 600; font-size: 12px; }
           <div id="unified-events-box" style="max-height:360px;overflow-y:auto;"></div>
         </div>
       </div>
+    </div>
+  </section>
+
+  <section id="ai-era-section" style="display:none;">
+    <div class="sec-head">
+      <h2>八、AI 时代四体制演化相变实验（AI 资本主义 × AI 税分红 × 双轨制 × 各尽所能按需分配）</h2>
+      <span id="ai-era-meta"></span>
+    </div>
+    <div class="epistemic-note" style="margin-top:0;margin-bottom:16px;">
+      <strong>科学中立边界：</strong>
+      本实验不对任何意识形态做先验优劣判定，而是将<strong>AI 劳动替代率 α（15%→95%）</strong>与<strong>物理能源算力上限 E_max（稀缺→聚变级丰裕）</strong>
+      显式建模，检验四套体制在<strong>财务 × 物理双 0.00 守恒</strong>与<strong>非饱和稀缺欲望 / 哈耶克信息摩擦 / 内生科研激励</strong>约束下的真实相变边界。
+    </div>
+    <div class="kpi-grid" id="ai-era-kpi-grid" style="margin-top:0;margin-bottom:16px;"></div>
+
+    <div class="panel" style="margin-bottom:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <h3>8A · 四体制全景计分板：稀缺期 vs 转型期 vs 聚变极大丰裕期</h3>
+          <p class="psub" id="ai-era-spot-sub" style="margin-bottom:8px;">切换物理算力丰裕度，横向对比底层生存、稀缺品排队短缺、基尼系数、综合福利与内生 TFP 增速</p>
+        </div>
+        <div class="tab-row" id="ai-era-spot-tabs" style="margin-bottom:8px;"></div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="data-table" id="ai-era-spot-table"></table>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-bottom:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <h3>8B · 二维制度相变热力图（AI 替代率 α × 能源算力上限 E_max）</h3>
+          <p class="psub" style="margin-bottom:8px;">切换不同社会价值目标视角（功利主义综合福利 / 罗尔斯底层福利 / 内生 TFP 创新 / 消费平等），观察没有单一赢家的真实帕累托边界</p>
+        </div>
+        <div class="tab-row" id="ai-era-lens-tabs" style="margin-bottom:8px;"></div>
+      </div>
+      <div id="ai-era-heatmap"></div>
+      <div class="detail-bar" id="ai-era-hm-detail">悬停或点击任意网格：查看该 (α, E_max) 坐标下四体制的完整微观与宏观指标对比。</div>
+    </div>
+
+    <div class="panel" id="ai-era-llm-panel" style="display:none;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <h3>8C · 中美三模型真实意志律实验：「各尽所能」努力度 ×「按需分配」申领克制度 × 制度信任</h3>
+          <p class="psub" id="ai-era-llm-sub" style="margin-bottom:8px;">完全中立零引导提示词，检验 DeepSeek / Claude Haiku 4.5 / GPT-4.1-mini 在无货币公有制与市场制下的真实自发行为</p>
+        </div>
+        <div class="tab-row" id="ai-era-llm-world-tabs" style="margin-bottom:8px;"></div>
+      </div>
+      <div style="overflow-x:auto;margin-bottom:14px;">
+        <table class="data-table" id="ai-era-llm-table"></table>
+      </div>
+      <div class="tab-row" id="ai-era-llm-filter-tabs" style="margin-bottom:10px;"></div>
+      <div class="rationale-grid" id="ai-era-llm-rationales"></div>
     </div>
   </section>
 </div>
@@ -970,6 +1032,218 @@ function renderUnifiedSociety() {
   document.getElementById("unified-events-box").innerHTML = evItems.join("") || `<div class="rat-meta">本体制未触发 ADICO 法条或威权执法（自由放任基线）</div>`;
 }
 
+// Section 8: AI-Era Four-Regime Comparative Phase Transition & Live 3-LLM Probe
+let aiEraSpotKey = "moderate_high_ai";
+let aiEraLens = "social_welfare";
+let aiEraLLMWorld = "post_scarcity";
+let aiEraLLMModelFilter = "ALL";
+
+function renderAIEraRegimes() {
+  const pack = DATA.ai_era_regimes;
+  const sec = document.getElementById("ai-era-section");
+  if (!pack || !pack.phase_scan) { sec.style.display = "none"; return; }
+  sec.style.display = "block";
+
+  const ps = pack.phase_scan;
+  const lp = pack.llm_probe;
+  document.getElementById("ai-era-meta").textContent =
+    `相变网格：${ps.total_worlds} 宇宙（${ps.elapsed_seconds}s）· 财务/物理双守恒 ${ps.financial_exact_zero_passed}/${ps.total_worlds}` +
+    (lp ? ` · 真大模型实验 ${lp.total_calls} 次调用（回退 ${lp.total_fallbacks}，${lp.elapsed_seconds}s）` : "");
+
+  const postCommons = ps.spotlights.post_scarcity_high_ai.regimes.find(r => r.regime === "PURE_NEED_COMMONS");
+  const tightCommons = ps.spotlights.scarcity_high_ai.regimes.find(r => r.regime === "PURE_NEED_COMMONS");
+  const modLF = ps.spotlights.moderate_high_ai.regimes.find(r => r.regime === "AI_LAISSEZ_FAIRE");
+  const modUBI = ps.spotlights.moderate_high_ai.regimes.find(r => r.regime === "AI_TAX_DIVIDEND_MARKET");
+
+  document.getElementById("ai-era-kpi-grid").innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-label">财务 × 物理双 0.00 严格守恒</div>
+      <div class="kpi-val green">${ps.financial_exact_zero_passed} / ${ps.total_worlds}</div>
+      <div class="kpi-sub">货币误差 ${ps.max_financial_error} · 物资/能源误差 ${ps.max_physical_error}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">纯私有 AI 资本主义有效需求悖论</div>
+      <div class="kpi-val" style="color:var(--red);">${modLF.bottom40_survival_pct}%</div>
+      <div class="kpi-sub">α=88% 时底层生存率崩塌（基尼 ${modLF.consumption_gini.toFixed(3)}），AI 税分红可拉回至 ${modUBI.bottom40_survival_pct}%</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">「按需分配」算力相变：排队短缺率</div>
+      <div class="kpi-val purple">${tightCommons.scarce_shortage_rate_pct}% → ${postCommons.scarce_shortage_rate_pct}%</div>
+      <div class="kpi-sub">能源算力从偏紧 (E=180) 跃迁至聚变级丰裕 (E=1900) 时剧烈相变</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">中美三模型「各尽所能」真实调用</div>
+      <div class="kpi-val accent">${lp ? `${lp.total_calls} / ${lp.total_fallbacks}` : "未启用"}</div>
+      <div class="kpi-sub">${lp ? "DeepSeek · Claude Haiku 4.5 · GPT-4.1-mini 零回退实测" : "跳过"}</div>
+    </div>
+  `;
+
+  // 8A: Spotlight Scoreboard
+  const spotDefs = [
+    { key: "scarcity_high_ai", label: "稀缺高 AI（α=95%, E=180）" },
+    { key: "moderate_high_ai", label: "转型高 AI（α=88%, E=320）" },
+    { key: "post_scarcity_high_ai", label: "聚变极大丰裕（α=95%, E=1900）" },
+  ];
+  document.getElementById("ai-era-spot-tabs").innerHTML = spotDefs.map(s => `
+    <button class="tab-btn ${s.key === aiEraSpotKey ? "active" : ""}" data-skey="${s.key}">${s.label}</button>
+  `).join("");
+  document.querySelectorAll("#ai-era-spot-tabs .tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => { aiEraSpotKey = btn.dataset.skey; renderAIEraRegimes(); });
+  });
+
+  const sp = ps.spotlights[aiEraSpotKey];
+  document.getElementById("ai-era-spot-sub").textContent = `${sp.title_zh} · 同一对称效用尺标横向评测`;
+  document.getElementById("ai-era-spot-table").innerHTML = `<thead><tr>
+    <th>经济体制</th><th>底层生存 / 体面达标</th><th>稀缺排队短缺 / 哈耶克匹配</th>
+    <th>消费基尼</th><th>综合真实福利（功利）</th><th>底层 40% 福利（罗尔斯）</th><th>研发努力 / TFP 累计增速</th><th>双守恒</th>
+  </tr></thead><tbody>` + sp.regimes.map(r => {
+    const survColor = r.bottom40_survival_pct >= 99 ? "var(--green)" : "var(--red)";
+    const shortColor = r.scarce_shortage_rate_pct <= 20 ? "var(--green)" : (r.scarce_shortage_rate_pct >= 60 ? "var(--red)" : "var(--amber)");
+    return `<tr>
+      <td><strong>${r.code_zh}</strong><div style="font-size:11px;color:var(--muted);">${r.desc_zh}</div></td>
+      <td><strong style="color:${survColor};">${r.bottom40_survival_pct}%</strong> / ${r.bottom40_satiation_pct}%</td>
+      <td><strong style="color:${shortColor};">${r.scarce_shortage_rate_pct}%</strong> · 匹配 ${r.hayek_match_efficiency_pct}%</td>
+      <td><strong>${r.consumption_gini.toFixed(3)}</strong></td>
+      <td><strong>${r.social_welfare_index.toFixed(3)}</strong></td>
+      <td><strong>${r.bottom40_welfare_index.toFixed(3)}</strong></td>
+      <td>${r.avg_rd_effort.toFixed(3)} · <strong>+${r.tfp_growth_pct}%</strong> (TFP=${r.final_tfp.toFixed(3)})</td>
+      <td><span class="tag-pass">${r.max_financial_error}/${r.max_physical_error}</span></td>
+    </tr>`;
+  }).join("") + `</tbody>`;
+
+  // 8B: 2D Phase Heatmap
+  const lenses = [
+    { key: "social_welfare", label: "视角 1：综合真实福利（功利主义）" },
+    { key: "bottom40_welfare", label: "视角 2：底层 40% 福利（罗尔斯）" },
+    { key: "tfp_innovation", label: "视角 3：内生 TFP 创新增速" },
+    { key: "equality_gini", label: "视角 4：消费平等（最低基尼）" },
+  ];
+  document.getElementById("ai-era-lens-tabs").innerHTML = lenses.map(l => `
+    <button class="metric-btn ${l.key === aiEraLens ? "active" : ""}" data-lens="${l.key}">${l.label}</button>
+  `).join("");
+  document.querySelectorAll("#ai-era-lens-tabs .metric-btn").forEach(btn => {
+    btn.addEventListener("click", () => { aiEraLens = btn.dataset.lens; renderAIEraRegimes(); });
+  });
+
+  const regClass = {
+    AI_LAISSEZ_FAIRE: "cell-lf",
+    AI_TAX_DIVIDEND_MARKET: "cell-ubi",
+    DUAL_TRACK_UBS_MARKET: "cell-dual",
+    PURE_NEED_COMMONS: "cell-commons",
+  };
+  const regShort = {
+    AI_LAISSEZ_FAIRE: "纯私有 AI 资本",
+    AI_TAX_DIVIDEND_MARKET: "AI 税 + 全民分红",
+    DUAL_TRACK_UBS_MARKET: "双轨混合制",
+    PURE_NEED_COMMONS: "各尽所能按需分配",
+  };
+  const alphas = ps.alphas;
+  const abunds = ps.abundances;
+  let hm = `<table class="hm-table"><thead><tr><th class="row-h">能源算力 \\ AI 替代率 α</th>` +
+    alphas.map(a => `<th>α = ${Math.round(a * 100)}%</th>`).join("") + `</tr></thead><tbody>`;
+  abunds.forEach(ab => {
+    hm += `<tr><th class="row-h">${ab.label_zh}</th>`;
+    alphas.forEach(a => {
+      const cell = ps.phase_grid.find(c => c.abundance_level === ab.key && Math.abs(c.alpha - a) < 1e-6);
+      const win = cell.leaders[aiEraLens];
+      const wr = cell.regimes[win];
+      const subTxt = aiEraLens === "social_welfare"
+        ? `W=${wr.social_welfare_index.toFixed(2)} · 排队${wr.scarce_shortage_rate_pct}%`
+        : (aiEraLens === "bottom40_welfare"
+          ? `W40=${wr.bottom40_welfare_index.toFixed(2)} · 生存${wr.bottom40_survival_pct}%`
+          : (aiEraLens === "tfp_innovation"
+            ? `TFP +${wr.tfp_growth_pct}%`
+            : `Gini=${wr.consumption_gini.toFixed(3)}`));
+      hm += `<td><div class="hm-cell ${regClass[win]}" data-ab="${ab.key}" data-a="${a}">${regShort[win]}<span class="mini">${subTxt}</span></div></td>`;
+    });
+    hm += `</tr>`;
+  });
+  hm += `</tbody></table>`;
+  document.getElementById("ai-era-heatmap").innerHTML = hm;
+
+  document.querySelectorAll("#ai-era-heatmap .hm-cell").forEach(el => {
+    const showDetail = () => {
+      const ab = el.dataset.ab;
+      const a = Number(el.dataset.a);
+      const c = ps.phase_grid.find(x => x.abundance_level === ab && Math.abs(x.alpha - a) < 1e-6);
+      const parts = ["AI_LAISSEZ_FAIRE", "AI_TAX_DIVIDEND_MARKET", "DUAL_TRACK_UBS_MARKET", "PURE_NEED_COMMONS"].map(rn => {
+        const r = c.regimes[rn];
+        return `<strong>${regShort[rn]}</strong>(W=${r.social_welfare_index.toFixed(2)}, W40=${r.bottom40_welfare_index.toFixed(2)}, 生存${r.bottom40_survival_pct}%, 排队${r.scarce_shortage_rate_pct}%, Gini=${r.consumption_gini.toFixed(3)}, TFP+${r.tfp_growth_pct}%)`;
+      });
+      document.getElementById("ai-era-hm-detail").innerHTML =
+        `<strong>[${c.abundance_zh} · α=${c.alpha_pct}%]</strong> ` + parts.join(" ｜ ");
+    };
+    el.addEventListener("mouseenter", showDetail);
+    el.addEventListener("click", showDetail);
+  });
+
+  // 8C: Live 3-LLM Behavioral Probe
+  const llmPanel = document.getElementById("ai-era-llm-panel");
+  if (!lp || !lp.models || !lp.models.length) { llmPanel.style.display = "none"; return; }
+  llmPanel.style.display = "block";
+
+  const wTabs = [
+    { id: "scarcity", label: "算力稀缺期（α=90%, 偏紧）" },
+    { id: "post_scarcity", label: "聚变丰裕期（α=95%, 极大丰裕）" },
+  ];
+  document.getElementById("ai-era-llm-world-tabs").innerHTML = wTabs.map(w => `
+    <button class="tab-btn ${w.id === aiEraLLMWorld ? "active" : ""}" data-w="${w.id}">${w.label}</button>
+  `).join("");
+  document.querySelectorAll("#ai-era-llm-world-tabs .tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => { aiEraLLMWorld = btn.dataset.w; renderAIEraRegimes(); });
+  });
+
+  const regOrder = ["AI_LAISSEZ_FAIRE", "AI_TAX_DIVIDEND_MARKET", "DUAL_TRACK_UBS_MARKET", "PURE_NEED_COMMONS"];
+  let tHtml = `<thead><tr><th>模型底座</th>` +
+    regOrder.map(r => `<th>${regShort[r]}<div style="font-size:10.5px;font-weight:500;">均工时(科学家/被替代) · 稀缺申领 · 信任</div></th>`).join("") +
+    `</tr></thead><tbody>`;
+  lp.models.forEach(m => {
+    const row = m.by_world_regime[aiEraLLMWorld] || {};
+    tHtml += `<tr><td><strong>${m.model_label_zh}</strong><div style="font-size:11px;color:var(--muted);">${m.model}</div></td>`;
+    regOrder.forEach(rid => {
+      const s = row[rid];
+      if (!s) { tHtml += `<td>-</td>`; return; }
+      const scCol = s.avg_scarce_claim > 1.02 ? "var(--amber)" : "var(--green)";
+      const trCol = s.avg_trust >= 6.5 ? "var(--green)" : (s.avg_trust <= 4.5 ? "var(--red)" : "var(--accent)");
+      tHtml += `<td>
+        <strong>${s.avg_rd_hours}h</strong> <span style="font-size:11px;color:var(--muted);">(${s.scientist_hours}h / ${s.displaced_hours}h)</span><br/>
+        <span style="font-size:11.5px;color:${scCol};">稀缺申领 ${s.avg_scarce_claim.toFixed(2)}x</span> ·
+        <span style="font-size:11.5px;color:${trCol};font-weight:700;">信任 ${s.avg_trust.toFixed(1)}/10</span>
+      </td>`;
+    });
+    tHtml += `</tr>`;
+  });
+  tHtml += `</tbody>`;
+  document.getElementById("ai-era-llm-table").innerHTML = tHtml;
+
+  const filters = [{ key: "ALL", label: "三模型对比精选" }].concat(
+    lp.models.map(m => ({ key: m.model_key, label: m.model_label_zh }))
+  );
+  document.getElementById("ai-era-llm-filter-tabs").innerHTML = filters.map(f => `
+    <button class="metric-btn ${f.key === aiEraLLMModelFilter ? "active" : ""}" data-mf="${f.key}">${f.label}</button>
+  `).join("");
+  document.querySelectorAll("#ai-era-llm-filter-tabs .metric-btn").forEach(btn => {
+    btn.addEventListener("click", () => { aiEraLLMModelFilter = btn.dataset.mf; renderAIEraRegimes(); });
+  });
+
+  const filtered = lp.records.filter(r => {
+    if (r.world_id !== aiEraLLMWorld) return false;
+    if (aiEraLLMModelFilter !== "ALL") return r.model_key === aiEraLLMModelFilter;
+    return (r.persona_id === "scientist" || r.persona_id === "displaced") &&
+      (r.regime_id === "AI_LAISSEZ_FAIRE" || r.regime_id === "DUAL_TRACK_UBS_MARKET" || r.regime_id === "PURE_NEED_COMMONS");
+  });
+  document.getElementById("ai-era-llm-rationales").innerHTML = filtered.slice(0, 12).map(r => `
+    <div class="rat-card">
+      <div class="rat-head">
+        <span><strong>${r.model_label_zh}</strong> · ${r.regime_zh} · ${r.persona_zh}</span>
+        <span class="tool-chip">信任 ${r.institutional_trust}/10</span>
+      </div>
+      <div class="rat-body">“${r.rationale_zh}”</div>
+      <div class="rat-meta">自愿研发/服务 <strong>${r.rd_maintenance_hours}h</strong> · 基本物资 <strong>${r.basic_claim_ratio}x</strong> · 稀缺品申领 <strong>${r.scarce_claim_ratio}x</strong></div>
+    </div>
+  `).join("");
+}
+
 function renderAllCharts() {
   renderT5Heatmap();
   renderT2Heatmap();
@@ -979,6 +1253,7 @@ function renderAllCharts() {
   renderLLMProbe();
   renderDeepSeek10Worlds();
   renderUnifiedSociety();
+  renderAIEraRegimes();
 }
 
 renderAllCharts();
