@@ -15,7 +15,7 @@ airtight zero-leak privacy isolation.
 from __future__ import annotations
 
 from decimal import Decimal, ROUND_HALF_UP
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
 from openontology import (
     Entity,
@@ -133,12 +133,13 @@ class NaturalPerson(Entity):
 class PersonBalanceSheet(Entity):
     """自然人复式资产负债表：严格守恒 net_worth = 存款 + 持股市值 + 国债 - 贷款负债。"""
 
-    person_id: str = field(primary_key=True, rls_tag=True, description="自然人唯一编号")
-    deposit_balance: Decimal = field(default=Decimal("0.00"), description="银行存款余额")
-    equity_market_value: Decimal = field(default=Decimal("0.00"), description="股票持仓总市值")
-    bond_holding_value: Decimal = field(default=Decimal("0.00"), description="国债持仓面值")
-    loan_principal: Decimal = field(default=Decimal("0.00"), description="银行贷款本金负债")
-    net_worth: Decimal = field(default=Decimal("0.00"), description="个人净资产")
+    person_id: str = field(primary_key=True, rls_tag=True, description="自然人编号")
+    full_name: str = field(default="", description="自然人姓名")
+    deposit_balance: Decimal = field(default=Decimal("0.00"), description="银行存款余额（元）")
+    equity_market_value: Decimal = field(default=Decimal("0.00"), description="股票持仓市值（元）")
+    bond_holding_value: Decimal = field(default=Decimal("0.00"), description="国债持仓面值（元）")
+    loan_principal: Decimal = field(default=Decimal("0.00"), description="贷款本金负债（元）")
+    net_worth: Decimal = field(default=Decimal("0.00"), description="个人净资产（元）")
     cumulative_utility: Decimal = field(default=Decimal("0.0000"), description="累计实现效用")
 
 
@@ -159,17 +160,20 @@ class PersonEmploymentLink(Entity):
     """自然人跨世界企业上岗关系单：将自然人绑定至雇主世界模型实例的具体岗位。"""
 
     __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
-        "active": ("laid_off", "resigned"),
+        "active": ("laid_off", "resigned", "terminated"),
         "laid_off": (),
         "resigned": (),
+        "terminated": (),
     }
     __state_labels__: ClassVar[dict[str, str]] = {
         "active": "在岗履职",
         "laid_off": "已被裁员/停岗",
         "resigned": "已主动离职",
+        "terminated": "已结束聘任",
     }
 
     link_id: str = field(primary_key=True, description="上岗关系编号")
+    binding_id: str = field(default="", index=True, description="雇主侧槽位绑定编号")
     person_id: str = field(index=True, rls_tag=True, description="自然人唯一编号")
     employer_org: str = field(index=True, description="雇主企业编号")
     bound_role: str = field(index=True, description="上岗业务岗位名称")
@@ -188,6 +192,12 @@ class PersonEmploymentLink(Entity):
         if self.status != "active":
             raise InvariantError(f"上岗关系 {self.link_id} 非在岗状态，无法停岗", code="EMPLOYMENT_NOT_ACTIVE")
         self.status = "laid_off"
+
+    @action(roles=("PersonRegistrySteward", "admin"), description="协议或解约结束聘任关系（中性终态）")
+    def terminate(self) -> None:
+        if self.status != "active":
+            raise InvariantError(f"上岗关系 {self.link_id} 非在岗状态，无法结束聘任", code="EMPLOYMENT_NOT_ACTIVE")
+        self.status = "terminated"
 
 
 @mod_np.entity(kind="ledger")
@@ -290,16 +300,24 @@ class NaturalPersonService(Service):
     def register_person(
         self,
         tx: TxContext,
-        person_id: str,
-        full_name: str,
-        skill_tier: str = "general",
-        initial_deposit: Decimal = Decimal("0.00"),
-        survival_floor: Decimal = Decimal("1.00"),
-        crra_gamma: Decimal = Decimal("1.50"),
-        leisure_weight: Decimal = Decimal("0.65"),
-        wealth_weight: Decimal = Decimal("0.35"),
-        loss_aversion: Decimal = Decimal("2.00"),
-        max_hours_per_period: Decimal = Decimal("160.00"),
+        person_id: Annotated[str, field(description="自然人编号")],
+        full_name: Annotated[str, field(description="自然人姓名")],
+        skill_tier: Annotated[
+            str,
+            field(
+                default="general",
+                choices=("general", "skilled", "engineer", "executive"),
+                choice_labels={"general": "普工", "skilled": "技工", "engineer": "工程师", "executive": "高管"},
+                description="技能等级",
+            ),
+        ] = "general",
+        initial_deposit: Annotated[Decimal, field(default=Decimal("0.00"), description="期初存款（元）")] = Decimal("0.00"),
+        survival_floor: Annotated[Decimal, field(default=Decimal("1.00"), description="单期最低生存消费量")] = Decimal("1.00"),
+        crra_gamma: Annotated[Decimal, field(default=Decimal("1.50"), description="风险厌恶系数")] = Decimal("1.50"),
+        leisure_weight: Annotated[Decimal, field(default=Decimal("0.65"), description="闲暇偏好权重")] = Decimal("0.65"),
+        wealth_weight: Annotated[Decimal, field(default=Decimal("0.35"), description="财富偏好权重")] = Decimal("0.35"),
+        loss_aversion: Annotated[Decimal, field(default=Decimal("2.00"), description="损失厌恶系数")] = Decimal("2.00"),
+        max_hours_per_period: Annotated[Decimal, field(default=Decimal("160.00"), description="单期最大可用工时")] = Decimal("160.00"),
     ) -> str:
         if tx.get(NaturalPerson, person_id) is not None:
             raise InvariantError(f"自然人 {person_id} 已登记", code="PERSON_ALREADY_EXISTS")
@@ -323,6 +341,7 @@ class NaturalPersonService(Service):
         tx.add(
             PersonBalanceSheet(
                 person_id=person_id,
+                full_name=full_name,
                 deposit_balance=dep,
                 equity_market_value=Decimal("0.00"),
                 bond_holding_value=Decimal("0.00"),
@@ -337,9 +356,17 @@ class NaturalPersonService(Service):
     def credit_income(
         self,
         tx: TxContext,
-        person_id: Ref[NaturalPerson],
-        amount: Decimal,
-        income_kind: str = "wage",
+        person_id: Annotated[Ref[NaturalPerson], field(description="自然人")],
+        amount: Annotated[Decimal, field(description="入账金额（元）")],
+        income_kind: Annotated[
+            str,
+            field(
+                default="wage",
+                choices=("wage", "dividend", "welfare", "interest", "other"),
+                choice_labels={"wage": "工资收入", "dividend": "股息分红", "welfare": "福利补贴", "interest": "利息收入", "other": "其他收入"},
+                description="收入类型",
+            ),
+        ] = "wage",
     ) -> Decimal:
         amt = _q2(amount)
         if amt <= Decimal("0.00"):
@@ -355,8 +382,8 @@ class NaturalPersonService(Service):
     def debit_expense(
         self,
         tx: TxContext,
-        person_id: Ref[NaturalPerson],
-        amount: Decimal,
+        person_id: Annotated[Ref[NaturalPerson], field(description="自然人")],
+        amount: Annotated[Decimal, field(description="支出金额（元）")],
     ) -> Decimal:
         amt = _q2(amount)
         if amt <= Decimal("0.00"):
@@ -518,6 +545,7 @@ class NaturalPersonService(Service):
         bound_role: str,
         wage_rate: Decimal,
         contracted_hours: Decimal = Decimal("80.00"),
+        binding_id: str = "",
     ) -> str:
         person = tx.require(NaturalPerson, person_id)
         if person.status == "archived":
@@ -527,14 +555,17 @@ class NaturalPersonService(Service):
         if existing is not None and existing.status == "active":
             existing.wage_rate = _q2(wage_rate)
             existing.contracted_hours = _q2(contracted_hours)
+            if binding_id:
+                existing.binding_id = str(binding_id)
             return lid
-        # If previously laid_off/resigned, allocate versioned rehire link id
+        # If previously laid_off/resigned/terminated, allocate versioned rehire link id
         if existing is not None:
             seq = len(tx.query(PersonEmploymentLink, person_id=person_id)) + 1
             lid = f"{lid}::{seq}"
         tx.add(
             PersonEmploymentLink(
                 link_id=lid,
+                binding_id=str(binding_id or ""),
                 person_id=person_id,
                 employer_org=employer_org,
                 bound_role=bound_role,
@@ -637,12 +668,14 @@ class NaturalPersonRole(Role):
 class PersonRegistrySteward(Role):
     """负责自然人登记开户、雇主上岗绑定/裁员停岗及交易所收盘市价重估。"""
 
+    rls_unscoped = True
     allowed_actions = (
         NaturalPerson.update_inflation_expectation,
         NaturalPerson.mark_insolvent,
         NaturalPerson.rehabilitate,
         NaturalPerson.archive,
         PersonEmploymentLink.lay_off,
+        PersonEmploymentLink.terminate,
         NaturalPersonService.register_person,
         NaturalPersonService.credit_income,
         NaturalPersonService.debit_expense,

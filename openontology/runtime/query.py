@@ -121,9 +121,16 @@ def parse_order_specs(entity_cls: type[Entity], fields: Sequence[str]) -> tuple[
     return tuple(specs)
 
 
-def _apply_rls(stmt: Select[Any], entity_ref: Any, entity_cls: type[Entity], actor: Actor) -> Select[Any]:
+def _apply_rls(
+    stmt: Select[Any],
+    entity_ref: Any,
+    entity_cls: type[Entity],
+    actor: Actor,
+    *,
+    rls_unscoped: bool = False,
+) -> Select[Any]:
     """Push RLS tag filters directly into SQL WHERE clauses for an entity or alias."""
-    if actor.role == "admin":
+    if actor.role == "admin" or rls_unscoped:
         return stmt
     for rls_col in entity_cls.__oo_rls__:
         if rls_col not in actor.rls_tags:
@@ -241,6 +248,7 @@ def build_select_stmt(
     limit_val: int | None,
     offset_val: int | None,
     actor: Actor,
+    rls_unscoped: bool = False,
 ) -> Select[Any]:
     """Compile an ``ObjectSet`` query chain into a governed SQLAlchemy 2.0 ``Select``."""
     stmt = select(target_cls)
@@ -259,14 +267,14 @@ def build_select_stmt(
                 join_cond = getattr(dst_ref, ref_field) == getattr(src_alias, hop.source_cls.primary_key_name())
             stmt = stmt.join(src_alias, join_cond)
             # Enforce RLS + predicates on every traversed hop!
-            stmt = _apply_rls(stmt, src_alias, hop.source_cls, actor)
+            stmt = _apply_rls(stmt, src_alias, hop.source_cls, actor, rls_unscoped=rls_unscoped)
             for pred in hop.source_predicates:
                 stmt = _apply_predicate(stmt, src_alias, hop.source_cls, pred)
         # Deduplicate target entities when traversing 1-to-N -> N-to-1
         stmt = stmt.distinct()
 
     # Apply RLS & predicates on target entity
-    stmt = _apply_rls(stmt, target_cls, target_cls, actor)
+    stmt = _apply_rls(stmt, target_cls, target_cls, actor, rls_unscoped=rls_unscoped)
     for pred in predicates:
         stmt = _apply_predicate(stmt, target_cls, target_cls, pred)
 
@@ -291,6 +299,7 @@ def execute_aggregate(
     actor: Actor,
     specs: dict[str, tuple[str, str]],
     allowed_pks: Sequence[Any] | None = None,
+    rls_unscoped: bool = False,
 ) -> dict[str, Any]:
     """Execute governed SQL aggregations (sum / avg / min / max / count) over an ObjectSet.
 
@@ -332,6 +341,7 @@ def execute_aggregate(
         limit_val=None,
         offset_val=None,
         actor=actor,
+        rls_unscoped=rls_unscoped,
     )
     if allowed_pks is not None:
         base_stmt = base_stmt.where(getattr(target_cls, pk_name).in_(list(allowed_pks)))

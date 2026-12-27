@@ -77,6 +77,23 @@ from .primitives import (
     ProtocolEnvelope,
     Quantity,
 )
+from .world import (
+    AcceptanceMode,
+    BindingLifecyclePayload,
+    BindingStatus,
+    EventContract,
+    EventInterface,
+    LOCAL_WORLD_NAMESPACE,
+    SlotDescriptor,
+    SlotKind,
+    WorldBinding,
+    WorldInstance,
+    WorldKind,
+    WorldRef,
+    make_local_world_uri,
+    make_world_uri,
+    parse_world_uri,
+)
 
 __all__ = [
     # Clean M2 Metamodel (RFC-0002)
@@ -142,6 +159,22 @@ __all__ = [
     "DateRange",
     "ExternalIdentifier",
     "ProtocolEnvelope",
+    # Fractal WorldInstance & Slot Primitives (RFC-0010 v2)
+    "WorldKind",
+    "SlotKind",
+    "BindingStatus",
+    "AcceptanceMode",
+    "LOCAL_WORLD_NAMESPACE",
+    "WorldRef",
+    "EventContract",
+    "EventInterface",
+    "BindingLifecyclePayload",
+    "SlotDescriptor",
+    "WorldBinding",
+    "WorldInstance",
+    "make_local_world_uri",
+    "make_world_uri",
+    "parse_world_uri",
     # Errors
     "OpenOntologyError",
     "InvariantError",

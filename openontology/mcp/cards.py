@@ -984,12 +984,22 @@ def build_service_card(
         choice_labels_by_entity=choice_labels_by_entity,
     )
 
+    sync_reject_summary = ""
+    if phase == "committed":
+        for _ob in safe_outbox:
+            _ores = _ob.get("outbox_result") if isinstance(_ob, Mapping) else None
+            if isinstance(_ores, Mapping) and (
+                bool(_ores.get("rejected")) or str(_ores.get("outcome") or "").startswith("rejected")
+            ):
+                sync_reject_summary = str(_ores.get("summary") or _ores.get("处理结果") or "对端明确拒收，已完成本地回滚/关单")
+                break
+
     nice_target = _short_zh_action_label(target_name, description)
     phase_titles = {
         "readonly_result": f"只读查询 · {nice_target}",
         "form": f"填写表单 · {nice_target}",
         "dry_run_preview": f"变更预演 · {nice_target}",
-        "committed": f"执行成功 · {nice_target}",
+        "committed": f"对端拒收已处理 · {nice_target}" if sync_reject_summary else f"执行成功 · {nice_target}",
         "rejected": f"校验未通过 · {nice_target}",
     }
     phase_subtitles = {
@@ -1001,9 +1011,13 @@ def build_service_card(
             else "提交前确认核对（尚未生效，请核对以下变动明细）"
         ),
         "committed": (
-            "沙盘演练已生效（已自动熔断外部系统真实写入）"
-            if (mode == "sandbox" and safe_outbox)
-            else "已提交生效"
+            sync_reject_summary
+            if sync_reject_summary
+            else (
+                "沙盘演练已生效（已自动熔断外部系统真实写入）"
+                if (mode == "sandbox" and safe_outbox)
+                else "已提交生效"
+            )
         ),
         "rejected": "未通过业务规则校验",
     }

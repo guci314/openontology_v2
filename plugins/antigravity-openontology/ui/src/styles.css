@@ -992,9 +992,15 @@ select.oo-input {
 .oo-switcher-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: nowrap;
+  gap: 6px 8px;
+  flex-wrap: wrap;
   min-width: 0;
+}
+
+.oo-switcher-bar .oo-badge,
+.oo-switcher-bindings-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .oo-switcher-current {
@@ -1003,8 +1009,8 @@ select.oo-input {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  min-width: 0;
-  flex: 1 1 auto;
+  min-width: 110px;
+  flex: 1 1 140px;
 }
 
 .oo-switcher-trigger {
@@ -1168,4 +1174,89 @@ select.oo-input {
   color: var(--color-text-warning, #9a6700);
   font-size: 11.5px;
   line-height: 1.45;
+}
+
+.oo-badge-federated {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: var(--color-text-info, #0969da);
+}
+
+.oo-switcher-linked {
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--color-background-info, rgba(9, 105, 218, 0.06));
+  border: 1px dashed var(--color-border-info, rgba(9, 105, 218, 0.35));
+}
+
+.oo-bindings-drawer {
+  margin: 0 0 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));
+  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));
+}
+
+.oo-bindings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.oo-bindings-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.oo-bindings-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.oo-bindings-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.oo-binding-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));
+  background: var(--color-background-primary, transparent);
+}
+
+.oo-binding-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.oo-binding-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.oo-binding-name {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.oo-pill-err {
+  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));
+  color: var(--color-text-danger, #cf222e);
+  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));
 }

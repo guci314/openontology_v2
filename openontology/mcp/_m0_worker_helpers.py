@@ -289,6 +289,8 @@ def format_staged_outbox(
     staged: Sequence[Mapping[str, Any]],
     flat_lbls: Mapping[str, str],
     display_label_fn: Callable[[str | None, str], str],
+    *,
+    runtime: Any = None,
 ) -> list[dict[str, Any]]:
     # Also build entity-ref-stem -> Chinese label map (e.g. LabBooking.client -> client_id: "科研客户单位")
     ref_stem_labels: dict[str, str] = {}
@@ -319,6 +321,24 @@ def format_staged_outbox(
                     if desc and desc.lower() != fk.lower():
                         param_labels[fk] = desc
         rec["param_labels"] = param_labels
+        # Enrich with actual post-commit synchronous outbox execution status & result if already dispatched
+        cid = str(rec.get("call_id") or "")
+        if runtime is not None and cid and hasattr(runtime, "_outbox_tbl") and hasattr(runtime, "engine"):
+            try:
+                from sqlalchemy import select as _sa_select
+                with runtime.engine.connect() as _conn:
+                    _row = _conn.execute(
+                        _sa_select(runtime._outbox_tbl).where(runtime._outbox_tbl.c.call_id == cid)
+                    ).mappings().first()
+                if _row is not None:
+                    rec["outbox_status"] = str(_row.get("status") or "")
+                    raw_res = _row.get("result_json")
+                    if raw_res:
+                        parsed_res = json.loads(str(raw_res))
+                        if isinstance(parsed_res, Mapping):
+                            rec["outbox_result"] = dict(parsed_res)
+            except Exception:
+                pass
         out.append(rec)
     return out
 
@@ -341,6 +361,14 @@ def friendly_error(
         )
     if raw_code == "PARAMS_HASH_MISMATCH":
         return ("PARAMS_HASH_MISMATCH", "提交参数与预演快照不一致，请重新预演核对后再提交。")
+    if raw_code == "BINDING_REVOKED":
+        return ("BINDING_REVOKED", "您在该岗位的授权已解除或已办理离岗解绑，权限已立即失效，无法继续操作。")
+    if raw_code == "ACTOR_DISABLED":
+        return ("ACTOR_DISABLED", "当前岗位账号已被暂停或停用，暂时无法继续办理业务，请联系管理员核实。")
+    if raw_code == "IAM_ADMIN_REQUIRED":
+        return ("IAM_ADMIN_REQUIRED", "当前岗位仅支持查看，无权直接变更系统级绑定或人员名录，请通过业务流程按钮操作或联系系统管理员。")
+    if raw_code == "REVOCATION_UNAUTHORIZED":
+        return ("REVOCATION_UNAUTHORIZED", "仅绑定双方主体有权发起解绑，第三方无权代为撤权。")
     if "unique constraint failed" in low or "integrityerror" in low:
         return ("DUPLICATE_KEY", "编号或唯一字段已存在，无法重复创建（请更换编号，或留空由系统自动生成）。")
     if "not null constraint failed" in low:
@@ -863,3 +891,259 @@ def available_entity_actions(
             action_entry["suggested_params"] = suggested_params
         out.append(action_entry)
     return out
+
+
+def _short_slot_label(runtime: Any, slot_kind: str, slot_name: str) -> str:
+    onto = runtime.ontology
+    spec = None
+    if slot_kind == "role":
+        spec = onto.roles.get(slot_name)
+    elif slot_kind in ("organ", "agent"):
+        spec = onto.agent_interfaces.get(slot_name)
+    elif slot_kind == "service":
+        spec = onto.service_interfaces.get(slot_name)
+    if spec is None:
+        return slot_name
+    lbl = getattr(spec, "label", "") or ""
+    if lbl:
+        return str(lbl)
+    doc = (getattr(spec, "description", "") or "").strip().splitlines()[0].strip()
+    for sep in ("：", ":", "—", "（", "("):
+        if sep in doc:
+            doc = doc.split(sep, 1)[0].strip()
+    return doc or slot_name
+
+
+def find_linked_actors(runtime: Any, external_identity: str) -> dict[str, Any]:
+    """Return active actors in ``runtime`` bound to exact ``external_identity`` (lazy cross-world discovery)."""
+    ext = str(external_identity or "").strip()
+    if not ext or not hasattr(runtime, "actors"):
+        return {"items": []}
+    onto = runtime.ontology
+    onto_doc = (onto.description or "").strip().splitlines()[0].strip()
+    for sep in ("：", ":", "—", "（", "("):
+        if sep in onto_doc:
+            onto_doc = onto_doc.split(sep, 1)[0].strip()
+    onto_label = onto_doc or onto.name
+    out: list[dict[str, Any]] = []
+    for rec in runtime.actors.find_by_external_identity(ext, include_disabled=False):
+        if rec.status != "active":
+            continue
+        sk = "role" if rec.target_kind == "role" else "organ"
+        out.append(
+            {
+                "actor_id": rec.actor_id,
+                "display_name": rec.display_name or rec.actor_id,
+                "actor_type": rec.actor_type,
+                "external_identity": rec.external_identity,
+                "is_federated": True,
+                "surface": "role" if rec.target_kind == "role" else "mailbox",
+                "role": rec.target_name,
+                "role_label": _short_slot_label(runtime, sk, rec.target_name),
+                "rls_tags": dict(rec.rls_tags),
+                "ontology": onto.name,
+                "ontology_label": onto_label,
+            }
+        )
+    return {"items": out}
+
+
+def handle_binding_ops(runtime: Any, actor: Any, op: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    """Generic M2 WorldBinding slot management handler for M0 worker (RFC-0010)."""
+    from ..errors import PermissionDeniedError
+    from ..runtime.security import rls_scope_matches
+    from ..world import make_local_world_uri
+
+    wb = runtime.world_bindings
+    if op == "list_bindings":
+        sk = params.get("slot_kind")
+        sn = params.get("slot_name")
+        inc_rev = bool(params.get("include_disabled", False))
+        prod_locked = bool(params.get("production_locked", False))
+        is_unscoped = actor.role == "admin" or (
+            hasattr(runtime, "_is_rls_unscoped") and runtime._is_rls_unscoped(actor)
+        )
+        caller_rec = runtime.actors.get(actor.actor_id) if hasattr(runtime, "actors") else None
+        caller_ext = str(getattr(caller_rec, "external_identity", "") or "")
+
+        def _binding_visible(b_rls: Mapping[str, Any], b_uri: str, b_aid: str = "") -> bool:
+            if prod_locked and actor.role != "admin":
+                if b_aid and b_aid == actor.actor_id:
+                    return True
+                if caller_ext and b_uri == caller_ext:
+                    return True
+                return False
+            if is_unscoped:
+                return True
+            clean_rls = {str(k): str(v) for k, v in dict(b_rls or {}).items() if v is not None and str(v) != ""}
+            if clean_rls:
+                return rls_scope_matches(actor, clean_rls)
+            if actor.rls_tags:
+                # Tenant-locked actor only sees unscoped bindings belonging to itself
+                return bool((b_aid and b_aid == actor.actor_id) or (caller_ext and b_uri == caller_ext))
+            return True
+
+        explicit = wb.list(
+            slot_kind=str(sk) if sk else None,
+            slot_name=str(sn) if sn else None,
+            include_revoked=inc_rev,
+        )
+        items: list[dict[str, Any]] = []
+        seen_ext: set[tuple[str, str]] = set()
+        for b in explicit:
+            if not _binding_visible(b.rls_tags, b.bound_world_uri):
+                continue
+            d = b.model_dump(mode="json")
+            d["direction"] = "inward" if b.slot_kind in ("role", "organ") else "requires"
+            d["slot_label"] = _short_slot_label(runtime, b.slot_kind, b.slot_name)
+            items.append(d)
+            seen_ext.add((b.slot_name, b.bound_world_uri))
+        # Project legacy ActorDirectory entries that don't yet have an explicit WorldBinding row
+        if sk in (None, "role", "organ", "agent"):
+            for rec in runtime.actors.list(include_disabled=inc_rev, by_actor=actor):
+                slot_k = "role" if rec.target_kind == "role" else "organ"
+                if sk and sk != slot_k:
+                    continue
+                if sn and sn != rec.target_name:
+                    continue
+                uri = rec.external_identity or make_local_world_uri(rec.actor_id)
+                if (rec.target_name, uri) in seen_ext:
+                    continue
+                if not _binding_visible(rec.rls_tags, uri, rec.actor_id):
+                    continue
+                items.append(
+                    {
+                        "binding_id": f"actor::{rec.actor_id}",
+                        "host_world_uri": runtime.world_uri,
+                        "slot_kind": slot_k,
+                        "direction": "inward",
+                        "slot_name": rec.target_name,
+                        "slot_label": _short_slot_label(runtime, slot_k, rec.target_name),
+                        "bound_world_uri": uri,
+                        "bound_display_name": rec.display_name,
+                        "bound_kind": "agent" if rec.actor_type == "agent" else ("pooled_ontology" if uri.startswith("world://") and not uri.startswith("world://_local/") else "human"),
+                        "required_interface": "",
+                        "rls_tags": dict(rec.rls_tags),
+                        "contract_ref": "",
+                        "acceptance_mode": "direct",
+                        "status": "active" if rec.status == "active" else "suspended",
+                        "created_at": rec.created_at,
+                        "updated_at": rec.updated_at,
+                        "actor_id": rec.actor_id,
+                        "legacy_actor_mirror": True,
+                    }
+                )
+        return {
+            "world_uri": runtime.world_uri,
+            "can_manage": bool(actor.role == "admin"),
+            "declared_slots": [s.model_dump(mode="json") for s in wb.describe_declared_slots()],
+            "count": len(items),
+            "bindings": items,
+        }
+
+    if actor.role != "admin":
+        raise PermissionDeniedError(
+            f"world_ops op={op!r} requires role='admin' (started with --allow-admin)",
+            code="IAM_ADMIN_REQUIRED",
+        )
+
+    if op == "bind_slot":
+        slot_kind = str(params.get("slot_kind") or "role").strip()
+        slot_name = str(params.get("slot_name") or params.get("target_name") or "").strip()
+        bound_uri = str(params.get("bound_world_uri") or params.get("external_identity") or "").strip()
+        if not slot_name or not bound_uri:
+            raise ValueError("world_ops op='bind_slot' requires 'slot_name' and 'bound_world_uri'")
+        rec = wb.bind(
+            slot_kind=slot_kind,  # type: ignore[arg-type]
+            slot_name=slot_name,
+            bound_world_uri=bound_uri,
+            bound_display_name=str(params.get("display_name") or bound_uri),
+            bound_kind=str(params.get("bound_kind") or "ontology"),  # type: ignore[arg-type]
+            rls_tags=dict(params.get("rls_tags") or {}),
+            acceptance_mode=str(params.get("acceptance_mode") or "direct"),  # type: ignore[arg-type]
+            actor_id=str(params["actor_id"]) if params.get("actor_id") else None,
+            by_actor=actor,
+        )
+        return {"binding": rec.model_dump(mode="json")}
+
+    bid = str(params.get("binding_id") or "").strip()
+    if not bid:
+        raise ValueError(f"world_ops op={op!r} requires 'binding_id'")
+    # Allow suspending/enabling/revoking projected legacy actor bindings seamlessly (P0-5: disable <-> suspended!)
+    if bid.startswith("actor::"):
+        aid = bid[len("actor::") :]
+        if op == "suspend_binding":
+            arec = runtime.actors.disable(aid, by_actor=actor)
+            return {"actor": arec.model_dump(mode="json"), "suspended": True}
+        if op == "revoke_binding":
+            arec = runtime.actors.disable(aid, by_actor=actor)
+            return {"actor": arec.model_dump(mode="json"), "revoked": True}
+        if op == "accept_binding":
+            arec = runtime.actors.enable(aid, by_actor=actor)
+            return {"actor": arec.model_dump(mode="json"), "accepted": True}
+
+    if op == "accept_binding":
+        rec = wb.accept(bid, by_actor=actor)
+    elif op == "suspend_binding":
+        rec = wb.suspend(bid, reason=str(params.get("reason") or ""), by_actor=actor)
+    else:
+        rec = wb.revoke(bid, reason=str(params.get("reason") or ""), by_actor=actor)
+    return {"binding": rec.model_dump(mode="json")}
+
+
+def handle_actor_ops(runtime: Any, actor: Any, op: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    """Extracted M0 worker ActorDirectory ops handler (RFC-0010 Phase 0 line-ceiling headroom)."""
+    from ..errors import PermissionDeniedError
+
+    if op == "list_actors":
+        t_name = params.get("target_name")
+        t_kind = params.get("target_kind")
+        inc_dis = bool(params.get("include_disabled", False))
+        recs = runtime.actors.list(
+            target_name=str(t_name) if t_name else None,
+            target_kind=t_kind,  # type: ignore[arg-type]
+            include_disabled=inc_dis,
+            by_actor=actor,
+        )
+        return {
+            "count": len(recs),
+            "actors": [r.model_dump(mode="json") for r in recs],
+        }
+    if actor.role != "admin":
+        raise PermissionDeniedError(
+            f"world_ops op={op!r} requires role='admin' (started with --allow-admin)",
+            code="IAM_ADMIN_REQUIRED",
+        )
+    if op == "register_actor":
+        d_name = str(params.get("display_name") or "").strip()
+        t_name = str(params.get("target_name") or "").strip()
+        if not d_name or not t_name:
+            raise ValueError("world_ops op='register_actor' requires 'display_name' and 'target_name'")
+        rec = runtime.actors.register(
+            display_name=d_name,
+            target_name=t_name,
+            actor_id=str(params["actor_id"]) if params.get("actor_id") else None,
+            actor_type="agent" if str(params.get("actor_type") or "human") == "agent" else "human",
+            target_kind=params.get("target_kind"),  # type: ignore[arg-type]
+            rls_tags=dict(params.get("rls_tags") or {}),
+            external_identity=str(params.get("external_identity") or ""),
+            by_actor=actor,
+        )
+        return {"actor": rec.model_dump(mode="json")}
+    aid = str(params.get("actor_id") or "").strip()
+    if not aid:
+        raise ValueError(f"world_ops op={op!r} requires 'actor_id'")
+    if op == "update_actor":
+        rec = runtime.actors.update(
+            aid,
+            display_name=params.get("display_name"),
+            rls_tags=params.get("rls_tags"),
+            external_identity=params.get("external_identity"),
+            status=params.get("status"),  # type: ignore[arg-type]
+            by_actor=actor,
+        )
+    elif op == "disable_actor":
+        rec = runtime.actors.disable(aid, by_actor=actor)
+    else:
+        rec = runtime.actors.enable(aid, by_actor=actor)
+    return {"actor": rec.model_dump(mode="json")}

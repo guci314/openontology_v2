@@ -30,8 +30,22 @@ from .brain_sim import (
     resolve_simulation_model,
 )
 from .clock import Clock, ScheduledJob
+from .bindings import (
+    ObjectWorldInstance,
+    OntologyWorldInstance,
+    PooledWorldRuntime,
+    SQLBindingRegistry,
+    enforce_runtime_caller_access,
+)
 from .directory import ActorDirectory, ActorRecord, SQLActorDirectory, resolve_session_actor
 from .engine import OntologyRuntime
+from .relay import (
+    DefiniteRejectError,
+    RelayEventRecord,
+    RelayMessageRecord,
+    SQLiteFederationRelay,
+    sign_relay_envelope,
+)
 from .falsifier import (
     CallableSnapshotProbe,
     CoverageGapReport,
@@ -66,6 +80,16 @@ __all__ = [
     "ActorRecord",
     "SQLActorDirectory",
     "resolve_session_actor",
+    "SQLBindingRegistry",
+    "enforce_runtime_caller_access",
+    "ObjectWorldInstance",
+    "OntologyWorldInstance",
+    "PooledWorldRuntime",
+    "DefiniteRejectError",
+    "SQLiteFederationRelay",
+    "RelayMessageRecord",
+    "RelayEventRecord",
+    "sign_relay_envelope",
     "RuntimeGateway",
     "GatewayCallResult",
     "Clock",

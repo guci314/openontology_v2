@@ -98,7 +98,12 @@ function matchesQuery(entry, q) {
   return hay.includes(needle);
 }
 
-export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitchSession, onActivateIdentity, onLoadDirectory }) {
+export function renderIdentitySwitcher(
+  el,
+  clearNode,
+  state,
+  { formatActorRole, onSwitchSession, onActivateIdentity, onLoadDirectory, onToggleBindings }
+) {
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
   const active = sessions.find((s) => s.session_id === state.activeSessionId) || sessions[0] || null;
   const switcherMode = state.switcherMode === "production" ? "production" : "directory";
@@ -147,6 +152,16 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
 
   const curSpan = el("span", "oo-switcher-current", `${curIcon} ${curWho}`);
   bar.appendChild(curSpan);
+  const curIsFederated = Boolean(
+    (active && (active.is_federated || (active.external_identity && String(active.external_identity).startsWith("world://")))) ||
+      (state.currentCard &&
+        state.currentCard.actor &&
+        state.currentCard.actor.external_identity &&
+        String(state.currentCard.actor.external_identity).startsWith("world://"))
+  );
+  if (curIsFederated && !(active && (active.surface === "mailbox" || active.surface === "public"))) {
+    bar.appendChild(el("span", "oo-badge oo-badge-federated", "🌐 联邦主体"));
+  }
   if (curIsAgent && !(active && (active.surface === "mailbox" || active.surface === "public"))) {
     bar.appendChild(el("span", "oo-badge oo-badge-role", "数字员工"));
   }
@@ -166,6 +181,19 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
   toggleBtn.type = "button";
   toggleBtn.setAttribute("data-oo-switcher-toggle", "1");
   bar.appendChild(toggleBtn);
+  const activeSurface = (active && active.surface) || (state.currentCard && state.currentCard.card_type === "mailbox" ? "mailbox" : "role");
+  if (
+    switcherMode === "directory" &&
+    activeSurface !== "mailbox" &&
+    activeSurface !== "public" &&
+    typeof onToggleBindings === "function"
+  ) {
+    const bindBtn = el("button", "oo-btn oo-switcher-bindings-btn", state._bindingsOpen ? "收起绑定" : "🔗 槽位绑定");
+    bindBtn.type = "button";
+    bindBtn.setAttribute("data-oo-bindings-toggle", "1");
+    bindBtn.addEventListener("click", () => onToggleBindings());
+    bar.appendChild(bindBtn);
+  }
   host.appendChild(bar);
 
   const popover = el("div", "oo-switcher-popover");
@@ -245,12 +273,12 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
       }
       if (typeof onActivateIdentity === "function") {
         onActivateIdentity({
-          peer_session_id: (selWorld && selWorld.peerSessionId) || state.activeSessionId || undefined,
+          peer_session_id: entry.peer_session_id || (selWorld && selWorld.peerSessionId) || state.activeSessionId || undefined,
           runtime_module: entry.runtime_module || (selWorld && selWorld.runtimeModule) || (roster && roster.runtime_module) || "",
           db_path: entry.db_path || (selWorld && selWorld.dbPath) || (roster && roster.db_path) || "",
           mode: targetMode,
           world_id: targetWorldId,
-          sandbox_peer_session_id: targetMode === "sandbox" && selWorld ? selWorld.peerSessionId : undefined,
+          sandbox_peer_session_id: targetMode === "sandbox" ? (entry.peer_session_id || (selWorld ? selWorld.peerSessionId : undefined)) : undefined,
           surface: entry.surface || "role",
           role: entry.role || "",
           actor_id: entry.actor_id || "",
@@ -284,6 +312,9 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
       btn.appendChild(left);
 
       const right = el("span", "oo-switcher-row-meta", "");
+      if (entry.is_federated || (entry.external_identity && String(entry.external_identity).startsWith("world://"))) {
+        right.appendChild(el("span", "oo-pill oo-pill-info", "🌐 联邦"));
+      }
       if (entry.actor_type === "agent") {
         right.appendChild(el("span", "oo-pill", "数字员工"));
       }
@@ -299,6 +330,52 @@ export function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, 
     };
 
     const bodyBox = el("div", "oo-switcher-body");
+
+    // Cross-world linked fractal identities sharing the exact same sovereign external_identity
+    const activeExt =
+      (active && active.external_identity ? String(active.external_identity) : "") ||
+      (state.currentCard && state.currentCard.actor && state.currentCard.actor.external_identity
+        ? String(state.currentCard.actor.external_identity)
+        : "");
+    const linkedFromState = Array.isArray(state.linkedIdentities) ? state.linkedIdentities : [];
+    const linkedDerived = activeExt
+      ? sessions.filter(
+          (s) =>
+            s.session_id !== state.activeSessionId &&
+            String(s.external_identity || "") === activeExt
+        )
+      : [];
+    const linkedMap = new Map();
+    if (activeExt) {
+      for (const ls of [...linkedFromState, ...linkedDerived]) {
+        if (!ls || String(ls.external_identity || "") !== activeExt) continue;
+        if (ls.session_id && ls.session_id === state.activeSessionId) continue;
+        const lkey = ls.session_id || `lazy|${ls.ontology || ""}|${ls.role || ""}|${ls.actor_id || ""}`;
+        if (!linkedMap.has(lkey) || (ls.session_id && !linkedMap.get(lkey).session_id)) {
+          linkedMap.set(lkey, ls);
+        }
+      }
+    }
+    const linkedList = Array.from(linkedMap.values()).filter((s) => matchesQuery(s, q));
+    if (linkedList.length > 0) {
+      const lSec = el("div", "oo-switcher-sec oo-switcher-linked");
+      lSec.appendChild(el("div", "oo-switcher-sec-title", "🔗 关联世界身份（跨世界直达）"));
+      for (const ls of linkedList) {
+        const ontoTxt = ls.ontology_label || ls.ontology || "";
+        const rLbl = ls.role_label || formatActorRole(ls.role);
+        lSec.appendChild(
+          makeActorRow(
+            {
+              ...ls,
+              display_name: `${ontoTxt} · ${rLbl}`,
+              role_label: ls.display_name || rLbl,
+            },
+            { showRoleSubtitle: false }
+          )
+        );
+      }
+      bodyBox.appendChild(lSec);
+    }
 
     if (switcherMode === "production") {
       const filtered = worldSessions.filter((s) => matchesQuery(s, q));
@@ -774,6 +851,7 @@ export function createSwitcherCallbacks({ state, bridge, extractToolPayload, inv
           }
           if (d.switcher_mode) state.switcherMode = d.switcher_mode;
           if (d.roster !== undefined) state.identityRoster = d.roster;
+          if (Array.isArray(d.linked_identities)) state.linkedIdentities = d.linked_identities;
           state._switcherError = "";
         }
         if (state._switcherOpen) render();

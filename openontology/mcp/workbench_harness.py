@@ -19,10 +19,12 @@ import importlib
 import importlib.util
 import inspect
 import json
+import os
 import secrets
 import sys
 import tempfile
 import threading
+from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -357,9 +359,12 @@ def _discover_personas(
         specs: list[tuple[str, str, dict[str, Any]]] = []
         first_role_spec: tuple[str, str, str] | None = None
         organ_specs: list[tuple[str, str, str]] = []
-        for rname, rspec in onto.roles.items():
-            if rspec.public:
-                continue
+        non_public_roles = [
+            (rname, rspec) for rname, rspec in onto.roles.items() if not rspec.public
+        ]
+        # Prefer roles that already have active registered actors as primary landing & sandbox persona
+        non_public_roles.sort(key=lambda item: (0 if by_target.get(item[0]) else 1))
+        for rname, rspec in non_public_roles:
             r_label = _short_label(rspec.description, rname)
             actor_recs = by_target.get(rname) or []
             actor_id = actor_recs[0].actor_id if actor_recs else f"human:{rname.lower()}_01"
@@ -405,36 +410,81 @@ def build_workbench_server(
     db_path: str | Path | None = None,
     rls_tags: dict[str, str] | None = None,
     run_sync: bool = False,
+    peer_runtimes: Sequence[str] = (),
+    relay_db_path: str | Path | None = None,
 ) -> tuple[ThreadingHTTPServer, Any, dict[str, dict[str, Any]], Path, dict[str, Any] | None]:
-    """Create a live local HTTP server hosting all auto-discovered M0 sessions for ``runtime_module``."""
+    """Create a live local HTTP server hosting all auto-discovered M0 sessions for one or more federated worlds."""
     work_dir = Path(tempfile.mkdtemp(prefix="oo_m0_workbench_"))
     eff_db = Path(db_path).resolve() if db_path else (work_dir / "brain.sqlite3")
     eff_db.parent.mkdir(parents=True, exist_ok=True)
     adapter_dir = work_dir / "adapters"
 
-    persona_specs, sync_report, onto_label = _discover_personas(
-        runtime_module, eff_db, adapter_dir, run_sync=run_sync, rls_tags=rls_tags
-    )
+    peers = [str(p).strip() for p in (peer_runtimes or ()) if str(p).strip()]
+    multi_world = bool(peers)
+    if multi_world or relay_db_path:
+        eff_relay = Path(relay_db_path).resolve() if relay_db_path else (work_dir / "relay.sqlite3")
+        eff_relay.parent.mkdir(parents=True, exist_ok=True)
+        os.environ["OO_FEDERATION_RELAY_DB"] = str(eff_relay)
+        os.environ.setdefault("OO_M0_MAX_WORKERS", "16")
+
+    world_entries: list[tuple[str, str, Path, Path]] = [
+        ("", runtime_module, eff_db, adapter_dir),
+    ]
+    base_db_dir = eff_db.parent if db_path else work_dir
+    for idx, pr in enumerate(peers, start=1):
+        p_db = base_db_dir / f"peer_{idx}.sqlite3"
+        p_ad = work_dir / f"adapters_peer_{idx}"
+        world_entries.append((f"peer{idx}_", pr, p_db, p_ad))
+
+    discovered: list[tuple[str, str, Path, str, list[tuple[str, str, dict[str, Any]]]]] = []
+    sync_report: dict[str, Any] | None = None
+    onto_labels: list[str] = []
+    for key_prefix, rt_ref, w_db, w_ad in world_entries:
+        p_specs, s_rep, o_label = _discover_personas(
+            rt_ref, w_db, w_ad, run_sync=run_sync, rls_tags=rls_tags
+        )
+        if s_rep is not None and sync_report is None:
+            sync_report = s_rep
+        if o_label:
+            onto_labels.append(o_label)
+        discovered.append((key_prefix, rt_ref, w_db, o_label, p_specs))
+
     srv = create_m0_mcp_server(allow_admin=True, session_store_path=work_dir / "sessions.json")
     lock = threading.Lock()
     scenarios: dict[str, dict[str, Any]] = {}
-    for key, label, cfg in persona_specs:
-        cfg_clean = dict(cfg)
-        peer_key = cfg_clean.pop("_sandbox_peer_key", None)
-        open_args: dict[str, Any] = {
-            "runtime_module": runtime_module,
-            "db_path": str(eff_db),
-            "emit_cards": True,
-            **cfg_clean,
-        }
-        if peer_key and peer_key in scenarios:
-            open_args["sandbox_peer_session_id"] = scenarios[peer_key]["session_id"]
-        if rls_tags and cfg_clean.get("surface") != "public":
-            open_args["rls_tags"] = dict(rls_tags)
-        res = srv.call_tool("open_session", open_args)
-        if not res.get("ok"):
-            raise RuntimeError(f"Failed to open workbench session {key}: {res}")
-        scenarios[key] = {"key": key, "label": label, "session_id": res["data"]["session_id"]}
+    primary_sandbox_sid: str | None = None
+
+    for key_prefix, rt_ref, w_db, o_label, p_specs in discovered:
+        local_key_map: dict[str, str] = {}
+        for raw_key, raw_label, cfg in p_specs:
+            full_key = f"{key_prefix}{raw_key}"
+            full_label = f"[{o_label}] {raw_label}" if (multi_world and o_label) else raw_label
+            cfg_clean = dict(cfg)
+            peer_key = cfg_clean.pop("_sandbox_peer_key", None)
+            open_args: dict[str, Any] = {
+                "runtime_module": rt_ref,
+                "db_path": str(w_db),
+                "emit_cards": True,
+                **cfg_clean,
+            }
+            if cfg_clean.get("mode") == "sandbox" and multi_world:
+                open_args["federated_sandbox"] = True
+                if peer_key and local_key_map.get(peer_key):
+                    open_args["sandbox_peer_session_id"] = local_key_map[peer_key]
+                elif primary_sandbox_sid is not None:
+                    open_args["sandbox_peer_session_id"] = primary_sandbox_sid
+            elif peer_key and local_key_map.get(peer_key):
+                open_args["sandbox_peer_session_id"] = local_key_map[peer_key]
+            if rls_tags and cfg_clean.get("surface") != "public":
+                open_args["rls_tags"] = dict(rls_tags)
+            res = srv.call_tool("open_session", open_args)
+            if not res.get("ok"):
+                raise RuntimeError(f"Failed to open workbench session {full_key}: {res}")
+            sid = res["data"]["session_id"]
+            local_key_map[raw_key] = sid
+            if cfg_clean.get("mode") == "sandbox" and primary_sandbox_sid is None:
+                primary_sandbox_sid = sid
+            scenarios[full_key] = {"key": full_key, "label": full_label, "session_id": sid}
 
     def _safe_script_json(obj: Any) -> str:
         return (
@@ -447,7 +497,8 @@ def build_workbench_server(
         )
 
     csrf_token = secrets.token_urlsafe(32)
-    wb_title = f"{onto_label} · 业务工作台" if onto_label else "业务工作台"
+    title_prefix = " × ".join(dict.fromkeys(onto_labels)) if onto_labels else ""
+    wb_title = f"{title_prefix} · 业务工作台" if title_prefix else "业务工作台"
     safe_wb_title = html.escape(wb_title, quote=True)
     host_html = (
         WORKBENCH_HOST_HTML.replace("__WORKBENCH_TITLE__", safe_wb_title)
@@ -538,6 +589,8 @@ def build_workbench_server(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Launch a generic OpenOntology v4 M0 4-Card browser workbench")
     parser.add_argument("--runtime", required=True, help="Absolute path to runtime .py file or importable module path")
+    parser.add_argument("--peer-runtime", action="append", default=[], help="Optional peer runtime(s) to mount in the same federated workbench")
+    parser.add_argument("--relay-db", default="", help="Optional shared federation relay SQLite path")
     parser.add_argument("--port", type=int, default=18770, help="Local TCP port (default: 18770)")
     parser.add_argument("--db", default="", help="Optional SQLite DB path (defaults to an isolated temp DB)")
     parser.add_argument("--sync", action="store_true", help="Invoke sync_all_master_data(rt) if defined on runtime")
@@ -551,6 +604,8 @@ def main() -> None:
         db_path=args.db or None,
         rls_tags=rls_map or None,
         run_sync=bool(args.sync),
+        peer_runtimes=args.peer_runtime,
+        relay_db_path=args.relay_db or None,
     )
     actual_port = httpd.server_address[1]
     labels = [sc["label"] for sc in scenarios.values()]

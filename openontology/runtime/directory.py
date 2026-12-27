@@ -59,6 +59,14 @@ class ActorDirectory(Protocol):
         target_name: str | None = None,
     ) -> list[ActorRecord]: ...
 
+    def find_by_external_identity(
+        self,
+        external_identity: str,
+        *,
+        target_name: str | None = None,
+        include_disabled: bool = False,
+    ) -> list[ActorRecord]: ...
+
     def list(
         self,
         *,
@@ -213,6 +221,25 @@ class SQLActorDirectory:
             rows = conn.execute(stmt).mappings().all()
         return [self._row_to_record(r) for r in rows]
 
+    def find_by_external_identity(
+        self,
+        external_identity: str,
+        *,
+        target_name: str | None = None,
+        include_disabled: bool = False,
+    ) -> list[ActorRecord]:
+        ext_q = str(external_identity or "").strip()
+        if not ext_q:
+            return []
+        stmt = select(self._tbl).where(self._tbl.c.external_identity == ext_q)
+        if target_name is not None:
+            stmt = stmt.where(self._tbl.c.target_name == str(target_name))
+        if not include_disabled:
+            stmt = stmt.where(self._tbl.c.status == "active")
+        with self._runtime.engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+        return [self._row_to_record(r) for r in rows]
+
     def list(
         self,
         *,
@@ -232,7 +259,7 @@ class SQLActorDirectory:
         with self._runtime.engine.connect() as conn:
             rows = conn.execute(stmt).mappings().all()
         records = [self._row_to_record(r) for r in rows]
-        if by_actor is not None and by_actor.role != "admin":
+        if by_actor is not None and not self._runtime._is_rls_unscoped(by_actor):
             records = [rec for rec in records if rls_scope_matches(by_actor, rec.rls_tags)]
         if rls_tags:
             filter_actor = Actor(

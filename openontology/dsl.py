@@ -1810,6 +1810,7 @@ class RoleSpec:
     protocol: str = "a2a/v1"
     skill_bindings: dict[str, str] = None  # type: ignore[assignment]
     contract_skills: tuple[SkillSpec, ...] = ()
+    rls_unscoped: bool = False
 
     def __post_init__(self) -> None:
         if self.skill_bindings is None:
@@ -1876,6 +1877,7 @@ class Role:
     """Internal connectionist Role inside the brain (operates strictly via OSDK; never touches physical IO)."""
 
     public: ClassVar[bool] = False
+    rls_unscoped: ClassVar[bool] = False
     __inherit_permissions__: ClassVar[bool] = True
     allowed_actions: ClassVar[tuple[Any, ...]] = ()
     can_delegate_to: ClassVar[tuple[Any, ...]] = ()
@@ -1998,6 +2000,7 @@ class Role:
             protocol=protocol,
             skill_bindings=skill_bindings,
             contract_skills=tuple(contract_skills),
+            rls_unscoped=bool(getattr(cls, "rls_unscoped", False)),
         )
 
 

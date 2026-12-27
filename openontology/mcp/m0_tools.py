@@ -28,6 +28,7 @@ from collections import deque
 import importlib.util
 import json
 import os
+import re
 import selectors
 import shutil
 import sqlite3
@@ -145,7 +146,11 @@ class OpenSessionParams(BaseModel):
     )
     sandbox_peer_session_id: str | None = Field(
         default=None,
-        description="Optional existing sandbox session_id whose isolated sandbox DB this sandbox session should share (for end-to-end Role + Mailbox rehearsal without touching live DB)",
+        description="Optional existing sandbox session_id whose isolated sandbox DB this sandbox session should share (for end-to-end Role + Mailbox or Paired Federated Sandbox rehearsal without touching live DB)",
+    )
+    federated_sandbox: bool = Field(
+        default=False,
+        description="When True in sandbox mode, clone workspace federation relay into isolated sandbox directory (and allow cross-ontology sandbox_peer_session_id pairing)",
     )
     peer_session_id: str | None = Field(
         default=None,
@@ -262,6 +267,11 @@ class WorldOpsParams(BaseModel):
         "update_actor",
         "disable_actor",
         "enable_actor",
+        "list_bindings",
+        "bind_slot",
+        "accept_binding",
+        "suspend_binding",
+        "revoke_binding",
         "identity_directory",
         "reset_sandbox",
         "reload",
@@ -286,6 +296,13 @@ class WorldOpsParams(BaseModel):
     status: Literal["active", "disabled"] | None = Field(default=None, description="Optional status for update_actor")
     include_disabled: bool = Field(default=False, description="Include disabled actors in op='list_actors'")
     world_id: str | None = Field(default=None, description="Optional target world_id for op='identity_directory'")
+    binding_id: str | None = Field(default=None, description="WorldBinding ID for accept_binding/suspend_binding/revoke_binding")
+    bound_world_uri: str | None = Field(default=None, description="Target WorldInstance URI for op='bind_slot'")
+    slot_kind: Literal["role", "organ", "agent", "service", "event"] | None = Field(default=None, description="Slot kind for list_bindings/bind_slot")
+    slot_name: str | None = Field(default=None, description="Slot name for list_bindings/bind_slot")
+    bound_kind: Literal["ontology", "pooled_ontology", "object", "agent", "human", "remote"] | None = Field(default=None, description="Bound WorldInstance kind for op='bind_slot'")
+    acceptance_mode: Literal["direct", "bilateral"] | None = Field(default=None, description="Binding acceptance mode for op='bind_slot'")
+    reason: str | None = Field(default=None, description="Optional reason for suspend_binding/revoke_binding")
     ui_initiated: bool = Field(default=False, description="Internal UI origin flag")
 
 
@@ -692,6 +709,13 @@ class M0SessionManager:
     ) -> tuple[subprocess.Popen[bytes], bytearray, dict[str, Any]]:
         env = dict(os.environ)
         env["PYTHONPATH"] = build_pythonpath(project_root)
+        if init_cfg.get("sandbox_relay_db"):
+            env["OO_FEDERATION_RELAY_DB"] = str(init_cfg["sandbox_relay_db"])
+            env["OO_FEDERATION_RELAY_MODE"] = "paired_sandbox"
+        elif init_cfg.get("mode") == "sandbox":
+            # Single-world sandbox MUST NEVER read, write, or consume live federation relay (RFC-0010 v2 P0-3)
+            env.pop("OO_FEDERATION_RELAY_DB", None)
+            env["OO_FEDERATION_RELAY_MODE"] = "sandbox_intercept"
         run_cwd = str(project_root or Path(__file__).resolve().parent.parent.parent)
 
         proc = subprocess.Popen(
@@ -1003,7 +1027,8 @@ class M0SessionManager:
                         f"sandbox_peer_session_id {params.sandbox_peer_session_id!r} is not an active sandbox session",
                         code="INVALID_SANDBOX_PEER",
                     )
-                if str(cand.init_cfg.get("runtime_module") or "") != rt_module:
+                same_rt_peer = str(cand.init_cfg.get("runtime_module") or "") == rt_module
+                if not same_rt_peer and not params.federated_sandbox:
                     raise PermissionDeniedError(
                         "sandbox_peer_session_id belongs to a different runtime_module",
                         code="SANDBOX_PEER_MISMATCH",
@@ -1012,7 +1037,8 @@ class M0SessionManager:
                 req_rls = {str(k): str(v) for k, v in dict(resolved.get("rls_tags") or {}).items() if v}
                 is_admin_req = self.allow_admin and resolved["role"] == "admin"
                 if (
-                    not is_admin_req
+                    same_rt_peer
+                    and not is_admin_req
                     and resolved.get("surface", "role") == "role"
                     and cand_rls
                     and req_rls != cand_rls
@@ -1022,11 +1048,31 @@ class M0SessionManager:
                         code="SANDBOX_PEER_TENANT_MISMATCH",
                     )
                 peer_rec = cand
+            sandbox_relay_db = ""
+            sandbox_source_relay = ""
+            live_relay_env = os.environ.get("OO_FEDERATION_RELAY_DB", "").strip()
+            if live_relay_env and Path(live_relay_env).expanduser().exists():
+                sandbox_source_relay = str(Path(live_relay_env).expanduser().resolve())
+            elif (live_adapter_dir / "relay.sqlite3").exists():
+                sandbox_source_relay = str((live_adapter_dir / "relay.sqlite3").resolve())
+
             if peer_rec is not None and peer_rec.sandbox_dir is not None and peer_rec.sandbox_dir.exists():
                 sandbox_dir = peer_rec.sandbox_dir
                 owns_sandbox_dir = False
                 world_id = peer_rec.world_id
-                target_db = sandbox_dir / "brain.sqlite3"
+                if str(peer_rec.init_cfg.get("runtime_module") or "") == rt_module:
+                    target_db = Path(str(peer_rec.init_cfg.get("sandbox_target_db") or (sandbox_dir / "brain.sqlite3")))
+                else:
+                    slug = re.sub(r"[^a-zA-Z0-9_]+", "_", Path(rt_module).stem or rt_module).strip("_") or "peer"
+                    target_db = sandbox_dir / f"brain_{slug}.sqlite3"
+                    if live_db_path.exists() and not target_db.exists():
+                        _sqlite_online_copy(live_db_path, target_db)
+                if params.federated_sandbox or peer_rec.init_cfg.get("sandbox_relay_db"):
+                    sb_rel = sandbox_dir / "relay.sqlite3"
+                    if not sb_rel.exists() and sandbox_source_relay:
+                        from ..runtime.relay import SQLiteFederationRelay
+                        SQLiteFederationRelay(sandbox_source_relay).clone_to(sb_rel)
+                    sandbox_relay_db = str(sb_rel)
                 effective_db_url = f"sqlite:///{target_db}"
                 effective_adapter_dir = str(sandbox_dir)
             else:
@@ -1034,14 +1080,30 @@ class M0SessionManager:
                 owns_sandbox_dir = True
                 world_id = f"sb_{uuid.uuid4().hex[:6]}"
                 target_db = sandbox_dir / "brain.sqlite3"
-                if live_db_path.exists():
-                    _sqlite_online_copy(live_db_path, target_db)
-                live_adapters_db = live_adapter_dir / "adapters.sqlite3"
-                if live_adapters_db.exists():
-                    _sqlite_online_copy(live_adapters_db, sandbox_dir / "adapters.sqlite3")
+                if params.federated_sandbox and sandbox_source_relay:
+                    from ..runtime.relay import SQLiteFederationRelay
+                    sb_rel = sandbox_dir / "relay.sqlite3"
+                    extra_pairs: list[tuple[Path, Path]] = []
+                    if live_db_path.exists():
+                        extra_pairs.append((live_db_path, target_db))
+                    if (live_adapter_dir / "adapters.sqlite3").exists():
+                        extra_pairs.append((live_adapter_dir / "adapters.sqlite3", sandbox_dir / "adapters.sqlite3"))
+                    SQLiteFederationRelay(sandbox_source_relay).clone_to(sb_rel, extra_sqlite_pairs=extra_pairs)
+                    sandbox_relay_db = str(sb_rel)
+                else:
+                    if live_db_path.exists():
+                        _sqlite_online_copy(live_db_path, target_db)
+                    live_adapters_db = live_adapter_dir / "adapters.sqlite3"
+                    if live_adapters_db.exists():
+                        _sqlite_online_copy(live_adapters_db, sandbox_dir / "adapters.sqlite3")
+                    if params.federated_sandbox:
+                        sandbox_relay_db = str(sandbox_dir / "relay.sqlite3")
                 effective_db_url = f"sqlite:///{target_db}"
                 effective_adapter_dir = str(sandbox_dir)
         else:
+            sandbox_relay_db = ""
+            sandbox_source_relay = ""
+            target_db = live_db_path
             live_db_path.parent.mkdir(parents=True, exist_ok=True)
             effective_db_url = f"sqlite:///{live_db_path}"
             effective_adapter_dir = str(live_adapter_dir)
@@ -1102,7 +1164,10 @@ class M0SessionManager:
             "db_url": effective_db_url,
             "db_path": str(live_db_path) if mode == "live" else "",
             "sandbox_source_db": str(live_db_path) if mode == "sandbox" else "",
+            "sandbox_target_db": str(target_db) if mode == "sandbox" else "",
             "sandbox_source_adapter_dir": str(live_adapter_dir) if mode == "sandbox" else "",
+            "sandbox_relay_db": sandbox_relay_db if mode == "sandbox" else "",
+            "sandbox_source_relay": sandbox_source_relay if mode == "sandbox" else "",
             "adapter_state_dir": effective_adapter_dir,
             "role": resolved["role"],
             "surface": resolved.get("surface", "role"),
@@ -1126,6 +1191,8 @@ class M0SessionManager:
             init_cfg["actor_id"] = str(actor_meta["actor_id"])
         if actor_meta.get("actor_type"):
             init_cfg["actor_type"] = "agent" if str(actor_meta["actor_type"]) == "agent" else "human"
+        if actor_meta.get("external_identity"):
+            init_cfg["external_identity"] = str(actor_meta["external_identity"])
         if isinstance(actor_meta.get("rls_tags"), dict):
             init_cfg["rls_tags"] = {str(k): str(v) for k, v in actor_meta["rls_tags"].items() if v is not None and str(v) != ""}
         disp_name = str(actor_meta.get("display_name") or "")
@@ -1255,6 +1322,7 @@ class M0SessionManager:
                 "surface": cfg.get("surface", "role"),
                 "actor_id": cfg.get("actor_id", ""),
                 "actor_type": str(cfg.get("actor_type") or "human"),
+                "external_identity": str(cfg.get("external_identity") or ""),
                 "display_name": disp,
                 "rls_tags": rls_dict,
                 "mode": mode_val,
@@ -1301,6 +1369,7 @@ class M0SessionManager:
         caller_aid = str(caller_cfg.get("actor_id") or "")
         caller_rls = {str(k): str(v) for k, v in dict(caller_cfg.get("rls_tags") or {}).items() if v is not None and str(v) != ""}
         caller_rt_mod = str(caller_cfg.get("runtime_module") or "")
+        caller_ext_id = str(caller_cfg.get("external_identity") or "")
         is_admin = bool(self.allow_admin and caller_role == "admin")
         caller_actor = Actor(actor_id=caller_aid, role=caller_role, rls_tags=caller_rls, unmasked=False)
 
@@ -1317,6 +1386,7 @@ class M0SessionManager:
                 "switcher_mode": "production",
                 "active_session_id": active_sid,
                 "sessions": own_sessions,
+                "linked_identities": [],
                 "roster": None,
             }
 
@@ -1325,12 +1395,84 @@ class M0SessionManager:
             if is_admin:
                 visible_raw.append(s)
                 continue
-            if caller_rt_mod and str(s.get("runtime_module") or "") != caller_rt_mod:
-                continue
+            same_world_mod = bool(caller_rt_mod and str(s.get("runtime_module") or "") == caller_rt_mod)
             s_rls = {str(k): str(v) for k, v in dict(s.get("rls_tags") or {}).items() if v is not None and str(v) != ""}
-            if s_rls and not rls_scope_matches(caller_actor, s_rls):
-                continue
-            visible_raw.append(s)
+            s_ext = str(s.get("external_identity") or "")
+            if same_world_mod:
+                # Within the same ontology/world, enforce strict multi-tenant RLS isolation
+                if s_rls and not rls_scope_matches(caller_actor, s_rls):
+                    continue
+                visible_raw.append(s)
+            else:
+                # Cross-world fractal visibility in directory mode:
+                # 1. Always expose sessions in peer worlds bound to the EXACT same sovereign external_identity
+                # 2. If caller has no tenant RLS lock (e.g. manager/steward), expose peer world sessions without tenant lock
+                if caller_ext_id and s_ext and s_ext == caller_ext_id:
+                    visible_raw.append(s)
+                elif not caller_rls and not s_rls:
+                    visible_raw.append(s)
+
+        linked_identities = [
+            _strip_paths(s)
+            for s in visible_raw
+            if caller_ext_id
+            and str(s.get("external_identity") or "") == caller_ext_id
+            and s["session_id"] != active_sid
+        ]
+        # Lazy cross-world discovery: surface active actors bound to the EXACT same external_identity
+        # in peer worlds mounted in this workbench even before a session has been opened for them!
+        if caller_ext_id and self.switcher_mode == "directory":
+            existing_link_keys = {
+                (str(s.get("ontology") or ""), str(s.get("role") or ""), str(s.get("actor_id") or ""))
+                for s in visible_raw
+                if str(s.get("external_identity") or "") == caller_ext_id
+            }
+            seen_peer_worlds: set[tuple[str, str, str]] = set()
+            caller_mode = str(caller_rec.init_cfg.get("mode") or "live")
+            for p_rec in list(self._sessions.values()):
+                if p_rec.session_id == active_sid:
+                    continue
+                p_mode = str(p_rec.init_cfg.get("mode") or "live")
+                if p_mode != caller_mode:
+                    continue
+                p_rt = str(p_rec.init_cfg.get("runtime_module") or "")
+                p_db = str(p_rec.init_cfg.get("db_url") or "")
+                if p_rt == caller_rt_mod and p_db == str(caller_rec.init_cfg.get("db_url") or ""):
+                    continue
+                wkey = (p_rt, p_db, p_rec.world_id)
+                if wkey in seen_peer_worlds:
+                    continue
+                seen_peer_worlds.add(wkey)
+                try:
+                    res_m = self._rpc(p_rec.proc, p_rec.read_buf, "find_linked_actors", {"external_identity": caller_ext_id})
+                    matches = res_m.get("items") or []
+                except Exception:
+                    matches = []
+                for m in matches or ():
+                    lk = (str(m.get("ontology") or ""), str(m.get("role") or ""), str(m.get("actor_id") or ""))
+                    if lk in existing_link_keys:
+                        continue
+                    existing_link_keys.add(lk)
+                    linked_identities.append(
+                        {
+                            "session_id": "",
+                            "peer_session_id": p_rec.session_id,
+                            "is_lazy": True,
+                            "ontology": m.get("ontology") or p_rec.ontology,
+                            "ontology_label": m.get("ontology_label") or p_rec.ontology_label,
+                            "mode": p_mode,
+                            "world_id": p_rec.world_id,
+                            "surface": m.get("surface") or "role",
+                            "role": m.get("role") or "",
+                            "role_label": m.get("role_label") or "",
+                            "actor_id": m.get("actor_id") or "",
+                            "display_name": m.get("display_name") or "",
+                            "actor_type": m.get("actor_type") or "human",
+                            "external_identity": caller_ext_id,
+                            "is_federated": True,
+                            "rls_tags": dict(m.get("rls_tags") or {}),
+                        }
+                    )
 
         # Pick target worker session for roster query (supports switching world dropdown to fetch target world's roster)
         roster_rec = caller_rec
@@ -1366,6 +1508,7 @@ class M0SessionManager:
             "switcher_mode": self.switcher_mode,
             "active_session_id": active_sid,
             "sessions": [_strip_paths(s) for s in visible_raw],
+            "linked_identities": linked_identities,
             "roster": roster,
         }
 
@@ -1442,31 +1585,41 @@ class M0SessionManager:
         for r in peer_recs:
             self._terminate_proc(r.proc)
 
-        # Wipe dirty sandbox DB files (including WAL/SHM sidecars) and re-snapshot from live source
+        # Wipe dirty sandbox DB files (including multi-world paired DBs & relay) and re-snapshot cleanly under quiesce lock
         sb_dir.mkdir(parents=True, exist_ok=True)
-        for pattern in ("brain.sqlite3*", "adapters.sqlite3*"):
+        for pattern in ("brain*.sqlite3*", "adapters.sqlite3*", "relay.sqlite3*"):
             for fp in sb_dir.glob(pattern):
                 try:
                     fp.unlink()
                 except OSError:
                     pass
 
-        src_db_raw = str(rec.init_cfg.get("sandbox_source_db") or "")
-        src_ad_raw = str(rec.init_cfg.get("sandbox_source_adapter_dir") or "")
-        if not src_db_raw:
-            rt_mod = str(rec.init_cfg.get("runtime_module") or "")
-            if rt_mod:
-                default_dir = _default_data_dir(rt_mod).resolve()
-                src_db_raw = str(default_dir / "brain.sqlite3")
-                src_ad_raw = str(default_dir)
-        if src_db_raw:
-            src_db = Path(src_db_raw)
-            if src_db.exists():
-                _sqlite_online_copy(src_db, sb_dir / "brain.sqlite3")
-        if src_ad_raw:
-            src_ad = Path(src_ad_raw) / "adapters.sqlite3"
-            if src_ad.exists():
-                _sqlite_online_copy(src_ad, sb_dir / "adapters.sqlite3")
+        copied_targets: set[Path] = set()
+        relay_src = next((str(r.init_cfg.get("sandbox_source_relay") or "") for r in peer_recs if r.init_cfg.get("sandbox_source_relay")), "")
+        extra_pairs: list[tuple[Path, Path]] = []
+        for r in peer_recs:
+            s_db = str(r.init_cfg.get("sandbox_source_db") or "")
+            t_db = Path(str(r.init_cfg.get("sandbox_target_db") or (sb_dir / "brain.sqlite3"))).resolve()
+            if not s_db:
+                rt_mod = str(r.init_cfg.get("runtime_module") or "")
+                if rt_mod:
+                    s_db = str(_default_data_dir(rt_mod).resolve() / "brain.sqlite3")
+            if s_db and Path(s_db).exists() and t_db not in copied_targets:
+                copied_targets.add(t_db)
+                extra_pairs.append((Path(s_db), t_db))
+            s_ad_dir = str(r.init_cfg.get("sandbox_source_adapter_dir") or "")
+            if s_ad_dir:
+                ad_src = Path(s_ad_dir) / "adapters.sqlite3"
+                ad_dst = (sb_dir / "adapters.sqlite3").resolve()
+                if ad_src.exists() and ad_dst not in copied_targets:
+                    copied_targets.add(ad_dst)
+                    extra_pairs.append((ad_src, ad_dst))
+        if relay_src and Path(relay_src).exists():
+            from ..runtime.relay import SQLiteFederationRelay
+            SQLiteFederationRelay(relay_src).clone_to(sb_dir / "relay.sqlite3", extra_sqlite_pairs=extra_pairs)
+        else:
+            for sp, dp in extra_pairs:
+                _sqlite_online_copy(sp, dp)
 
         # Respawn calling session first (so seed/bootstrap runs once), then respawn sibling peers
         ordered_peers = [rec] + [r for r in peer_recs if r.session_id != rec.session_id]
@@ -1670,6 +1823,13 @@ def create_m0_mcp_server(
         status: str | None = None,
         include_disabled: bool = False,
         world_id: str | None = None,
+        binding_id: str | None = None,
+        bound_world_uri: str | None = None,
+        slot_kind: str | None = None,
+        slot_name: str | None = None,
+        bound_kind: str | None = None,
+        acceptance_mode: str | None = None,
+        reason: str | None = None,
         ui_initiated: bool = False,
     ) -> dict[str, Any]:
         if op == "reset_sandbox":
@@ -1699,9 +1859,18 @@ def create_m0_mcp_server(
             ("rls_tags", rls_tags),
             ("external_identity", external_identity),
             ("status", status),
+            ("binding_id", binding_id),
+            ("bound_world_uri", bound_world_uri),
+            ("slot_kind", slot_kind),
+            ("slot_name", slot_name),
+            ("bound_kind", bound_kind),
+            ("acceptance_mode", acceptance_mode),
+            ("reason", reason),
         ):
             if v is not None:
                 payload[k] = v
+        if op == "list_bindings" and (mgr.switcher_mode == "production" or mgr.locked_actor is not None):
+            payload["production_locked"] = True
         return mgr.call(session_id, "world_ops", payload, ui_initiated=ui_initiated)
 
     def _open_m0_workbench(session_id: str | None = None) -> dict[str, Any]:
@@ -1742,6 +1911,8 @@ def create_m0_mcp_server(
                 dir_info = mgr.get_identity_directory(target_sid)
                 if dir_info.get("roster") is not None:
                     out["roster"] = dir_info["roster"]
+                if dir_info.get("linked_identities") is not None:
+                    out["linked_identities"] = dir_info["linked_identities"]
             except Exception:
                 pass
         if card is not None:

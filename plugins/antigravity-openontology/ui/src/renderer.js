@@ -8,6 +8,7 @@
 
 import { buildModelFocusContext, buildQuickApproveButton, createFocusSyncManager, formatSandboxSyncDisplay, mountMailboxAssigneeList, renderPendingRemoteBar } from "./focus_sync.js";
 import { createSwitcherCallbacks, recordRecentIdentity, renderIdentitySwitcher } from "./switcher.js";
+import { renderBindingsPanel } from "./bindings_panel.js";
 import {
   CARD_SCHEMA,
   CARD_TYPE_LABELS,
@@ -204,8 +205,12 @@ export function createM0CardController({ root, doc, bridge }) {
     }
     const prev = state.currentCard;
     if (prev && prev.session_id && card.session_id && prev.session_id !== card.session_id) {
-      // Cross-session switch always closes any open switcher popover and isolates navigation stack
+      // Cross-session switch always closes switcher/bindings drawers & isolates cross-world state
       state._switcherOpen = false;
+      state._bindingsOpen = false;
+      state._bindingsData = null;
+      state._bindingsError = null;
+      state.linkedIdentities = [];
       state.history = [];
     } else if (card.card_type === "role" || card.card_type === "mailbox") {
       // Role workbench & Mailbox home are root screens — always reset navigation stack
@@ -380,7 +385,11 @@ export function createM0CardController({ root, doc, bridge }) {
             (i) => i && String(i.id || "").startsWith("view_after_") && i.execution && i.execution.tool === "query_objects"
           )
         : null;
-      if (viewIntent) {
+      const obList = Array.isArray(committedCard.payload?.staged_outbox) ? committedCard.payload.staged_outbox : [];
+      const hasSyncReject = obList.some(
+        (ob) => ob && ob.outbox_result && (ob.outbox_result.rejected || String(ob.outbox_result.outcome || "").startsWith("rejected"))
+      );
+      if (viewIntent && !hasSyncReject) {
         // Replace intermediate form card or refresh current entity detail cleanly
         const curIsForm = Boolean(state.currentCard && state.currentCard.card_type === "service" && state.currentCard.payload?.phase === "form");
         return invokeServerTool(
@@ -2478,8 +2487,48 @@ export function createM0CardController({ root, doc, bridge }) {
       body.appendChild(editHost);
     }
 
+    const stagedOutbox = Array.isArray(p.staged_outbox) ? p.staged_outbox : [];
+    const syncRejectOutcomes =
+      phase === "committed"
+        ? stagedOutbox
+            .map((ob) => (ob && ob.outbox_result && typeof ob.outbox_result === "object" ? ob.outbox_result : null))
+            .filter((r) => r && (r.rejected || String(r.outcome || "").startsWith("rejected")))
+        : [];
+    if (syncRejectOutcomes.length > 0 && !isPublicSvcCard) {
+      for (const ro of syncRejectOutcomes) {
+        const sumTxt = ro.summary || ro["处理结果"] || "对端明确拒收，已完成本地回滚/关单";
+        body.appendChild(el("div", "oo-banner oo-banner-error", `⚠ 同步联动回执：${sumTxt}`));
+        const det = ro.details && typeof ro.details === "object" ? ro.details : ro;
+        const detEntries = Object.entries(det).filter(
+          ([dk, dv]) =>
+            dv !== null &&
+            dv !== undefined &&
+            dv !== "" &&
+            !["outcome", "rejected", "summary", "details"].includes(dk)
+        );
+        if (detEntries.length > 0) {
+          body.appendChild(el("div", "oo-sec-title", "同步联动最终结果（账本真实终态）"));
+          const rGrid = el("div", "oo-grid");
+          for (const [dk, dv] of detEntries) {
+            const kv = el("div", "oo-kv");
+            const dLbl = retFieldLabels[dk] || formatFieldLabel(dk);
+            kv.appendChild(el("div", "oo-kv-k", dLbl));
+            kv.appendChild(el("div", "oo-kv-v", formatReturnCell(dk, dv, dLbl)));
+            rGrid.appendChild(kv);
+          }
+          body.appendChild(rGrid);
+        }
+      }
+    }
+
     if (p.return_value !== null && p.return_value !== undefined) {
-      body.appendChild(el("div", "oo-sec-title", "执行结果"));
+      body.appendChild(
+        el(
+          "div",
+          "oo-sec-title",
+          syncRejectOutcomes.length > 0 ? "初始提交快照（已由上方同步联动结果冲正/更新）" : "执行结果"
+        )
+      );
       if (
         Array.isArray(p.return_value) &&
         p.return_value.length > 0 &&
@@ -2594,7 +2643,6 @@ export function createM0CardController({ root, doc, bridge }) {
       }
     }
 
-    const stagedOutbox = Array.isArray(p.staged_outbox) ? p.staged_outbox : [];
     if (stagedOutbox.length > 0 && !isPublicSvcCard) {
       const isSandboxCommitted = card.mode === "sandbox" && phase === "committed";
       if (isSandboxCommitted) {
@@ -2622,6 +2670,12 @@ export function createM0CardController({ root, doc, bridge }) {
         if (opDisp) obHead.appendChild(el("strong", "", opDisp));
         const hasIdemHead = Boolean(ob.idempotency_key || ob.call_id);
         if (hasIdemHead) obHead.appendChild(el("span", "oo-badge", `防重编号：${ob.idempotency_key || ob.call_id}`));
+        if (ob.outbox_result && typeof ob.outbox_result === "object") {
+          const isRejOb = Boolean(ob.outbox_result.rejected || String(ob.outbox_result.outcome || "").startsWith("rejected"));
+          obHead.appendChild(
+            el("span", isRejOb ? "oo-pill oo-pill-err" : "oo-pill oo-pill-ok", isRejOb ? "对端拒收已处理" : "已同步完成")
+          );
+        }
         obBox.appendChild(obHead);
         if (ob.params && typeof ob.params === "object" && Object.keys(ob.params).length > 0) {
           const obParamLabels = ob.param_labels && typeof ob.param_labels === "object" ? ob.param_labels : {};
@@ -2947,12 +3001,21 @@ export function createM0CardController({ root, doc, bridge }) {
       Array.isArray(card.interactions) &&
       card.interactions.length > 0;
     if (isTopConfirm) {
-      const topBar = el("div", servicePhase === "committed" ? "oo-confirm-bar oo-confirm-ok" : "oo-confirm-bar");
+      const cardOb = Array.isArray(card.payload?.staged_outbox) ? card.payload.staged_outbox : [];
+      const cardHasSyncReject =
+        servicePhase === "committed" &&
+        cardOb.some((ob) => ob && ob.outbox_result && (ob.outbox_result.rejected || String(ob.outbox_result.outcome || "").startsWith("rejected")));
+      const topBar = el(
+        "div",
+        servicePhase === "committed" && !cardHasSyncReject ? "oo-confirm-bar oo-confirm-ok" : "oo-confirm-bar"
+      );
       topBar.appendChild(
         el(
           "span",
           "oo-confirm-hint",
-          servicePhase === "committed"
+          cardHasSyncReject
+            ? "对端已明确拒收并完成本地自动冲正/关单，可进入关联单据核对最终账目："
+            : servicePhase === "committed"
             ? "操作已提交生效，可直接进入关联单据继续下一步："
             : "核对下方变动无误后请点击确认："
         )
@@ -3017,7 +3080,64 @@ export function createM0CardController({ root, doc, bridge }) {
     const allowPublicSwitcher = state.switcherMode !== "production" && hasInternalDemoSession;
     if (state.sessions.length > 0 && (!isPublicActive || allowPublicSwitcher) && !state.hideSessionBar) {
       const swCbs = createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render });
-      shell.appendChild(renderIdentitySwitcher(el, clearNode, state, { formatActorRole, ...swCbs }));
+      const loadBindings = async () => {
+        if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function") return;
+        state._bindingsLoading = true;
+        state._bindingsError = "";
+        render();
+        try {
+          const res = extractToolPayload(
+            await bridge.callServerTool({
+              name: "world_ops",
+              arguments: { session_id: state.activeSessionId, op: "list_bindings", include_disabled: true, ui_initiated: true },
+            })
+          );
+          state._bindingsLoading = false;
+          if (res.error) state._bindingsError = res.error.message || "无法读取绑定清单";
+          else state._bindingsData = res.data || { bindings: [] };
+        } catch (err) {
+          state._bindingsLoading = false;
+          state._bindingsError = (err && err.message) || "无法读取绑定清单";
+        }
+        render();
+      };
+      const mutateBinding = async (opName, b) => {
+        if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function") return;
+        const res = extractToolPayload(
+          await bridge.callServerTool({
+            name: "world_ops",
+            arguments: { session_id: state.activeSessionId, op: opName, binding_id: b.binding_id, ui_initiated: true },
+          })
+        );
+        if (res.error) {
+          state._bindingsError = res.error.message || "绑定操作未通过";
+          render();
+          return;
+        }
+        await loadBindings();
+      };
+      shell.appendChild(
+        renderIdentitySwitcher(el, clearNode, state, {
+          formatActorRole,
+          ...swCbs,
+          onToggleBindings: () => {
+            state._bindingsOpen = !state._bindingsOpen;
+            if (state._bindingsOpen) loadBindings();
+            else render();
+          },
+        })
+      );
+      if (state._bindingsOpen) {
+        shell.appendChild(
+          renderBindingsPanel(el, state, {
+            onRefresh: loadBindings,
+            onSuspend: (b) => mutateBinding("suspend_binding", b),
+            onRevoke: (b) => mutateBinding("revoke_binding", b),
+            onAccept: (b) => mutateBinding("accept_binding", b),
+            onClose: () => { state._bindingsOpen = false; render(); },
+          })
+        );
+      }
     }
 
     dirtyGuardHost = el("div", "oo-dirty-guard-host");
@@ -3094,6 +3214,9 @@ export function createM0CardController({ root, doc, bridge }) {
           if (matchedS) recordRecentIdentity(state, matchedS);
         }
         const applied = focusSync.handleRemoteCard(parsed.card, parsed.data && parsed.data.focus_seq, { fromAgent: true });
+        if (parsed.data && Array.isArray(parsed.data.linked_identities)) {
+          state.linkedIdentities = parsed.data.linked_identities;
+        }
         if (!applied) {
           if (parsed.sessions && !state.isFormDirty) render();
           else refreshBannerBar();

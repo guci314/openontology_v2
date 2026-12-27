@@ -89,12 +89,14 @@ class ServiceAdapter:
         on_failed: Callable[[OntologyRuntime, dict[str, Any], Exception], None] | None = None,
         actor_role: str | None = None,
         retryable_exceptions: tuple[type[BaseException], ...] = (ConnectionError, TimeoutError),
+        federated_relay_bound: bool = False,
     ) -> None:
         self._impl = impl
         self._on_completed = on_completed
         self._on_failed = on_failed
         self._actor_role = actor_role
         self._retryable_exceptions = tuple(retryable_exceptions)
+        self.federated_relay_bound = bool(federated_relay_bound)
         self.spec: ServiceInterfaceSpec | None = None
 
     def attach_spec(self, spec: ServiceInterfaceSpec) -> None:

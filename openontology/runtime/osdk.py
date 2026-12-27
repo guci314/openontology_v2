@@ -216,10 +216,11 @@ class ObjectSet(Generic[TEntity]):
             limit_val=self._limit if include_paging else None,
             offset_val=self._offset if include_paging else None,
             actor=self._sdk.actor,
+            rls_unscoped=self._sdk._runtime._is_rls_unscoped(self._sdk.actor),
         )
 
     def _needs_work_item_rls_filter(self) -> bool:
-        return issubclass(self._entity_cls, WorkItem) and self._sdk.actor.role != "admin"
+        return issubclass(self._entity_cls, WorkItem) and not self._sdk._runtime._is_rls_unscoped(self._sdk.actor)
 
     def all(self) -> list[ObjectProxy[TEntity]]:
         if self._needs_work_item_rls_filter():
@@ -231,6 +232,7 @@ class ObjectSet(Generic[TEntity]):
                 limit_val=None,
                 offset_val=None,
                 actor=self._sdk.actor,
+                rls_unscoped=self._sdk._runtime._is_rls_unscoped(self._sdk.actor),
             )
             with self._sdk._runtime._session_factory() as session:
                 rows = [
@@ -298,6 +300,7 @@ class ObjectSet(Generic[TEntity]):
                 actor=self._sdk.actor,
                 specs=specs,
                 allowed_pks=allowed_pks,
+                rls_unscoped=self._sdk._runtime._is_rls_unscoped(self._sdk.actor),
             )
 
     def get(self, pk: Any) -> ObjectProxy[TEntity] | None:

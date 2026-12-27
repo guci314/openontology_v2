@@ -3911,3 +3911,211 @@ test("Round v7 M2 P2 polish: neutral steady count pill vs pending bell, natural 
   assert.match(root.textContent, /变动明细（1 项）/);
   assert.ok(!root.querySelectorAll("button").some((b) => b.textContent.includes("返回工作台")), "Depth-1 child of home should not repeat 返回工作台 alongside ← 返回 & breadcrumb");
 });
+
+test("RFC-0010 Fractal WorldInstance switcher linked identities and slot bindings panel", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const ctrl = createM0CardController({
+    root,
+    doc,
+    bridge: {
+      callServerTool: async ({ name, arguments: args }) => {
+        calls.push({ name, args });
+        if (name === "world_ops" && args.op === "list_bindings") {
+          return wrapToolResult({
+            world_uri: "world://org_alpha/default",
+            declared_slots: [],
+            count: 2,
+            bindings: [
+              {
+                binding_id: "BND-001",
+                host_world_uri: "world://org_alpha/default",
+                slot_kind: "role",
+                slot_name: "OperatorRole",
+                bound_world_uri: "world://subject_pool/S-01",
+                bound_display_name: "张明",
+                bound_kind: "pooled_ontology",
+                status: "active",
+                rls_tags: { subject_id: "S-01" },
+                contract_ref: "CTR-01",
+              },
+              {
+                binding_id: "BND-002",
+                host_world_uri: "world://org_alpha/default",
+                slot_kind: "role",
+                slot_name: "OperatorRole",
+                bound_world_uri: "world://subject_pool/S-02",
+                bound_display_name: "李华",
+                bound_kind: "pooled_ontology",
+                status: "pending",
+                rls_tags: {},
+              },
+            ],
+          });
+        }
+        if (name === "world_ops" && (args.op === "revoke_binding" || args.op === "accept_binding")) {
+          return wrapToolResult({ binding: { binding_id: args.binding_id, status: args.op === "revoke_binding" ? "revoked" : "active" } });
+        }
+        return wrapToolResult({ ok: true });
+      },
+      canSendMessage: () => false,
+    },
+  });
+
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        {
+          session_id: "s_pool_s01",
+          ontology: "subject_pool",
+          ontology_label: "主体世界池",
+          role: "SubjectRole",
+          role_label: "个人主页",
+          surface: "role",
+          actor_id: "subject:S-01",
+          external_identity: "world://subject_pool/S-01",
+          display_name: "张明",
+          mode: "live",
+          world_id: "live",
+        },
+        {
+          session_id: "s_org_s01",
+          ontology: "org_alpha",
+          ontology_label: "示范门店",
+          role: "OperatorRole",
+          role_label: "运营专员",
+          surface: "role",
+          actor_id: "world:subject_pool:S-01",
+          external_identity: "world://subject_pool/S-01",
+          display_name: "张明",
+          mode: "live",
+          world_id: "live",
+        },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_fractal_1",
+        ontology: "subject_pool",
+        session_id: "s_pool_s01",
+        mode: "live",
+        clock_now: "2026-12-27T08:00:00Z",
+        actor: { actor_id: "subject:S-01", display_name: "张明", role: "SubjectRole", rls_tags: {} },
+        title: "张明 · 个人主页",
+        payload: { role: { sops: [] }, inbox: { items: [] }, shortcuts: { entities: [], write_ops: [], readonly_ops: [] } },
+        interactions: [],
+      },
+    })
+  );
+
+  // 1. Top bar renders federated badge & slot bindings toggle button
+  assert.match(root.textContent, /🌐 联邦主体/);
+  const bindToggle = root.querySelector('[data-oo-bindings-toggle="1"]');
+  assert.ok(bindToggle, "Expected 🔗 槽位绑定 button in directory mode");
+
+  // 2. Opening switcher shows cross-world linked fractal identity jumping directly to 示范门店 · 运营专员
+  const swToggle = root.querySelector('[data-oo-switcher-toggle="1"]');
+  await swToggle.dispatch("click");
+  assert.match(root.textContent, /关联世界身份（跨世界直达）/);
+  assert.match(root.textContent, /示范门店 · 运营专员/);
+
+  // 3. Opening bindings panel loads list_bindings and supports accept & revoke actions
+  await bindToggle.dispatch("click");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(root.querySelector('[data-oo-bindings-panel="1"]'));
+  assert.match(root.textContent, /槽位与在岗绑定管理/);
+  assert.match(root.textContent, /对内进驻 · 内部岗位/);
+  assert.match(root.textContent, /张明/);
+  assert.match(root.textContent, /李华/);
+  const revokeBtn = root.querySelectorAll("button").find((b) => b.textContent.trim() === "解除绑定");
+  assert.ok(revokeBtn, "Expected 解除绑定 button on active binding");
+  await revokeBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(
+    calls.some((c) => c.name === "world_ops" && c.args.op === "revoke_binding" && c.args.binding_id === "BND-001"),
+    "Clicking 解除绑定 must call world_ops(op='revoke_binding')"
+  );
+
+  // 4. Ratchet (DSH P1-2): Switching to a different session MUST close bindings drawer & clear stale linkedIdentities
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        {
+          session_id: "s_pool_li",
+          ontology: "subject_pool",
+          ontology_label: "主体世界池",
+          role: "SubjectRole",
+          role_label: "个人主页",
+          surface: "role",
+          actor_id: "subject:S-02",
+          external_identity: "world://subject_pool/S-02",
+          display_name: "李华",
+          mode: "live",
+          world_id: "live",
+        },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_fractal_li",
+        ontology: "subject_pool",
+        session_id: "s_pool_li",
+        mode: "live",
+        clock_now: "2026-12-27T08:05:00Z",
+        actor: { actor_id: "subject:S-02", display_name: "李华", role: "SubjectRole", rls_tags: {} },
+        title: "李华 · 个人主页",
+        payload: { role: { sops: [] }, inbox: { items: [] }, shortcuts: { entities: [], write_ops: [], readonly_ops: [] } },
+        interactions: [],
+      },
+    })
+  );
+  assert.equal(root.querySelector('[data-oo-bindings-panel="1"]'), null, "Bindings drawer must auto-close on cross-session switch");
+
+  // 5. Ratchet (Meta-Auditor VETO #1): Committed card with synchronous outbox rejection renders amber warning & reconciled final result
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_sync_reject_1",
+        ontology: "org_alpha",
+        session_id: "s_pool_li",
+        mode: "live",
+        clock_now: "2026-12-27T08:10:00Z",
+        actor: { actor_id: "subject:S-02", display_name: "李华", role: "SubjectRole", rls_tags: {} },
+        title: "对端拒收已处理 · 联动划款",
+        subtitle: "对端明确拒收，在途资金已全额退回",
+        payload: {
+          phase: "committed",
+          target: { name: "Svc.remit", kind: "service_op", readonly: false, description: "联动划款" },
+          return_value: { "在途金额（元）": "88.00", "当前现金余额（元）": "805.00" },
+          staged_outbox: [
+            {
+              call_id: "OB-1",
+              service_name: "ExtSvc",
+              service_label: "外部结算接口",
+              operation: "credit",
+              operation_label: "入账",
+              outbox_status: "COMPLETED",
+              outbox_result: {
+                outcome: "rejected_compensated",
+                rejected: true,
+                summary: "对端明确拒收，在途资金已全额退回",
+                details: { "清算状态": "拒收已退回", "退回后现金余额（元）": "893.00" },
+              },
+            },
+          ],
+          diffs: [],
+          dispatched: [],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.textContent, /同步联动回执：对端明确拒收，在途资金已全额退回/);
+  assert.match(root.textContent, /同步联动最终结果（账本真实终态）/);
+  assert.match(root.textContent, /893\.00/);
+  assert.match(root.textContent, /初始提交快照（已由上方同步联动结果冲正\/更新）/);
+});

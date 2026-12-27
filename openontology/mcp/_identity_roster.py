@@ -39,6 +39,11 @@ def _collect_work_item_counts(
     personal_by_actor: dict[str, int] = {}
     seen_ids: set[str] = set()
     is_admin_viewer = bool(allow_admin and viewer_actor is not None and viewer_actor.role == "admin")
+    is_unscoped_viewer = is_admin_viewer or bool(
+        viewer_actor is not None
+        and hasattr(runtime, "_is_rls_unscoped")
+        and runtime._is_rls_unscoped(viewer_actor)
+    )
 
     wi_classes = [
         cls
@@ -64,7 +69,7 @@ def _collect_work_item_counts(
                 if not iid or iid in seen_ids:
                     continue
                 seen_ids.add(iid)
-                if viewer_actor is not None and not is_admin_viewer:
+                if viewer_actor is not None and not is_unscoped_viewer:
                     scope: dict[str, Any] = {}
                     raw_scope = d.get("rls_scope")
                     if isinstance(raw_scope, dict):
@@ -99,6 +104,11 @@ def build_identity_roster(
     """Build a lightweight, tenant-scoped Role/Organ Actor Directory with accurate pending counts (zero host paths)."""
     onto = runtime.ontology
     is_admin_viewer = bool(allow_admin and viewer_actor is not None and viewer_actor.role == "admin")
+    is_unscoped_viewer = is_admin_viewer or bool(
+        viewer_actor is not None
+        and hasattr(runtime, "_is_rls_unscoped")
+        and runtime._is_rls_unscoped(viewer_actor)
+    )
     pool_by_tgt, total_by_tgt, personal_by_actor = _collect_work_item_counts(
         runtime,
         viewer_actor=viewer_actor,
@@ -113,7 +123,7 @@ def build_identity_roster(
     active_actors: list[Any] = []
     for rec in raw_actors:
         rec_rls = {str(k): str(v) for k, v in (getattr(rec, "rls_tags", None) or {}).items() if v is not None and str(v) != ""}
-        if viewer_actor is not None and not is_admin_viewer:
+        if viewer_actor is not None and not is_unscoped_viewer:
             if rec_rls and not rls_scope_matches(viewer_actor, rec_rls):
                 continue
         active_actors.append(rec)
@@ -128,11 +138,14 @@ def build_identity_roster(
         rows: list[dict[str, Any]] = []
         for rec in by_target.get(target_name, ()):
             aid = str(rec.actor_id)
+            ext_id = str(getattr(rec, "external_identity", "") or "")
             rows.append(
                 {
                     "actor_id": aid,
                     "display_name": str(rec.display_name or aid),
                     "actor_type": str(getattr(rec, "actor_type", "human") or "human"),
+                    "external_identity": ext_id,
+                    "is_federated": bool(ext_id.startswith("world://")),
                     "role": target_name,
                     "role_label": target_label,
                     "surface": surface,
@@ -248,6 +261,7 @@ def build_identity_roster(
 
     return {
         "ontology": onto.name,
+        "world_uri": str(getattr(runtime, "world_uri", "") or ""),
         "ontology_label": ontology_label or _short_doc_label(onto.description, onto.name),
         "mode": mode,
         "world_id": world_id or ("live" if mode == "live" else "sandbox"),

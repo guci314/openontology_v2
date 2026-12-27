@@ -70,6 +70,8 @@ from ..errors import (
     SideChannelViolationError,
 )
 from .clock import Clock
+from ..world import WorldRef, make_world_uri
+from .bindings import SQLBindingRegistry, build_bindings_table, enforce_runtime_caller_access
 from .directory import ActorDirectory, ActorRecord, SQLActorDirectory, build_actors_table, resolve_session_actor
 from .orm_compiler import compile_ontology_tables, runtime_metadata
 from .osdk import OSDK
@@ -136,8 +138,10 @@ class OntologyRuntime:
         start_time: datetime | None = None,
         strict_schema: bool = True,
         sync_agent_timeout_seconds: float | None = 30.0,
+        world_uri: str | None = None,
     ) -> None:
         self.ontology = ontology
+        self.world_uri: str = str(world_uri or make_world_uri(ontology.name, "default"))
         self.db_url = db_url
         self.auto_dispatch = auto_dispatch
         self._max_dispatch_depth = max_dispatch_depth
@@ -196,6 +200,8 @@ class OntologyRuntime:
             self._sync_links_tbl,
         ) = _build_system_tables(self._sys_meta)
         self._actor_directory: ActorDirectory = SQLActorDirectory(self, self._actors_tbl)
+        self._bindings_tbl = build_bindings_table(self._sys_meta)
+        self._world_bindings: SQLBindingRegistry = SQLBindingRegistry(self, self._bindings_tbl)
         self.require_registered_actors: bool = False
 
         # Dependency Injection bindings: target_name -> RoleRunner | ServiceAdapter | AgentAdapter
@@ -205,6 +211,7 @@ class OntologyRuntime:
         self._sync_rules: list[SyncRule] = []
         self._sandbox_isolated: bool = False
         self._sandbox_allow_readonly: bool = True
+        self._sandbox_allow_federated_relay: bool = False
         self.sandbox_intercepted_calls: list[dict[str, Any]] = []
         self.gateway: Any = None
         self._commit_listeners: list[Callable[[ActionResult], None]] = []
@@ -232,6 +239,15 @@ class OntologyRuntime:
     def actors(self) -> ActorDirectory:
         """Runtime IAM ActorDirectory (built-in ``ontology_actors`` table or plugged enterprise directory)."""
         return self._actor_directory
+
+    @property
+    def world_bindings(self) -> SQLBindingRegistry:
+        """Fractal ``WorldBinding`` slot registry (RFC-0010, synced with ``actors``)."""
+        return self._world_bindings
+
+    @property
+    def world_ref(self) -> WorldRef:
+        return WorldRef.for_ontology(self.ontology.name, instance_id=self.world_uri.rsplit("/", 1)[-1], display_name=self.ontology.name)
 
     def bind_actor_directory(
         self,
@@ -346,7 +362,9 @@ class OntologyRuntime:
             spec = self.ontology.service_interfaces[name]
             if hasattr(handler, "attach_spec"):
                 handler.attach_spec(spec)
-            if self._sandbox_isolated:
+            if self._sandbox_isolated and not (
+                self._sandbox_allow_federated_relay and getattr(handler, "federated_relay_bound", False)
+            ):
                 from .adapters import SandboxAdapterGuard
 
                 if not isinstance(handler, SandboxAdapterGuard):
@@ -372,7 +390,9 @@ class OntologyRuntime:
                 )
             if hasattr(handler, "attach_spec"):
                 handler.attach_spec(spec)
-            if self._sandbox_isolated:
+            if self._sandbox_isolated and not (
+                self._sandbox_allow_federated_relay and getattr(handler, "federated_relay_bound", False)
+            ):
                 from .adapters import SandboxAdapterGuard
 
                 if not isinstance(handler, SandboxAdapterGuard):
@@ -460,16 +480,24 @@ class OntologyRuntime:
         self.bind(role, runner)
         return runner
 
-    def enable_sandbox_isolation(self, *, allow_readonly: bool = True) -> None:
+    def enable_sandbox_isolation(
+        self,
+        *,
+        allow_readonly: bool = True,
+        allow_federated_relay: bool = False,
+    ) -> None:
         """Hard-circuit-break all bound external ServiceInterface, AgentInterface & PSM sync channel writes."""
         from .adapters import SandboxAdapterGuard
 
         self._sandbox_isolated = True
         self._sandbox_allow_readonly = allow_readonly
+        self._sandbox_allow_federated_relay = bool(allow_federated_relay)
         for name, handler in list(self._bindings.items()):
             if isinstance(handler, SandboxAdapterGuard):
                 continue
             if name in self.ontology.service_interfaces:
+                if allow_federated_relay and getattr(handler, "federated_relay_bound", False):
+                    continue
                 self._bindings[name] = SandboxAdapterGuard(
                     handler,
                     target_name=name,
@@ -859,10 +887,18 @@ class OntologyRuntime:
                 return False
         return True
 
-    def _rls_allows(self, actor: Actor, entity: Entity) -> bool:
+    def _is_rls_unscoped(self, actor: Actor) -> bool:
         if actor.role == "admin":
             return True
-        if actor.role == "ClockDaemon" and not actor.rls_tags:
+        if actor.rls_tags:
+            return False
+        if actor.role == "ClockDaemon":
+            return True
+        rspec = self.ontology.roles.get(actor.role)
+        return bool(rspec and getattr(rspec, "rls_unscoped", False))
+
+    def _rls_allows(self, actor: Actor, entity: Entity) -> bool:
+        if self._is_rls_unscoped(actor):
             return True
         if isinstance(entity, WorkItem):
             if not self._work_item_rls_allows(actor, getattr(entity, "rls_scope", None)):
@@ -888,43 +924,7 @@ class OntologyRuntime:
             )
 
     def _enforce_registered_actor(self, actor: Actor) -> None:
-        if actor.role in RESERVED_SYSTEM_ROLES:
-            return
-        aid = str(actor.actor_id or "")
-        if aid.startswith(("system:", "__")):
-            return
-        if aid.startswith(("adapter:", "organ:", "agent_ext:", "counterparty:", "ext:")) and (
-            actor.role in self.ontology.service_interfaces
-            or actor.role in self.ontology.agent_interfaces
-            or actor.role == "ExternalConsumer"
-        ):
-            return
-        rec = self._actor_directory.get(aid)
-        if rec is None:
-            if not self.require_registered_actors:
-                return
-            raise PermissionDeniedError(
-                f"Actor {aid!r} is not registered in ActorDirectory",
-                code="ACTOR_NOT_REGISTERED",
-            )
-        if rec.status != "active":
-            raise PermissionDeniedError(
-                f"Actor {aid!r} ({rec.display_name}) is disabled and cannot execute actions",
-                code="ACTOR_DISABLED",
-            )
-        if not self.require_registered_actors:
-            return
-        if rec.target_name != actor.role:
-            raise PermissionDeniedError(
-                f"Actor {aid!r} belongs to role {rec.target_name!r}, not {actor.role!r}",
-                code="ACTOR_ROLE_MISMATCH",
-            )
-        for rk, rv in rec.rls_tags.items():
-            if str(actor.rls_tags.get(rk, "")) != str(rv):
-                raise PermissionDeniedError(
-                    f"Actor {aid!r} RLS tags do not match registered directory scope",
-                    code="ACTOR_RLS_MISMATCH",
-                )
+        enforce_runtime_caller_access(self, actor)
 
     def _append_ledger(
         self,
@@ -2541,7 +2541,7 @@ class OntologyRuntime:
         eff_unmasked = bool(unmasked or (actor is not None and actor.unmasked))
         by_ent, all_masked = collect_masked_fields(self.ontology)
         stmt = select(self._ledger_tbl).order_by(self._ledger_tbl.c.created_at.desc())
-        if actor is None or actor.role == "admin":
+        if actor is None or self._is_rls_unscoped(actor):
             stmt = stmt.limit(limit)
         ontology_has_rls = any(bool(e.__oo_rls__) for e in self.ontology.entities.values())
         with self.engine.connect() as conn:
@@ -2550,7 +2550,7 @@ class OntologyRuntime:
             for r in rows:
                 d = dict(r)
                 rls_t = json.loads(d.pop("actor_rls_tags_json", "{}") or "{}")
-                if actor is not None and actor.role != "admin":
+                if actor is not None and not self._is_rls_unscoped(actor):
                     if rls_t:
                         if not rls_scope_matches(actor, rls_t):
                             continue

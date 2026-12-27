@@ -52,9 +52,12 @@ from ._m0_worker_helpers import (
     available_entity_actions as _available_entity_actions_helper,
     enrich_action_schema as _enrich_action_schema_helper,
     extract_return_field_labels as _extract_return_field_labels,
+    find_linked_actors as _find_linked_actors,
     format_object_label as _format_object_label_helper,
     format_staged_outbox as _format_staged_outbox_helper,
     friendly_error as _friendly_error_helper,
+    handle_actor_ops as _handle_actor_ops,
+    handle_binding_ops as _handle_binding_ops,
     infer_action_target_states as _infer_action_target_states,
     infer_allowed_guard_states as _infer_allowed_guard_states,
     is_creation_method as _is_creation_method,
@@ -99,7 +102,10 @@ class M0SessionWorker:
         # Kernel-level safety net: in sandbox mode, hard-circuit-break ALL external peripheral write adapters
         # even if the runtime module did not define a custom build_sandbox_runtime().
         if self.mode == "sandbox":
-            self.runtime.enable_sandbox_isolation(allow_readonly=True)
+            self.runtime.enable_sandbox_isolation(
+                allow_readonly=True,
+                allow_federated_relay=bool(init_cfg.get("sandbox_relay_db")),
+            )
             sb_dir = str(init_cfg.get("adapter_state_dir") or "").strip()
             if sb_dir:
                 p_sb = Path(sb_dir)
@@ -255,7 +261,9 @@ class M0SessionWorker:
                 actor_id = matched.actor_id
                 self.actor_display_name = matched.display_name
                 self.actor_type = str(getattr(matched, "actor_type", "human") or "human")
+                self.actor_external_identity = str(getattr(matched, "external_identity", "") or "")
             else:
+                self.actor_external_identity = ""
                 actor_id = raw_aid or f"m0:{role}"
                 if role != "admin" and role in self.runtime.ontology.roles:
                     self.actor_display_name = self._display_label_from_doc(self.runtime.ontology.roles[role].description, role)
@@ -500,6 +508,7 @@ class M0SessionWorker:
             staged,
             self._all_flat_field_labels(),
             self._display_label_from_doc,
+            runtime=self.runtime,
         )
 
     def _ontology_display_label(self) -> str:
@@ -1787,6 +1796,7 @@ class M0SessionWorker:
                 "actor_id": self.actor.actor_id,
                 "display_name": self.actor_display_name,
                 "actor_type": "agent" if self.actor_type == "agent" else "human",
+                "external_identity": getattr(self, "actor_external_identity", ""),
                 "role": self.actor.role,
                 "rls_tags": dict(self.actor.rls_tags),
                 "unmasked": self.actor.unmasked,
@@ -2834,59 +2844,11 @@ class M0SessionWorker:
                 "fired": [r.model_dump(mode="json") for r in fired],
             }
 
+        if op in ("list_bindings", "bind_slot", "accept_binding", "suspend_binding", "revoke_binding"):
+            return _handle_binding_ops(self.runtime, self.actor, op, params)
+
         if op in ("list_actors", "register_actor", "update_actor", "disable_actor", "enable_actor"):
-            if op == "list_actors":
-                t_name = params.get("target_name")
-                t_kind = params.get("target_kind")
-                inc_dis = bool(params.get("include_disabled", False))
-                recs = self.runtime.actors.list(
-                    target_name=str(t_name) if t_name else None,
-                    target_kind=t_kind,  # type: ignore[arg-type]
-                    include_disabled=inc_dis,
-                    by_actor=self.actor,
-                )
-                return {
-                    "count": len(recs),
-                    "actors": [r.model_dump(mode="json") for r in recs],
-                }
-            if self.actor.role != "admin":
-                raise PermissionDeniedError(
-                    f"world_ops op={op!r} requires role='admin' (started with --allow-admin)",
-                    code="IAM_ADMIN_REQUIRED",
-                )
-            if op == "register_actor":
-                d_name = str(params.get("display_name") or "").strip()
-                t_name = str(params.get("target_name") or "").strip()
-                if not d_name or not t_name:
-                    raise ValueError("world_ops op='register_actor' requires 'display_name' and 'target_name'")
-                rec = self.runtime.actors.register(
-                    display_name=d_name,
-                    target_name=t_name,
-                    actor_id=str(params["actor_id"]) if params.get("actor_id") else None,
-                    actor_type="agent" if str(params.get("actor_type") or "human") == "agent" else "human",
-                    target_kind=params.get("target_kind"),  # type: ignore[arg-type]
-                    rls_tags=dict(params.get("rls_tags") or {}),
-                    external_identity=str(params.get("external_identity") or ""),
-                    by_actor=self.actor,
-                )
-                return {"actor": rec.model_dump(mode="json")}
-            aid = str(params.get("actor_id") or "").strip()
-            if not aid:
-                raise ValueError(f"world_ops op={op!r} requires 'actor_id'")
-            if op == "update_actor":
-                rec = self.runtime.actors.update(
-                    aid,
-                    display_name=params.get("display_name"),
-                    rls_tags=params.get("rls_tags"),
-                    external_identity=params.get("external_identity"),
-                    status=params.get("status"),  # type: ignore[arg-type]
-                    by_actor=self.actor,
-                )
-            elif op == "disable_actor":
-                rec = self.runtime.actors.disable(aid, by_actor=self.actor)
-            else:
-                rec = self.runtime.actors.enable(aid, by_actor=self.actor)
-            return {"actor": rec.model_dump(mode="json")}
+            return _handle_actor_ops(self.runtime, self.actor, op, params)
 
         if op == "pending_organs":
             pending: list[dict[str, Any]] = []
@@ -3011,6 +2973,8 @@ def _main() -> int:
                 data = worker.call_readonly_service(args)
             elif cmd == "world_ops":
                 data = worker.world_ops(args)
+            elif cmd == "find_linked_actors":
+                data = _find_linked_actors(worker.runtime, str(args.get("external_identity") or ""))
             elif cmd == "identity_roster":
                 viewer_role = str(args.get("viewer_role") or worker.actor.role)
                 viewer_aid = str(args.get("viewer_actor_id") or worker.actor.actor_id)
