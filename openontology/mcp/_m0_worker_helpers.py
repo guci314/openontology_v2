@@ -1147,3 +1147,61 @@ def handle_actor_ops(runtime: Any, actor: Any, op: str, params: Mapping[str, Any
     else:
         rec = runtime.actors.enable(aid, by_actor=actor)
     return {"actor": rec.model_dump(mode="json")}
+
+
+def order_role_entities(
+    ontology: Any,
+    role_spec: Any,
+    entity_names: Sequence[str],
+) -> list[str]:
+    """Order Role workbench entities so the Role's own-module entities appear before inherited base entities."""
+    own_mod = getattr(getattr(role_spec, "cls", None), "__module__", "") if role_spec is not None else ""
+    if not own_mod:
+        mods = [
+            getattr(rspec.cls, "__module__", "")
+            for rspec in ontology.roles.values()
+            if not getattr(rspec, "public", False) and getattr(rspec, "cls", None) is not None
+        ]
+        if mods:
+            own_mod = max(set(mods), key=mods.count)
+    if not own_mod:
+        return list(entity_names)
+    primary: list[str] = []
+    inherited: list[str] = []
+    for name in entity_names:
+        ecls = ontology.entities.get(name)
+        if ecls is not None and getattr(ecls, "__module__", "") == own_mod:
+            primary.append(name)
+        else:
+            inherited.append(name)
+    return primary + inherited
+
+
+def resolve_sole_default_human_actor(
+    runtime: Any,
+    role: str,
+    raw_aid: str,
+    rls_tags: Mapping[str, str],
+) -> Any | None:
+    """Auto-bind the sole active matching human Actor when caller omitted actor_id (prevents ghost 'm0:<role>')."""
+    if role == "admin":
+        return None
+    if raw_aid and raw_aid != f"m0:{role}":
+        return None
+    try:
+        existing = runtime.actors.list(
+            target_name=role,
+            target_kind="role",
+            include_disabled=False,
+        )
+    except Exception:
+        return None
+    req_rls = {str(k): str(v) for k, v in dict(rls_tags or {}).items() if v is not None and str(v) != ""}
+    cands = [
+        a
+        for a in existing
+        if getattr(a, "status", "active") == "active"
+        and getattr(a, "actor_type", "human") == "human"
+        and ({str(k): str(v) for k, v in dict(getattr(a, "rls_tags", None) or {}).items() if v} == req_rls)
+    ]
+    return cands[0] if len(cands) == 1 else None

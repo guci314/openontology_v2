@@ -65,8 +65,14 @@ export function identityKey(item) {
   return `${onto}|${wid}|${surf}|${role}|${aid}|${rls}`;
 }
 
-function worldDisplayLabel(worldId, mode, sandboxIndexMap) {
-  if (mode !== "sandbox" || worldId === "live") return "正式库";
+function worldDisplayLabel(worldId, mode, sandboxIndexMap, instanceLabel = "") {
+  if (mode !== "sandbox" || worldId === "live") {
+    if (worldId && String(worldId).startsWith("live:")) {
+      const suffix = instanceLabel || String(worldId).slice(5);
+      return suffix ? `正式库 · ${suffix}` : "正式库";
+    }
+    return "正式库";
+  }
   const idx = sandboxIndexMap.get(worldId);
   if (sandboxIndexMap.size <= 1) return "沙盘演练";
   return idx ? `沙盘 #${idx}` : `沙盘 (${String(worldId).slice(-4)})`;
@@ -102,7 +108,7 @@ export function renderIdentitySwitcher(
   el,
   clearNode,
   state,
-  { formatActorRole, onSwitchSession, onActivateIdentity, onLoadDirectory, onToggleBindings }
+  { formatActorRole, onSwitchSession, onActivateIdentity, onLoadDirectory, onToggleBindings, onToggleSociety }
 ) {
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
   const active = sessions.find((s) => s.session_id === state.activeSessionId) || sessions[0] || null;
@@ -148,7 +154,9 @@ export function renderIdentitySwitcher(
   const curWho = active && active.display_name && active.display_name !== curRoleDisp
     ? `${active.display_name} · ${curRoleDisp}`
     : curRoleDisp;
-  const curWorldText = active ? worldDisplayLabel(activeWorldId, active.mode, activeSbMap) : "";
+  const curWorldText = active
+    ? worldDisplayLabel(activeWorldId, active.mode, activeSbMap, active.instance_label || active.instance_id || "")
+    : "";
 
   const curSpan = el("span", "oo-switcher-current", `${curIcon} ${curWho}`);
   bar.appendChild(curSpan);
@@ -193,6 +201,18 @@ export function renderIdentitySwitcher(
     bindBtn.setAttribute("data-oo-bindings-toggle", "1");
     bindBtn.addEventListener("click", () => onToggleBindings());
     bar.appendChild(bindBtn);
+  }
+  if (
+    switcherMode === "directory" &&
+    activeSurface !== "mailbox" &&
+    activeSurface !== "public" &&
+    typeof onToggleSociety === "function"
+  ) {
+    const socBtn = el("button", "oo-btn oo-switcher-society-btn", state._societyOpen ? "返回岗位" : "🌐 虚拟社会");
+    socBtn.type = "button";
+    socBtn.setAttribute("data-oo-society-toggle", "1");
+    socBtn.addEventListener("click", () => onToggleSociety());
+    bar.appendChild(socBtn);
   }
   host.appendChild(bar);
 
@@ -576,7 +596,7 @@ export function renderIdentitySwitcher(
         const oList = el("div", "oo-switcher-group-list");
         for (const d of otherDefaults) oList.appendChild(makeActorRow(d, { showRoleSubtitle: false }));
         for (const os of otherWorldSessions) {
-          const wLbl = worldDisplayLabel(os.world_id || "", os.mode, sbMap);
+          const wLbl = worldDisplayLabel(os.world_id || "", os.mode, sbMap, os.instance_label || os.instance_id || "");
           oList.appendChild(
             makeActorRow(
               {
@@ -620,7 +640,7 @@ export function renderIdentitySwitcher(
         const entry = {
           world_id: wid,
           mode: s.mode === "sandbox" ? "sandbox" : "live",
-          label: worldDisplayLabel(wid, s.mode, sbMap),
+          label: worldDisplayLabel(wid, s.mode, sbMap, s.instance_label || s.instance_id || ""),
           peerSessionId: isPub ? "" : s.session_id,
           runtimeModule: s.runtime_module || "",
           dbPath: s.db_path || "",
@@ -786,6 +806,7 @@ export function createSwitcherCallbacks({ state, bridge, extractToolPayload, inv
   return {
     onSwitchSession: (s, whoText) => {
       if (s.session_id !== state.activeSessionId) state.history = [];
+      state._societyOpen = false;
       state.activeSessionId = s.session_id;
       const toolName = s.surface === "mailbox" ? "work_items" : "get_role_handbook";
       const toolArgs =

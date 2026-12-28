@@ -30,6 +30,7 @@ from ..dsl import (
     WorkItem,
 )
 from ..errors import GovernanceViolationError, NotFoundError, PermissionDeniedError
+from .bindings import enforce_runtime_caller_access
 from .query import (
     OrderSpec,
     Predicate,
@@ -223,6 +224,7 @@ class ObjectSet(Generic[TEntity]):
         return issubclass(self._entity_cls, WorkItem) and not self._sdk._runtime._is_rls_unscoped(self._sdk.actor)
 
     def all(self) -> list[ObjectProxy[TEntity]]:
+        enforce_runtime_caller_access(self._sdk._runtime, self._sdk.actor)
         if self._needs_work_item_rls_filter():
             stmt = build_select_stmt(
                 target_cls=self._entity_cls,
@@ -265,6 +267,7 @@ class ObjectSet(Generic[TEntity]):
         return items[0]
 
     def count(self) -> int:
+        enforce_runtime_caller_access(self._sdk._runtime, self._sdk.actor)
         if self._needs_work_item_rls_filter():
             stmt = self._build_stmt(include_paging=False)
             with self._sdk._runtime._session_factory() as session:
@@ -283,6 +286,7 @@ class ObjectSet(Generic[TEntity]):
         return self.first() is not None
 
     def aggregate(self, **specs: tuple[str, str]) -> dict[str, Any]:
+        enforce_runtime_caller_access(self._sdk._runtime, self._sdk.actor)
         with self._sdk._runtime._session_factory() as session:
             allowed_pks: list[Any] | None = None
             if self._needs_work_item_rls_filter():
@@ -304,6 +308,7 @@ class ObjectSet(Generic[TEntity]):
             )
 
     def get(self, pk: Any) -> ObjectProxy[TEntity] | None:
+        enforce_runtime_caller_access(self._sdk._runtime, self._sdk.actor)
         row = self._sdk._runtime._get_dict(self._sdk.actor, self._entity_cls, pk)
         if row is None:
             return None
@@ -372,6 +377,7 @@ class ServicesClient:
         dry_run: bool = False,
         **kwargs: Any,
     ) -> Any:
+        enforce_runtime_caller_access(self._sdk._runtime, self._sdk.actor)
         return self._sdk._runtime.execute_service(
             self._sdk.actor,
             service_ref,
@@ -549,6 +555,7 @@ class OSDK:
         **kwargs: Any,
     ) -> Any:
         """Query a pure ``readonly=True`` external ``ServiceInterface`` or ``AgentInterface``."""
+        enforce_runtime_caller_access(self._runtime, self.actor)
         self._check_external_readonly_auth(target)
         return self._runtime._call_readonly(target, operation, _actor=self.actor, **kwargs)
 
@@ -559,6 +566,7 @@ class OSDK:
         **kwargs: Any,
     ) -> Any:
         """Backward-compatible alias for querying a pure ``@readonly`` external ServiceInterface."""
+        enforce_runtime_caller_access(self._runtime, self.actor)
         self._check_external_readonly_auth(service)
         return self._runtime._call_readonly(service, operation, _actor=self.actor, **kwargs)
 
@@ -582,6 +590,7 @@ class OSDK:
         )
 
     def sql(self, query: str) -> list[dict[str, Any]]:
+        enforce_runtime_caller_access(self._runtime, self.actor)
         return self._runtime.read_sql(self.actor, query)
 
     def tools(self) -> list[dict[str, Any]]:
@@ -603,4 +612,5 @@ class OSDK:
         return self._runtime.ontology.describe()
 
     def ledger(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        enforce_runtime_caller_access(self._runtime, self.actor)
         return self._runtime.ledger(limit=limit, actor=self.actor, unmasked=self.actor.unmasked)

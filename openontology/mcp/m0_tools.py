@@ -47,6 +47,7 @@ from pydantic import BaseModel, Field
 from ..dsl import Actor
 from ..errors import GovernanceViolationError, NotFoundError, OpenOntologyError, PermissionDeniedError
 from ..runtime.security import rls_scope_matches
+from ..runtime.society import WorldSociety, resolve_default_society_dir
 from ._isolated import build_pythonpath, infer_project_root
 from .m0_app import (
     APP_ONLY_META,
@@ -92,13 +93,17 @@ def _resolve_runtime_source_path(runtime_module: str) -> Path | None:
     return None
 
 
-def _default_data_dir(runtime_module: str) -> Path:
+def _default_data_dir(runtime_module: str, *, society: WorldSociety | None = None) -> Path:
     src = _resolve_runtime_source_path(runtime_module)
     if src is not None:
         # Handle both <parent>/<slug>/runtime/app_runtime.py and <repo>/examples/<slug>/runtime/app_runtime.py
         if src.parent.name == "runtime":
             return src.parent.parent / "data"
+        if society is not None:
+            return society.worlds_dir / src.stem
         return infer_project_root(src) / "data"
+    if society is not None:
+        return society.worlds_dir / "default"
     return Path.cwd() / "data"
 
 
@@ -155,6 +160,18 @@ class OpenSessionParams(BaseModel):
     peer_session_id: str | None = Field(
         default=None,
         description="Optional existing session_id to inherit runtime_module/db_path from without exposing host paths",
+    )
+    instance_id: str | None = Field(
+        default=None,
+        description="Optional WorldInstance instance_id inside the Virtual Society (e.g. 'jingan_cafe')",
+    )
+    display_name: str | None = Field(
+        default=None,
+        description="Optional human-readable WorldInstance display name shown in the workbench",
+    )
+    world_uri: str | None = Field(
+        default=None,
+        description="Optional canonical WorldInstance URI (world://<ontology>/<instance_id>)",
     )
     ui_initiated: bool = Field(
         default=False,
@@ -253,7 +270,10 @@ class CallReadonlyServiceParams(BaseModel):
 
 
 class WorldOpsParams(BaseModel):
-    session_id: str = Field(description="Active M0 session_id")
+    session_id: str = Field(
+        default="",
+        description="Active M0 session_id (optional for Virtual Society ops: society_overview/list_ontology_registry/instantiate_world/open_society_world)",
+    )
     op: Literal[
         "ledger",
         "clock_status",
@@ -273,6 +293,10 @@ class WorldOpsParams(BaseModel):
         "suspend_binding",
         "revoke_binding",
         "identity_directory",
+        "society_overview",
+        "list_ontology_registry",
+        "instantiate_world",
+        "open_society_world",
         "reset_sandbox",
         "reload",
         "close",
@@ -286,8 +310,8 @@ class WorldOpsParams(BaseModel):
     model: str | None = Field(default=None, description="Optional LLM model for op='simulate_what_if'")
     base_url: str | None = Field(default=None, description="Optional OpenAI-compatible base_url for op='simulate_what_if'")
     api_key: str | None = Field(default=None, description="Optional API key for op='simulate_what_if'")
-    actor_id: str | None = Field(default=None, description="Actor ID for register_actor/update_actor/disable_actor/enable_actor")
-    display_name: str | None = Field(default=None, description="Human-readable actor name (e.g. '刘德华') for register_actor/update_actor")
+    actor_id: str | None = Field(default=None, description="Actor ID for register_actor/update_actor/disable_actor/enable_actor/open_society_world")
+    display_name: str | None = Field(default=None, description="Human-readable actor or world instance name")
     target_name: str | None = Field(default=None, description="Target Role or Organ AgentInterface name for register_actor/list_actors")
     target_kind: Literal["role", "organ"] | None = Field(default=None, description="Optional target kind ('role' or 'organ')")
     actor_type: Literal["human", "agent"] = Field(default="human", description="Actor type ('human' or 'agent') for register_actor")
@@ -303,6 +327,12 @@ class WorldOpsParams(BaseModel):
     bound_kind: Literal["ontology", "pooled_ontology", "object", "agent", "human", "remote"] | None = Field(default=None, description="Bound WorldInstance kind for op='bind_slot'")
     acceptance_mode: Literal["direct", "bilateral"] | None = Field(default=None, description="Binding acceptance mode for op='bind_slot'")
     reason: str | None = Field(default=None, description="Optional reason for suspend_binding/revoke_binding")
+    ontology_ids: list[str] | None = Field(default=None, description="Selected OntologyRegistry IDs (1 or N) for op='instantiate_world'")
+    instance_id: str | None = Field(default=None, description="Target WorldInstance instance_id for instantiate_world/open_society_world")
+    world_uri: str | None = Field(default=None, description="Target WorldInstance URI for op='open_society_world'")
+    category: Literal["individual", "enterprise", "institution", "general"] | None = Field(default=None, description="Subject category filter or tag for registry/instantiation")
+    query: str | None = Field(default=None, description="Optional search query for op='list_ontology_registry'")
+    role: str | None = Field(default=None, description="Optional target Role name for op='open_society_world'")
     ui_initiated: bool = Field(default=False, description="Internal UI origin flag")
 
 
@@ -374,6 +404,8 @@ class M0SessionManager:
         locked_actor: Mapping[str, Any] | None = None,
         timeout_seconds: float = 120.0,
         session_store_path: Path | str | None = None,
+        society_dir: Path | str | None = None,
+        workspace_root: Path | str | None = None,
         switcher_mode: str | None = None,
         max_live_workers: int | None = None,
     ) -> None:
@@ -394,6 +426,14 @@ class M0SessionManager:
             self._store_path = Path(env_store).expanduser()
         else:
             self._store_path = None
+        self.society = WorldSociety(
+            resolve_default_society_dir(
+                society_dir=society_dir,
+                session_store_path=self._store_path,
+                workspace_root=workspace_root,
+            ),
+            workspace_root=workspace_root,
+        )
         self._sessions: dict[str, _SessionRecord] = {}
         self._evicted: dict[str, dict[str, Any]] = {}
         self._production_bound_lock: dict[str, Any] | None = None
@@ -716,6 +756,9 @@ class M0SessionManager:
             # Single-world sandbox MUST NEVER read, write, or consume live federation relay (RFC-0010 v2 P0-3)
             env.pop("OO_FEDERATION_RELAY_DB", None)
             env["OO_FEDERATION_RELAY_MODE"] = "sandbox_intercept"
+        else:
+            # Zero-config Virtual Society shared relay for all live worlds (respects explicit env override if set)
+            env.setdefault("OO_FEDERATION_RELAY_DB", str(self.society.relay_path))
         run_cwd = str(project_root or Path(__file__).resolve().parent.parent.parent)
 
         proc = subprocess.Popen(
@@ -819,7 +862,7 @@ class M0SessionManager:
             code = str(resp.get("error") or "M0_ERROR")
             msg = str(resp.get("message") or "M0 worker error")
             err: OpenOntologyError
-            if code in ("PERMISSION_DENIED", "ADMIN_ROLE_FORBIDDEN", "UNMASKED_FORBIDDEN", "LIVE_CLOCK_ADVANCE_FORBIDDEN", "ACTOR_LOCKED_MISMATCH", "RLS_WRITE_FORBIDDEN", "WILDCARD_RLS_FORBIDDEN", "WEBHOOK_DIRECT_INVOKE_FORBIDDEN", "PUBLIC_SURFACE_ENTITY_FORBIDDEN", "PUBLIC_SURFACE_WORKITEM_FORBIDDEN", "MAILBOX_SURFACE_ONTOLOGY_FORBIDDEN", "MAILBOX_COUNTERPARTY_SANDBOX_ONLY", "WORK_ITEM_ASSIGNED_TO_OTHER", "WORK_ITEM_CLAIMED_BY_OTHER", "ACTOR_DISABLED", "ACTOR_ROLE_MISMATCH", "ACTOR_NOT_REGISTERED", "ACTOR_RLS_MISMATCH"):
+            if code in ("PERMISSION_DENIED", "ADMIN_ROLE_FORBIDDEN", "UNMASKED_FORBIDDEN", "LIVE_CLOCK_ADVANCE_FORBIDDEN", "ACTOR_LOCKED_MISMATCH", "RLS_WRITE_FORBIDDEN", "WILDCARD_RLS_FORBIDDEN", "WEBHOOK_DIRECT_INVOKE_FORBIDDEN", "PUBLIC_SURFACE_ENTITY_FORBIDDEN", "PUBLIC_SURFACE_WORKITEM_FORBIDDEN", "MAILBOX_SURFACE_ONTOLOGY_FORBIDDEN", "MAILBOX_COUNTERPARTY_SANDBOX_ONLY", "WORK_ITEM_ASSIGNED_TO_OTHER", "WORK_ITEM_CLAIMED_BY_OTHER", "ACTOR_DISABLED", "ACTOR_ROLE_MISMATCH", "ACTOR_NOT_REGISTERED", "ACTOR_RLS_MISMATCH", "BINDING_REVOKED", "IAM_ADMIN_REQUIRED", "REVOCATION_UNAUTHORIZED"):
                 err = PermissionDeniedError(msg, code=code)
             elif code in ("NOT_FOUND", "UNKNOWN_ROLE", "UNKNOWN_ENTITY", "UNKNOWN_SERVICE", "UNKNOWN_OPERATION", "UNBOUND_SERVICE", "UNKNOWN_AGENT_INTERFACE", "UNKNOWN_ACTOR_TARGET", "ACTOR_NOT_FOUND"):
                 err = NotFoundError(msg, code=code)
@@ -981,6 +1024,9 @@ class M0SessionManager:
                         "runtime_module": str(ref_rec.init_cfg.get("runtime_module") or ""),
                         "db_path": params.db_path or (str(ref_rec.init_cfg.get("db_path") or "") or None),
                         "factory": params.factory or ref_rec.init_cfg.get("factory"),
+                        "instance_id": params.instance_id or (str(ref_rec.init_cfg.get("instance_id") or "") or None),
+                        "display_name": params.display_name or (str(ref_rec.init_cfg.get("display_name") or "") or None),
+                        "world_uri": params.world_uri or (str(ref_rec.init_cfg.get("world_uri") or "") or None),
                     }
                 )
         resolved = self._apply_lock_policy(params)
@@ -1006,12 +1052,12 @@ class M0SessionManager:
             live_db_path = Path(resolved["db_path"]).expanduser().resolve()
             live_adapter_dir = live_db_path.parent
         else:
-            live_adapter_dir = _default_data_dir(rt_module).resolve()
+            live_adapter_dir = _default_data_dir(rt_module, society=self.society).resolve()
             live_db_path = live_adapter_dir / "brain.sqlite3"
 
         sandbox_dir: Path | None = None
         owns_sandbox_dir = False
-        world_id = "live"
+        world_id = f"live:{params.instance_id}" if (mode == "live" and params.instance_id and params.instance_id != "default") else "live"
         if mode == "sandbox":
             peer_rec: _SessionRecord | None = None
             if params.sandbox_peer_session_id:
@@ -1055,6 +1101,8 @@ class M0SessionManager:
                 sandbox_source_relay = str(Path(live_relay_env).expanduser().resolve())
             elif (live_adapter_dir / "relay.sqlite3").exists():
                 sandbox_source_relay = str((live_adapter_dir / "relay.sqlite3").resolve())
+            elif self.society.relay_path.exists():
+                sandbox_source_relay = str(self.society.relay_path.resolve())
 
             if peer_rec is not None and peer_rec.sandbox_dir is not None and peer_rec.sandbox_dir.exists():
                 sandbox_dir = peer_rec.sandbox_dir
@@ -1123,6 +1171,12 @@ class M0SessionManager:
                 try:
                     fresh = self.call(existing.session_id, "get_role_handbook", {}, ui_initiated=params.ui_initiated)
                     card = fresh.get("card") if isinstance(fresh, dict) else existing.last_card
+                except PermissionDeniedError:
+                    try:
+                        self.close_session(existing.session_id)
+                    except Exception:
+                        pass
+                    raise
                 except Exception:
                     card = existing.last_card
                     self._focus_seq += 1
@@ -1177,6 +1231,12 @@ class M0SessionManager:
             "allow_admin": self.allow_admin,
             "emit_cards": params.emit_cards,
         }
+        if params.instance_id:
+            init_cfg["instance_id"] = str(params.instance_id)
+        if params.display_name:
+            init_cfg["display_name"] = str(params.display_name)
+        if params.world_uri:
+            init_cfg["world_uri"] = str(params.world_uri)
 
         try:
             proc, read_buf, summary = self._spawn_worker(init_cfg, project_root)
@@ -1271,6 +1331,21 @@ class M0SessionManager:
                 "factory": resolved["factory"],
                 "unmasked": bool(init_cfg.get("unmasked", False)),
             }
+        if summary.get("world_uri") and not init_cfg.get("world_uri"):
+            init_cfg["world_uri"] = str(summary["world_uri"])
+        if mode == "live" and self.switcher_mode != "production" and self.locked_actor is None:
+            try:
+                self.society.register_observed_world(
+                    world_uri=str(init_cfg.get("world_uri") or ""),
+                    ontology_name=ontology_name,
+                    display_name=str(init_cfg.get("display_name") or ontology_lbl or ontology_name),
+                    runtime_module=rt_module,
+                    db_path=str(live_db_path),
+                    default_role=str(init_cfg.get("role") or ""),
+                    default_actor_id=str(init_cfg.get("actor_id") or ""),
+                )
+            except Exception:
+                pass
         self._persist_session(rec)
         self._evict_lru_workers(keep_sid=session_id)
         return {
@@ -1327,6 +1402,9 @@ class M0SessionManager:
                 "rls_tags": rls_dict,
                 "mode": mode_val,
                 "world_id": eff_wid,
+                "world_uri": str(cfg.get("world_uri") or ""),
+                "instance_id": str(cfg.get("instance_id") or ""),
+                "instance_label": str(cfg.get("display_name") or ""),
             }
             if include_host_paths:
                 entry["runtime_module"] = str(cfg.get("runtime_module") or "")
@@ -1369,6 +1447,7 @@ class M0SessionManager:
         caller_aid = str(caller_cfg.get("actor_id") or "")
         caller_rls = {str(k): str(v) for k, v in dict(caller_cfg.get("rls_tags") or {}).items() if v is not None and str(v) != ""}
         caller_rt_mod = str(caller_cfg.get("runtime_module") or "")
+        caller_db_path = str(caller_cfg.get("db_path") or "")
         caller_ext_id = str(caller_cfg.get("external_identity") or "")
         is_admin = bool(self.allow_admin and caller_role == "admin")
         caller_actor = Actor(actor_id=caller_aid, role=caller_role, rls_tags=caller_rls, unmasked=False)
@@ -1395,7 +1474,9 @@ class M0SessionManager:
             if is_admin:
                 visible_raw.append(s)
                 continue
-            same_world_mod = bool(caller_rt_mod and str(s.get("runtime_module") or "") == caller_rt_mod)
+            same_rt = bool(caller_rt_mod and str(s.get("runtime_module") or "") == caller_rt_mod)
+            s_db = str(s.get("db_path") or "")
+            same_world_mod = same_rt and (not caller_db_path or not s_db or s_db == caller_db_path)
             s_rls = {str(k): str(v) for k, v in dict(s.get("rls_tags") or {}).items() if v is not None and str(v) != ""}
             s_ext = str(s.get("external_identity") or "")
             if same_world_mod:
@@ -1603,7 +1684,7 @@ class M0SessionManager:
             if not s_db:
                 rt_mod = str(r.init_cfg.get("runtime_module") or "")
                 if rt_mod:
-                    s_db = str(_default_data_dir(rt_mod).resolve() / "brain.sqlite3")
+                    s_db = str(_default_data_dir(rt_mod, society=self.society).resolve() / "brain.sqlite3")
             if s_db and Path(s_db).exists() and t_db not in copied_targets:
                 copied_targets.add(t_db)
                 extra_pairs.append((Path(s_db), t_db))
@@ -1677,6 +1758,162 @@ class M0SessionManager:
                     return True
         return False
 
+    def _require_society_allowed(self) -> None:
+        if self.switcher_mode == "production" or self.locked_actor is not None or self._production_bound_lock is not None:
+            raise PermissionDeniedError(
+                "生产锁定模式下禁止访问虚拟社会管理或实例化新世界",
+                code="SOCIETY_OPS_FORBIDDEN_IN_PRODUCTION",
+            )
+
+    def society_overview(self) -> dict[str, Any]:
+        self._require_society_allowed()
+        return {
+            "society": self.society.overview(include_paths=False),
+            "sessions": self.list_sessions(),
+            "switcher_mode": self.switcher_mode,
+        }
+
+    def list_ontology_registry(self, *, query: str = "", category: str | None = None) -> dict[str, Any]:
+        self._require_society_allowed()
+        entries = self.society.registry().list_entries(query=query, category=category)
+        items = []
+        for e in entries:
+            d = e.model_dump(mode="json")
+            d.pop("module_path", None)
+            d.pop("runtime_module", None)
+            items.append(d)
+        return {"count": len(items), "entries": items}
+
+    def instantiate_world(
+        self,
+        *,
+        ontology_ids: list[str],
+        instance_id: str = "",
+        display_name: str = "",
+        category: str = "",
+    ) -> dict[str, Any]:
+        self._require_society_allowed()
+        rec = self.society.instantiate_world(
+            ontology_ids=ontology_ids,
+            instance_id=instance_id,
+            display_name=display_name,
+            category=category,
+        )
+        world_pub = rec.model_dump(mode="json")
+        world_pub.pop("runtime_module", None)
+        world_pub.pop("db_path", None)
+        return {
+            "world": world_pub,
+            "society": self.society.overview(include_paths=False),
+            "sessions": self.list_sessions(),
+        }
+
+    def open_society_world(
+        self,
+        *,
+        instance_id: str = "",
+        world_uri: str = "",
+        role: str | None = None,
+        actor_id: str | None = None,
+        ui_initiated: bool = False,
+    ) -> dict[str, Any]:
+        self._require_society_allowed()
+        rt_mod = ""
+        db_p = ""
+        eff_role = str(role or "").strip()
+        eff_actor = str(actor_id or "").strip() or None
+        eff_inst_id = str(instance_id or "").strip()
+        eff_disp = ""
+        eff_uri = str(world_uri or "").strip()
+
+        rec = self.society.get_world(eff_inst_id) if eff_inst_id else None
+        if rec is None and eff_uri:
+            for w in self.society.overview(include_paths=True).get("enterprises", []) + self.society.overview(include_paths=True).get("institutions", []) + self.society.overview(include_paths=True).get("individual_hosts", []):
+                if w.get("world_uri") == eff_uri and w.get("instance_id"):
+                    rec = self.society.get_world(str(w["instance_id"]))
+                    break
+
+        if rec is not None:
+            rt_mod = rec.runtime_module
+            db_p = rec.db_path
+            eff_inst_id = rec.instance_id
+            eff_disp = rec.display_name
+            eff_uri = rec.world_uri
+            if not eff_role:
+                eff_role = rec.default_role
+            if not eff_actor and rec.default_actor_id and eff_role == rec.default_role:
+                eff_actor = rec.default_actor_id
+        else:
+            # Resolve pooled individual or relay-registered world by world_uri
+            rw = next(
+                (w for w in self.society.relay.list_worlds() if eff_uri and w.get("world_uri") == eff_uri),
+                None,
+            )
+            if rw is None:
+                raise NotFoundError(
+                    f"虚拟社会中未找到世界实例（instance_id={instance_id!r}, world_uri={world_uri!r}）",
+                    code="SOCIETY_WORLD_NOT_FOUND",
+                )
+            rt_mod = str(rw.get("runtime_module") or "")
+            raw_db = str(rw.get("db_path") or "")
+            db_p = raw_db[len("sqlite:///") :] if raw_db.startswith("sqlite:///") else raw_db
+            prov = rw.get("provides") if isinstance(rw.get("provides"), dict) else {}
+            is_pooled_subject = isinstance(prov.get("public_profile"), dict)
+            if is_pooled_subject:
+                host_rec = None
+                if db_p and ":memory:" not in db_p:
+                    canon_db = str(Path(db_p).expanduser().resolve())
+                    mf_worlds = self.society._load_manifest().get("worlds") or {}
+                    for raw_w in mf_worlds.values():
+                        if isinstance(raw_w, dict) and raw_w.get("db_path"):
+                            try:
+                                if str(Path(str(raw_w["db_path"])).expanduser().resolve()) == canon_db:
+                                    host_rec = self.society.get_world(str(raw_w["instance_id"]))
+                                    break
+                            except Exception:
+                                pass
+                if host_rec is not None:
+                    eff_uri = host_rec.world_uri
+                    eff_inst_id = host_rec.instance_id
+                    eff_disp = host_rec.display_name
+                else:
+                    eff_uri = ""
+                    eff_inst_id = ""
+                    eff_disp = ""
+            else:
+                eff_uri = str(rw.get("world_uri") or "")
+                eff_inst_id = str(rw.get("instance_id") or "")
+                eff_disp = str(rw.get("display_name") or eff_inst_id)
+            if not eff_role:
+                if prov.get("subject_role"):
+                    eff_role = str(prov["subject_role"])
+                elif isinstance(prov.get("roles"), list) and prov["roles"]:
+                    eff_role = str(prov["roles"][0])
+            if not eff_actor and prov.get("subject_actor_id"):
+                eff_actor = str(prov["subject_actor_id"])
+
+        if not rt_mod:
+            raise GovernanceViolationError("该世界实例未关联可执行运行态模块", code="SOCIETY_WORLD_NO_RUNTIME")
+        eff_surface: Literal["role", "public", "mailbox"] = "role" if eff_role else "public"
+        opened = self.open_session(
+            OpenSessionParams(
+                runtime_module=rt_mod,
+                db_path=db_p or None,
+                role=eff_role or None,
+                surface=eff_surface,
+                actor_id=eff_actor,
+                mode="live",
+                instance_id=eff_inst_id or None,
+                display_name=eff_disp or None,
+                world_uri=eff_uri or None,
+                emit_cards=True,
+                ui_initiated=ui_initiated,
+            )
+        )
+        opened["sessions"] = self.list_sessions()
+        opened["society"] = self.society.overview(include_paths=False)
+        return opened
+
     def close_session(self, session_id: str) -> dict[str, Any]:
         rec = self._sessions.pop(session_id, None)
         ev = self._evicted.pop(session_id, None)
@@ -1719,6 +1956,8 @@ def create_m0_mcp_server(
     locked_actor: Mapping[str, Any] | None = None,
     timeout_seconds: float = 120.0,
     session_store_path: Path | str | None = None,
+    society_dir: Path | str | None = None,
+    workspace_root: Path | str | None = None,
     switcher_mode: str | None = None,
     max_live_workers: int | None = None,
 ) -> MCPServer:
@@ -1728,6 +1967,8 @@ def create_m0_mcp_server(
         locked_actor=locked_actor,
         timeout_seconds=timeout_seconds,
         session_store_path=session_store_path,
+        society_dir=society_dir,
+        workspace_root=workspace_root,
         switcher_mode=switcher_mode,
         max_live_workers=max_live_workers,
     )
@@ -1805,8 +2046,8 @@ def create_m0_mcp_server(
         )
 
     def _world_ops(
-        session_id: str,
-        op: str,
+        session_id: str = "",
+        op: str = "ledger",
         limit: int = 50,
         advance_seconds: int = 0,
         scenarios: list[dict[str, Any]] | None = None,
@@ -1830,8 +2071,35 @@ def create_m0_mcp_server(
         bound_kind: str | None = None,
         acceptance_mode: str | None = None,
         reason: str | None = None,
+        ontology_ids: list[str] | None = None,
+        instance_id: str | None = None,
+        world_uri: str | None = None,
+        category: str | None = None,
+        query: str | None = None,
+        role: str | None = None,
         ui_initiated: bool = False,
     ) -> dict[str, Any]:
+        if op == "society_overview":
+            return mgr.society_overview()
+        if op == "list_ontology_registry":
+            return mgr.list_ontology_registry(query=str(query or ""), category=category)
+        if op == "instantiate_world":
+            return mgr.instantiate_world(
+                ontology_ids=list(ontology_ids or ()),
+                instance_id=str(instance_id or ""),
+                display_name=str(display_name or ""),
+                category=str(category or ""),
+            )
+        if op == "open_society_world":
+            return mgr.open_society_world(
+                instance_id=str(instance_id or ""),
+                world_uri=str(world_uri or ""),
+                role=role,
+                actor_id=actor_id,
+                ui_initiated=ui_initiated,
+            )
+        if not session_id:
+            raise ValueError(f"world_ops op={op!r} requires 'session_id'")
         if op == "reset_sandbox":
             return mgr.reset_sandbox_session(session_id, ui_initiated=ui_initiated)
         if op == "reload":
@@ -1875,13 +2143,18 @@ def create_m0_mcp_server(
 
     def _open_m0_workbench(session_id: str | None = None) -> dict[str, Any]:
         sessions = mgr.list_sessions()
+        allow_society = mgr.switcher_mode != "production" and mgr.locked_actor is None and mgr._production_bound_lock is None
+        society_data = mgr.society.overview(include_paths=False) if allow_society else None
         if not sessions:
-            return {
+            out_empty: dict[str, Any] = {
                 "sessions": [],
                 "active_session_id": None,
                 "switcher_mode": mgr.switcher_mode,
-                "message": "No active M0 sessions yet. Open a session via open_session first.",
+                "message": "当前虚拟社会尚无已打开的工作台会话，可直接进入已有世界或从本体论注册表实例化新世界。",
             }
+            if society_data is not None:
+                out_empty["society"] = society_data
+            return out_empty
         target_sid = session_id or mgr._last_focused_session_id or sessions[-1]["session_id"]
         if not any(s["session_id"] == target_sid for s in sessions):
             target_sid = sessions[-1]["session_id"]
@@ -1898,6 +2171,23 @@ def create_m0_mcp_server(
                 fresh = hb.get("card") if isinstance(hb, dict) else None
                 if fresh is not None:
                     card = fresh
+            except PermissionDeniedError:
+                try:
+                    mgr.close_session(target_sid)
+                except Exception:
+                    pass
+                raise
+            except Exception:
+                pass
+        elif rec.init_cfg.get("surface", "role") != "public":
+            try:
+                mgr._rpc(rec.proc, rec.read_buf, "check_access", {})
+            except PermissionDeniedError:
+                try:
+                    mgr.close_session(target_sid)
+                except Exception:
+                    pass
+                raise
             except Exception:
                 pass
         out: dict[str, Any] = {
@@ -1906,6 +2196,8 @@ def create_m0_mcp_server(
             "focus_seq": rec.focus_seq,
             "switcher_mode": mgr.switcher_mode,
         }
+        if society_data is not None:
+            out["society"] = society_data
         if mgr.switcher_mode == "directory" and rec.init_cfg.get("surface", "role") == "role":
             try:
                 dir_info = mgr.get_identity_directory(target_sid)

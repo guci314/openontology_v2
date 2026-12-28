@@ -85,9 +85,20 @@ class _RelaySyncedActorDirectory:
             admin_sdk = self._rt.osdk(admin)
             for ev in events:
                 payload = ev.payload or {}
+                target_host = str(payload.get("host_world_uri") or "")
                 emp_org = str(payload.get("employer_org") or "")
-                if emp_org and emp_org != "mini_cafe":
-                    continue
+                if target_host:
+                    if target_host != self._rt.world_uri:
+                        continue
+                elif emp_org:
+                    accepted_orgs = {
+                        self._rt.world_uri,
+                        f"{self._rt.ontology.name}/{self._rt.world_ref.instance_id}",
+                    }
+                    if self._rt.world_ref.instance_id == "default":
+                        accepted_orgs.add(self._rt.ontology.name)
+                    if emp_org not in accepted_orgs:
+                        continue
                 bound_uri = str(payload.get("bound_world_uri") or "")
                 pid = str(payload.get("person_id") or "")
                 ev_mode = str(payload.get("mode") or "resigned")
@@ -164,19 +175,36 @@ class _RelaySyncedActorDirectory:
 def _deliver_to_sibling_np_world(relay: SQLiteFederationRelay) -> None:
     """If a persisted std_natural_person world is registered on this relay, flush its inbound queue immediately."""
     np_worlds = relay.list_worlds(ontology_name="std_natural_person")
-    # Prefer the pooled world root URI first, ignoring blank or in-memory entries (P0-3 sandbox isolation!)
-    np_worlds.sort(key=lambda w: (0 if w.get("world_uri") == "world://std_natural_person/default" else 1))
-    db_url = next(
-        (
-            w.get("db_path")
-            for w in np_worlds
-            if str(w.get("db_path") or "").startswith("sqlite:///") and ":memory:" not in str(w.get("db_path") or "")
-        ),
-        None,
-    )
-    if not db_url:
+    # Prefer the non-pooled host world record so we preserve its exact instance_id/world_uri/display_name (no ghost default!)
+    host_worlds = [
+        w
+        for w in np_worlds
+        if not isinstance((w.get("provides") or {}).get("public_profile"), dict)
+        and str(w.get("db_path") or "").startswith("sqlite:///")
+        and ":memory:" not in str(w.get("db_path") or "")
+    ]
+    cands = host_worlds or [
+        w
+        for w in np_worlds
+        if str(w.get("db_path") or "").startswith("sqlite:///") and ":memory:" not in str(w.get("db_path") or "")
+    ]
+    if not cands:
         return
-    np_rt = build_natural_person_runtime(db_url=str(db_url), relay_db_path=relay.db_path)
+    chosen = cands[0]
+    db_url = str(chosen["db_path"])
+    prov = chosen.get("provides") if isinstance(chosen.get("provides"), dict) else {}
+    inst_id = str(prov.get("instance_id") or chosen.get("instance_id") or "default")
+    is_pooled_row = isinstance(prov.get("public_profile"), dict)
+    eff_inst = "default" if is_pooled_row else inst_id
+    eff_uri = "" if is_pooled_row else str(chosen.get("world_uri") or "")
+    eff_disp = "" if is_pooled_row else str(chosen.get("display_name") or "")
+    np_rt = build_natural_person_runtime(
+        db_url=db_url,
+        relay_db_path=relay.db_path,
+        instance_id=eff_inst,
+        display_name=eff_disp,
+        world_uri=eff_uri,
+    )
     try:
         process_natural_person_relay_inbox(np_rt, relay)
     finally:
@@ -228,6 +256,8 @@ def _make_worker_directory_adapter(rt: OntologyRuntime, relay: SQLiteFederationR
         bound_uri = make_world_uri("std_natural_person", pid)
         asgn = rt.osdk(admin).objects(cafe_dom.BaristaAssignment).get(binding_id)
         disp = asgn.barista_name if asgn is not None else pid
+        inst_id = str(rt.world_ref.instance_id or "default")
+        scoped_binding_id = binding_id if inst_id == "default" else f"{inst_id}:{binding_id}"
         existing = [
             b
             for b in rt.world_bindings.list(slot_kind="role", slot_name=role_name, bound_world_uri=bound_uri, include_revoked=False)
@@ -245,7 +275,7 @@ def _make_worker_directory_adapter(rt: OntologyRuntime, relay: SQLiteFederationR
                 contract_ref=binding_id,
                 acceptance_mode="direct",
                 initial_status="pending",
-                binding_id=binding_id,
+                binding_id=scoped_binding_id,
                 actor_id=f"person:{pid}",
                 by_actor=admin,
             )
@@ -257,16 +287,23 @@ def _make_worker_directory_adapter(rt: OntologyRuntime, relay: SQLiteFederationR
             return {"ok": True, "binding_id": wb.binding_id, "local_only": True}
 
         relay.upsert_binding(wb)
+        eff_employer_org = (
+            employer_org
+            if inst_id == "default"
+            else f"{rt.ontology.name}/{inst_id}"
+        )
+        bind_idem = f"BIND-{binding_id}-{pid}" if inst_id == "default" else f"BIND-{inst_id}-{binding_id}-{pid}"
         msg, _dup = relay.send_service_message(
-            idempotency_key=f"BIND-{binding_id}-{pid}",
+            idempotency_key=bind_idem,
             from_world_uri=rt.world_uri,
             to_world_uri=bound_uri,
             interface_name="WorkerDirectoryInterface",
             operation="accept_role_binding",
             payload={
-                "binding_id": binding_id,
+                "binding_id": wb.binding_id,
                 "person_id": pid,
-                "employer_org": employer_org,
+                "employer_org": eff_employer_org,
+                "host_world_uri": rt.world_uri,
                 "role_name": role_name,
                 "hourly_wage": str(hourly_wage),
                 "contracted_hours": str(contracted_hours),
@@ -306,7 +343,19 @@ def _make_worker_directory_adapter(rt: OntologyRuntime, relay: SQLiteFederationR
                 "上岗状态": "对端拒收",
                 "拒收原因": rej_reason,
             }
-        # Pending / unknown: remain pending safely until peer comes online
+        # Pending / unknown: remain pending safely until peer comes online (tell operator clearly if NP world not yet registered!)
+        has_np = any(
+            str(w.get("db_path") or "").startswith("sqlite:///") and ":memory:" not in str(w.get("db_path") or "")
+            for w in relay.list_worlds(ontology_name="std_natural_person")
+        )
+        if not has_np:
+            return {
+                "ok": True,
+                "binding_id": wb.binding_id,
+                "relay_message_id": msg.message_id,
+                "status": "pending",
+                "summary": "当前虚拟社会尚未注册自然人世界，聘任单已暂存为「待对端确认」；请先在虚拟社会实例化自然人世界，或使用「撤回待确认聘任」取消。",
+            }
         return {"ok": True, "binding_id": wb.binding_id, "relay_message_id": msg.message_id, "status": "pending"}
 
     def _receive_payroll_credit(
@@ -337,8 +386,10 @@ def _make_worker_directory_adapter(rt: OntologyRuntime, relay: SQLiteFederationR
                     )
             return {"ok": True, "person_id": pid, "credited": f"{Decimal(str(amount)):.2f}", "local_only": True}
 
+        inst_id = str(rt.world_ref.instance_id or "default")
+        scoped_pay_idem = idempotency_key if inst_id == "default" else f"{inst_id}:{idempotency_key}"
         msg, _dup = relay.send_service_message(
-            idempotency_key=idempotency_key,
+            idempotency_key=scoped_pay_idem,
             from_world_uri=rt.world_uri,
             to_world_uri=bound_uri,
             interface_name="WorkerDirectoryInterface",
@@ -421,28 +472,35 @@ def _make_worker_directory_adapter(rt: OntologyRuntime, relay: SQLiteFederationR
             rt.actors.disable(act.actor_id, by_actor=admin)
         if relay is None:
             return {"ok": True, "revoked_count": len(revoked), "local_only": True}
+        inst_id = str(rt.world_ref.instance_id or "default")
+        scoped_bid = binding_id if (not binding_id or inst_id == "default" or ":" in binding_id) else f"{inst_id}:{binding_id}"
         relay.revoke_in_crl(
             revoker_world_uri=rt.world_uri,
             host_world_uri=rt.world_uri,
             bound_world_uri=bound_uri,
             slot_name=role_name,
-            binding_id=binding_id,
+            binding_id=scoped_bid,
             reason=reason,
         )
         for b in revoked:
             relay.upsert_binding(b)
+        eff_employer_org = (
+            employer_org
+            if inst_id == "default"
+            else f"{rt.ontology.name}/{inst_id}"
+        )
         msg, _dup = relay.send_service_message(
-            idempotency_key=f"REV-{employer_org}-{pid}-{role_name}-{binding_id or len(revoked)}",
+            idempotency_key=f"REV-{eff_employer_org}-{pid}-{role_name}-{scoped_bid or len(revoked)}",
             from_world_uri=rt.world_uri,
             to_world_uri=bound_uri,
             interface_name="WorkerDirectoryInterface",
             operation="notify_binding_revoked",
             payload={
                 "person_id": pid,
-                "employer_org": employer_org,
+                "employer_org": eff_employer_org,
                 "role_name": role_name,
                 "reason": reason,
-                "binding_id": binding_id,
+                "binding_id": scoped_bid,
             },
         )
         _deliver_to_sibling_np_world(relay)
@@ -465,14 +523,19 @@ def build_runtime(
     db_url: str | None = None,
     adapter_state_dir: str | Path | None = None,
     relay_db_path: str | Path | None = None,
+    instance_id: str = "default",
+    display_name: str = "",
+    world_uri: str = "",
     autonomous_roles: bool = False,
 ) -> OntologyRuntime:
-    """装配极简咖啡店运行态（兼容零参调用、M0 工作台持久化参数与 RFC-0010 联邦中继）。"""
+    """装配极简咖啡店运行态（兼容零参调用、M0 工作台持久化参数、多实例虚拟社会与 RFC-0010 联邦中继）。"""
+    eff_inst = str(instance_id or "default").strip() or "default"
+    eff_uri = str(world_uri or "").strip() or make_world_uri("mini_cafe", eff_inst)
     rt = OntologyRuntime(
         cafe_dom.mini_cafe,
         db_url=db_url or brain_db_url,
         auto_dispatch=True,
-        world_uri=make_world_uri("mini_cafe", "default"),
+        world_uri=eff_uri,
     )
     if autonomous_roles:
         rt.bind_role(cafe_dom.BaristaRole)
@@ -483,22 +546,39 @@ def build_runtime(
     rel_path = resolve_relay_path(relay_db_path=relay_db_path, adapter_state_dir=adapter_state_dir)
     relay = SQLiteFederationRelay(rel_path) if rel_path is not None else None
     if relay is not None:
+        from openontology import WorldRef as _WorldRef
+
         relay.register_world(
-            rt.world_ref,
+            _WorldRef(
+                world_uri=rt.world_uri,
+                display_name=display_name or ("极简咖啡店" if eff_inst == "default" else eff_inst),
+                kind="ontology",
+            ),
             runtime_module="examples.person_clockin_demo.runtime.clockin_demo_runtime",
             db_path=rt.db_url,
-            provides={"roles": ["BaristaRole"], "services": ["CafeCounterService"]},
+            provides={
+                "category": "enterprise",
+                "instance_id": eff_inst,
+                "roles": ["BaristaRole"],
+                "services": ["CafeCounterService"],
+            },
         )
         rt.bind_actor_directory(_RelaySyncedActorDirectory(rt.actors, rt, relay))
 
     rt.bind(cafe_dom.WorkerDirectoryInterface, _make_worker_directory_adapter(rt, relay))
     # Persist cafe's downward Service Slot binding so live workbench displays both Inward & Requires groups
     if relay is not None:
-        np_world_uri = make_world_uri("std_natural_person", "default")
+        np_hosts = [
+            w
+            for w in relay.list_worlds(ontology_name="std_natural_person")
+            if not isinstance((w.get("provides") or {}).get("public_profile"), dict)
+        ]
+        np_world_uri = str(np_hosts[0]["world_uri"]) if np_hosts else make_world_uri("std_natural_person", "default")
+        np_world_disp = str(np_hosts[0].get("display_name") or "标准自然人世界") if np_hosts else "标准自然人世界"
+        svc_bind_id = "SVC-WORKER-DIR" if eff_inst == "default" else f"{eff_inst}:SVC-WORKER-DIR"
         existing_svc_bind = rt.world_bindings.list(
             slot_kind="service",
             slot_name="WorkerDirectoryInterface",
-            bound_world_uri=np_world_uri,
             include_revoked=False,
         )
         if not existing_svc_bind:
@@ -506,10 +586,10 @@ def build_runtime(
                 slot_kind="service",
                 slot_name="WorkerDirectoryInterface",
                 bound_world_uri=np_world_uri,
-                bound_display_name="标准自然人世界模型 · 名录与薪酬服务",
+                bound_display_name=f"{np_world_disp} · 名录与薪酬服务",
                 bound_kind="ontology",
                 required_interface="WorkerDirectoryInterface",
-                binding_id="SVC-WORKER-DIR",
+                binding_id=svc_bind_id,
                 acceptance_mode="direct",
                 initial_status="active",
                 by_actor=Actor(actor_id="system:bootstrap", role="admin"),

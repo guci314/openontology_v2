@@ -476,9 +476,14 @@ function identityKey(item) {
   const rls = canonicalRlsKey(item.rls_tags);
   return `${onto}|${wid}|${surf}|${role}|${aid}|${rls}`;
 }
-function worldDisplayLabel(worldId, mode, sandboxIndexMap) {
-  if (mode !== "sandbox" || worldId === "live")
+function worldDisplayLabel(worldId, mode, sandboxIndexMap, instanceLabel = "") {
+  if (mode !== "sandbox" || worldId === "live") {
+    if (worldId && String(worldId).startsWith("live:")) {
+      const suffix = instanceLabel || String(worldId).slice(5);
+      return suffix ? `正式库 · ${suffix}` : "正式库";
+    }
     return "正式库";
+  }
   const idx = sandboxIndexMap.get(worldId);
   if (sandboxIndexMap.size <= 1)
     return "沙盘演练";
@@ -501,7 +506,7 @@ function matchesQuery(entry, q) {
   ].join(" ").toLowerCase();
   return hay.includes(needle);
 }
-function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitchSession, onActivateIdentity, onLoadDirectory, onToggleBindings }) {
+function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitchSession, onActivateIdentity, onLoadDirectory, onToggleBindings, onToggleSociety }) {
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
   const active = sessions.find((s) => s.session_id === state.activeSessionId) || sessions[0] || null;
   const switcherMode = state.switcherMode === "production" ? "production" : "directory";
@@ -530,7 +535,7 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
   const curIcon = active && active.surface === "mailbox" ? "\uD83D\uDCEC" : active && active.surface === "public" ? "\uD83C\uDF10" : curIsAgent ? "\uD83E\uDD16" : "\uD83D\uDC64";
   const curRoleDisp = active ? active.role_label || formatActorRole(active.role) : "未选择岗位";
   const curWho = active && active.display_name && active.display_name !== curRoleDisp ? `${active.display_name} · ${curRoleDisp}` : curRoleDisp;
-  const curWorldText = active ? worldDisplayLabel(activeWorldId, active.mode, activeSbMap) : "";
+  const curWorldText = active ? worldDisplayLabel(activeWorldId, active.mode, activeSbMap, active.instance_label || active.instance_id || "") : "";
   const curSpan = el("span", "oo-switcher-current", `${curIcon} ${curWho}`);
   bar.appendChild(curSpan);
   const curIsFederated = Boolean(active && (active.is_federated || active.external_identity && String(active.external_identity).startsWith("world://")) || state.currentCard && state.currentCard.actor && state.currentCard.actor.external_identity && String(state.currentCard.actor.external_identity).startsWith("world://"));
@@ -560,6 +565,13 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
     bindBtn.setAttribute("data-oo-bindings-toggle", "1");
     bindBtn.addEventListener("click", () => onToggleBindings());
     bar.appendChild(bindBtn);
+  }
+  if (switcherMode === "directory" && activeSurface !== "mailbox" && activeSurface !== "public" && typeof onToggleSociety === "function") {
+    const socBtn = el("button", "oo-btn oo-switcher-society-btn", state._societyOpen ? "返回岗位" : "\uD83C\uDF10 虚拟社会");
+    socBtn.type = "button";
+    socBtn.setAttribute("data-oo-society-toggle", "1");
+    socBtn.addEventListener("click", () => onToggleSociety());
+    bar.appendChild(socBtn);
   }
   host.appendChild(bar);
   const popover = el("div", "oo-switcher-popover");
@@ -887,7 +899,7 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
         for (const d of otherDefaults)
           oList.appendChild(makeActorRow(d, { showRoleSubtitle: false }));
         for (const os of otherWorldSessions) {
-          const wLbl = worldDisplayLabel(os.world_id || "", os.mode, sbMap);
+          const wLbl = worldDisplayLabel(os.world_id || "", os.mode, sbMap, os.instance_label || os.instance_id || "");
           oList.appendChild(makeActorRow({
             ...os,
             display_name: `${os.display_name || os.role_label || formatActorRole(os.role)}（${wLbl}）`,
@@ -923,7 +935,7 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
         const entry = {
           world_id: wid,
           mode: s.mode === "sandbox" ? "sandbox" : "live",
-          label: worldDisplayLabel(wid, s.mode, sbMap),
+          label: worldDisplayLabel(wid, s.mode, sbMap, s.instance_label || s.instance_id || ""),
           peerSessionId: isPub ? "" : s.session_id,
           runtimeModule: s.runtime_module || "",
           dbPath: s.db_path || ""
@@ -1077,6 +1089,7 @@ function createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServ
     onSwitchSession: (s, whoText) => {
       if (s.session_id !== state.activeSessionId)
         state.history = [];
+      state._societyOpen = false;
       state.activeSessionId = s.session_id;
       const toolName = s.surface === "mailbox" ? "work_items" : "get_role_handbook";
       const toolArgs = s.surface === "mailbox" ? { session_id: s.session_id, op: "inbox", ui_initiated: true } : { session_id: s.session_id, ui_initiated: true };
@@ -1280,6 +1293,570 @@ function renderBindingsPanel(el, state, { onRefresh, onSuspend, onRevoke, onAcce
     grid.appendChild(sec);
   }
   wrap.appendChild(grid);
+  return wrap;
+}
+
+// ../antigravity-openontology/ui/src/society_panel.js
+var CAT_LABELS = {
+  "": "全部",
+  individual: "自然人",
+  enterprise: "法人企业",
+  institution: "制度机构"
+};
+var SOURCE_LABELS = {
+  workspace: "工作区蓝图",
+  stdlib: "标准本体库"
+};
+var STATUS_ZH = {
+  active: { text: "正常存续", cls: "oo-pill oo-pill-ok" },
+  pending: { text: "待确认", cls: "oo-pill oo-pill-warn" },
+  suspended: { text: "已暂停", cls: "oo-pill oo-pill-warn" },
+  revoked: { text: "已解除", cls: "oo-pill oo-pill-err" },
+  archived: { text: "已注销", cls: "oo-pill oo-pill-err" },
+  insolvent: { text: "资不抵债", cls: "oo-pill oo-pill-err" }
+};
+var SKILL_ZH = {
+  general: "普工",
+  skilled: "技工",
+  engineer: "工程师",
+  executive: "高管"
+};
+function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolResult, render }) {
+  const ensureUi = () => {
+    if (!state._societyUi) {
+      state._societyUi = {
+        tab: "directory",
+        query: "",
+        category: "",
+        selectedIds: [],
+        displayName: "",
+        instanceId: "",
+        targetCategory: "",
+        lastCreated: null
+      };
+    }
+    return state._societyUi;
+  };
+  const loadSociety = async () => {
+    if (!bridge || typeof bridge.callServerTool !== "function")
+      return;
+    state._societyLoading = true;
+    state._societyError = "";
+    render();
+    try {
+      const res = extractToolPayload(await bridge.callServerTool({
+        name: "world_ops",
+        arguments: { op: "society_overview", ui_initiated: true }
+      }));
+      state._societyLoading = false;
+      if (res.error) {
+        state._societyError = res.error.message || "无法加载虚拟社会总览";
+      } else {
+        const d = res.data || {};
+        if (d.society)
+          state.societyOverview = d.society;
+        if (Array.isArray(d.sessions))
+          state.sessions = d.sessions;
+      }
+    } catch (err) {
+      state._societyLoading = false;
+      state._societyError = err && err.message || "无法加载虚拟社会总览";
+    }
+    render();
+  };
+  const loadRegistry = async () => {
+    if (!bridge || typeof bridge.callServerTool !== "function")
+      return;
+    const ui = ensureUi();
+    state._societyRegLoading = true;
+    state._societyError = "";
+    render();
+    try {
+      const args = { op: "list_ontology_registry", ui_initiated: true };
+      if (ui.query && ui.query.trim())
+        args.query = ui.query.trim();
+      if (ui.category)
+        args.category = ui.category;
+      const res = extractToolPayload(await bridge.callServerTool({ name: "world_ops", arguments: args }));
+      state._societyRegLoading = false;
+      if (res.error) {
+        state._societyError = res.error.message || "无法加载本体论注册表";
+      } else {
+        state._societyRegistry = Array.isArray(res.data && res.data.entries) ? res.data.entries : [];
+      }
+    } catch (err) {
+      state._societyRegLoading = false;
+      state._societyError = err && err.message || "无法加载本体论注册表";
+    }
+    render();
+  };
+  const instantiateWorld = async () => {
+    if (!bridge || typeof bridge.callServerTool !== "function")
+      return;
+    const ui = ensureUi();
+    if (!Array.isArray(ui.selectedIds) || ui.selectedIds.length === 0) {
+      state._societyError = "请至少勾选 1 个本体论蓝图后再实例化";
+      render();
+      return;
+    }
+    state._societySubmitting = true;
+    state._societyError = "";
+    ui.lastCreated = null;
+    render();
+    try {
+      const args = {
+        op: "instantiate_world",
+        ontology_ids: [...ui.selectedIds],
+        ui_initiated: true
+      };
+      if (ui.displayName && ui.displayName.trim())
+        args.display_name = ui.displayName.trim();
+      if (ui.instanceId && ui.instanceId.trim())
+        args.instance_id = ui.instanceId.trim();
+      if (ui.targetCategory)
+        args.category = ui.targetCategory;
+      const res = extractToolPayload(await bridge.callServerTool({ name: "world_ops", arguments: args }));
+      state._societySubmitting = false;
+      if (res.error) {
+        state._societyError = res.error.message || "实例化世界模型失败";
+      } else {
+        const d = res.data || {};
+        if (d.society)
+          state.societyOverview = d.society;
+        if (Array.isArray(d.sessions))
+          state.sessions = d.sessions;
+        ui.lastCreated = d.world || null;
+        ui.displayName = "";
+        ui.instanceId = "";
+        ui.selectedIds = [];
+      }
+    } catch (err) {
+      state._societySubmitting = false;
+      state._societyError = err && err.message || "实例化世界模型失败";
+    }
+    render();
+  };
+  const openWorld = async ({ instance_id = "", world_uri = "", role = "", actor_id = "" } = {}) => {
+    if (!bridge || typeof bridge.callServerTool !== "function")
+      return;
+    state._societyLoading = true;
+    state._societyError = "";
+    render();
+    try {
+      const args = { op: "open_society_world", ui_initiated: true };
+      if (instance_id)
+        args.instance_id = instance_id;
+      if (world_uri)
+        args.world_uri = world_uri;
+      if (role)
+        args.role = role;
+      if (actor_id)
+        args.actor_id = actor_id;
+      const rawRes = await bridge.callServerTool({ name: "world_ops", arguments: args });
+      const parsed = extractToolPayload(rawRes);
+      state._societyLoading = false;
+      if (parsed.error) {
+        state._societyError = parsed.error.message || "无法进入该世界工作台";
+        render();
+        return;
+      }
+      state._societyOpen = false;
+      state._bindingsOpen = false;
+      state.history = [];
+      applyToolResult(rawRes);
+    } catch (err) {
+      state._societyLoading = false;
+      state._societyError = err && err.message || "无法进入该世界工作台";
+      render();
+    }
+  };
+  return { ensureUi, loadSociety, loadRegistry, instantiateWorld, openWorld };
+}
+function renderWorldCard(el, w, { icon, openLabel, onOpen }) {
+  const card = el("div", "oo-soc-item");
+  card.setAttribute("data-oo-society-world", w.instance_id || w.world_uri || "");
+  const top = el("div", "oo-soc-item-top");
+  top.appendChild(el("span", "oo-soc-item-name", `${icon} ${w.display_name || w.ontology_name || w.instance_id}`));
+  if (w.ontology_ids && w.ontology_ids.length > 1) {
+    top.appendChild(el("span", "oo-badge oo-badge-role", `多本体组合 · ${w.ontology_ids.length}项`));
+  }
+  if (w.active_bindings_count > 0) {
+    top.appendChild(el("span", "oo-pill oo-pill-info", `活跃绑定 ${w.active_bindings_count}`));
+  }
+  card.appendChild(top);
+  const metaParts = [];
+  if (w.instance_id)
+    metaParts.push(`编号：${w.instance_id}`);
+  if (w.ontology_name)
+    metaParts.push(`本体：${w.ontology_name}`);
+  if (Array.isArray(w.roles) && w.roles.length > 0) {
+    metaParts.push(`岗位：${w.roles.map((r) => r.label || r.name).join(" / ")}`);
+  }
+  if (metaParts.length > 0) {
+    card.appendChild(el("div", "oo-kv", metaParts.join(" · ")));
+  }
+  if (Array.isArray(w.unbound_requires) && w.unbound_requires.length > 0) {
+    card.appendChild(el("div", "oo-soc-warn", `⚠ 尚有未接外部接口：${w.unbound_requires.join("、")}`));
+  }
+  const acts = el("div", "oo-actions oo-actions-inline");
+  const btn = el("button", "oo-btn oo-btn-primary", openLabel || "进入工作台 →");
+  btn.type = "button";
+  btn.setAttribute("data-oo-open-world", w.instance_id || w.world_uri || "");
+  btn.addEventListener("click", () => onOpen && onOpen(w));
+  acts.appendChild(btn);
+  card.appendChild(acts);
+  return card;
+}
+function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
+  const ui = cbs.ensureUi();
+  const soc = state.societyOverview || {
+    name: "默认虚拟社会",
+    individual_hosts: [],
+    individuals: [],
+    enterprises: [],
+    institutions: [],
+    bindings: [],
+    revocations: [],
+    counts: { individuals: 0, individual_hosts: 0, enterprises: 0, institutions: 0, active_bindings: 0 }
+  };
+  const counts = soc.counts || {};
+  const wrap = el("div", "oo-card-wrap oo-soc-wrap");
+  wrap.setAttribute("data-oo-society-panel", "1");
+  const head = el("div", "oo-head");
+  head.appendChild(el("span", "oo-badge oo-badge-federated", "\uD83C\uDF10 虚拟社会"));
+  head.appendChild(el("span", "oo-title", `${soc.name || "默认虚拟社会"} · 社会总控台`));
+  const refBtn = el("button", "oo-btn", "↻ 刷新");
+  refBtn.type = "button";
+  refBtn.addEventListener("click", () => {
+    cbs.loadSociety();
+    if (ui.tab === "instantiate")
+      cbs.loadRegistry();
+  });
+  head.appendChild(refBtn);
+  if (state.currentCard && typeof onClose === "function" && (!Array.isArray(state.sessions) || state.sessions.length === 0 || state.hideSessionBar)) {
+    const backBtn = el("button", "oo-btn", "返回当前工作台");
+    backBtn.type = "button";
+    backBtn.addEventListener("click", () => onClose());
+    head.appendChild(backBtn);
+  }
+  wrap.appendChild(head);
+  const sub = el("div", "oo-subbar oo-soc-stats");
+  sub.appendChild(el("span", "oo-pill", `\uD83D\uDC64 自然人主体 ${counts.individuals || 0}`));
+  sub.appendChild(el("span", "oo-pill", `\uD83C\uDFE2 法人与企业 ${counts.enterprises || 0}`));
+  sub.appendChild(el("span", "oo-pill", `\uD83C\uDFDB 制度机构 ${counts.institutions || 0}`));
+  sub.appendChild(el("span", "oo-pill oo-pill-info", `\uD83D\uDD17 生效跨世界绑定 ${counts.active_bindings || 0}`));
+  wrap.appendChild(sub);
+  const tabBar = el("div", "oo-soc-tabs");
+  const tabs = [
+    { key: "directory", label: "\uD83C\uDFDB 已注册主体名录" },
+    { key: "instantiate", label: "➕ 从本体论注册表实例化" },
+    { key: "audit", label: "\uD83D\uDD17 全社会绑定与撤权审计" }
+  ];
+  for (const t of tabs) {
+    const tBtn = el("button", "oo-btn oo-soc-tab" + (ui.tab === t.key ? " oo-btn-primary" : ""), t.label);
+    tBtn.type = "button";
+    tBtn.setAttribute("data-oo-society-tab", t.key);
+    tBtn.addEventListener("click", () => {
+      ui.tab = t.key;
+      state._societyError = "";
+      if (t.key === "instantiate" && !Array.isArray(state._societyRegistry)) {
+        return cbs.loadRegistry();
+      }
+      return cbs.loadSociety();
+    });
+    tabBar.appendChild(tBtn);
+  }
+  wrap.appendChild(tabBar);
+  const body = el("div", "oo-body");
+  if (state._societyLoading) {
+    body.appendChild(el("div", "oo-status-banner", "正在同步虚拟社会名录与状态..."));
+  }
+  if (state._societyError) {
+    body.appendChild(el("div", "oo-status-banner oo-status-err", `⚠ ${state._societyError}`));
+  }
+  if (ui.tab === "directory") {
+    const indHosts = Array.isArray(soc.individual_hosts) ? soc.individual_hosts : [];
+    const individuals = Array.isArray(soc.individuals) ? soc.individuals : [];
+    const enterprises = Array.isArray(soc.enterprises) ? soc.enterprises : [];
+    const institutions = Array.isArray(soc.institutions) ? soc.institutions : [];
+    const totalWorlds = indHosts.length + individuals.length + enterprises.length + institutions.length;
+    if (totalWorlds === 0) {
+      const emptyBox = el("div", "oo-empty");
+      emptyBox.appendChild(el("div", "oo-empty-title", "虚拟社会尚未注册任何世界主体"));
+      emptyBox.appendChild(el("div", "", "所有自然人、法人企业与公共机构均需注册到本虚拟社会后才可开展跨世界聘任、发薪与协同。请点击下方按钮，从本体论注册表勾选 1 个或多个本体论立即实例化。"));
+      const ctaBar = el("div", "oo-actions");
+      ctaBar.style.justifyContent = "center";
+      const ctaBtn = el("button", "oo-btn oo-btn-primary", "➕ 从本体论注册表实例化第一个世界");
+      ctaBtn.type = "button";
+      ctaBtn.setAttribute("data-oo-society-cta", "instantiate");
+      ctaBtn.addEventListener("click", () => {
+        ui.tab = "instantiate";
+        return cbs.loadRegistry();
+      });
+      ctaBar.appendChild(ctaBtn);
+      emptyBox.appendChild(ctaBar);
+      body.appendChild(emptyBox);
+    } else {
+      body.appendChild(el("div", "oo-sec-title", `\uD83D\uDC64 自然人主体与登记台（${individuals.length} 名自然人 · ${indHosts.length} 个登记台）`));
+      const indGrid = el("div", "oo-soc-grid");
+      for (const host of indHosts) {
+        indGrid.appendChild(renderWorldCard(el, host, {
+          icon: "\uD83E\uDEAA",
+          openLabel: "进入自然人登记台 →",
+          onOpen: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri })
+        }));
+      }
+      for (const p of individuals) {
+        const card = el("div", "oo-soc-item");
+        card.setAttribute("data-oo-society-person", p.instance_id || p.world_uri || "");
+        const top = el("div", "oo-soc-item-top");
+        top.appendChild(el("span", "oo-soc-item-name", `\uD83D\uDC64 ${p.display_name || p.instance_id}`));
+        const stInfo = STATUS_ZH[p.status] || { text: p.status || "正常", cls: "oo-pill" };
+        top.appendChild(el("span", stInfo.cls, stInfo.text));
+        if (p.active_bindings_count > 0) {
+          top.appendChild(el("span", "oo-pill oo-pill-info", `在岗绑定 ${p.active_bindings_count}`));
+        }
+        card.appendChild(top);
+        const prof = p.profile || {};
+        const pMeta = [];
+        if (prof.person_id)
+          pMeta.push(`编号：${prof.person_id}`);
+        if (prof.skill_tier)
+          pMeta.push(`技能：${SKILL_ZH[prof.skill_tier] || prof.skill_tier}`);
+        if (pMeta.length > 0)
+          card.appendChild(el("div", "oo-kv", pMeta.join(" · ")));
+        const acts = el("div", "oo-actions oo-actions-inline");
+        const enterBtn = el("button", "oo-btn oo-btn-primary", "以本人视角进入 →");
+        enterBtn.type = "button";
+        enterBtn.setAttribute("data-oo-open-person", p.instance_id || p.world_uri || "");
+        enterBtn.addEventListener("click", () => cbs.openWorld({
+          world_uri: p.world_uri,
+          role: p.subject_role || "",
+          actor_id: p.subject_actor_id || ""
+        }));
+        acts.appendChild(enterBtn);
+        card.appendChild(acts);
+        indGrid.appendChild(card);
+      }
+      if (indGrid.children.length === 0) {
+        body.appendChild(el("div", "oo-kv", "暂无已注册自然人主体，可在「从本体论注册表实例化」中创建自然人登记台。"));
+      } else {
+        body.appendChild(indGrid);
+      }
+      body.appendChild(el("div", "oo-sec-title", `\uD83C\uDFE2 法人与企业主体（${enterprises.length}）`));
+      if (enterprises.length === 0) {
+        body.appendChild(el("div", "oo-kv", "暂无已注册企业主体，可前往本体论注册表实例化一个或多个门店/公司世界。"));
+      } else {
+        const entGrid = el("div", "oo-soc-grid");
+        for (const e of enterprises) {
+          entGrid.appendChild(renderWorldCard(el, e, {
+            icon: "\uD83C\uDFE2",
+            openLabel: "进入工作台 →",
+            onOpen: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri })
+          }));
+        }
+        body.appendChild(entGrid);
+      }
+      if (institutions.length > 0) {
+        body.appendChild(el("div", "oo-sec-title", `\uD83C\uDFDB 公共与制度机构（${institutions.length}）`));
+        const instGrid = el("div", "oo-soc-grid");
+        for (const ins of institutions) {
+          instGrid.appendChild(renderWorldCard(el, ins, {
+            icon: "\uD83C\uDFDB",
+            openLabel: "进入机构工作台 →",
+            onOpen: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri })
+          }));
+        }
+        body.appendChild(instGrid);
+      }
+    }
+  } else if (ui.tab === "instantiate") {
+    if (ui.lastCreated) {
+      const okBox = el("div", "oo-status-banner oo-status-ok");
+      okBox.appendChild(el("span", "", `✓ 已在虚拟社会中成功实例化「${ui.lastCreated.display_name}」（编号：${ui.lastCreated.instance_id}）`));
+      const goBtn = el("button", "oo-btn oo-btn-primary", "立即进入该世界工作台 →");
+      goBtn.type = "button";
+      goBtn.setAttribute("data-oo-enter-created", ui.lastCreated.instance_id || "");
+      const createdRef = ui.lastCreated;
+      goBtn.addEventListener("click", () => cbs.openWorld({ instance_id: createdRef.instance_id, world_uri: createdRef.world_uri }));
+      okBox.appendChild(goBtn);
+      body.appendChild(okBox);
+    }
+    const filterBar = el("div", "oo-soc-filter");
+    const searchInp = el("input", "oo-input");
+    searchInp.type = "text";
+    searchInp.placeholder = "搜索本体论名称、业务域或标签...";
+    searchInp.value = ui.query || "";
+    searchInp.setAttribute("data-oo-registry-search", "1");
+    searchInp.addEventListener("input", () => {
+      ui.query = searchInp.value;
+    });
+    searchInp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter")
+        cbs.loadRegistry();
+    });
+    const searchBtn = el("button", "oo-btn", "搜索");
+    searchBtn.type = "button";
+    searchBtn.addEventListener("click", () => cbs.loadRegistry());
+    filterBar.append(searchInp, searchBtn);
+    const catRow = el("div", "oo-actions oo-actions-inline");
+    for (const [ck, clbl] of Object.entries(CAT_LABELS)) {
+      const cBtn = el("button", "oo-btn" + (ui.category === ck ? " oo-btn-primary" : ""), clbl);
+      cBtn.type = "button";
+      cBtn.addEventListener("click", () => {
+        ui.category = ck;
+        cbs.loadRegistry();
+      });
+      catRow.appendChild(cBtn);
+    }
+    body.append(filterBar, catRow);
+    if (state._societyRegLoading) {
+      body.appendChild(el("div", "oo-kv", "正在扫描工作区与标准本体论注册表..."));
+    } else {
+      const entries = Array.isArray(state._societyRegistry) ? state._societyRegistry : [];
+      body.appendChild(el("div", "oo-sec-title", `步骤 1：勾选 1 个或多个本体论蓝图（共找到 ${entries.length} 个，多选将自动组合校验）`));
+      const listEl = el("div", "oo-soc-reg-list");
+      for (const entry of entries) {
+        const checked = ui.selectedIds.includes(entry.ontology_id);
+        const row = el("label", "oo-soc-reg-row" + (checked ? " oo-soc-reg-row-sel" : ""));
+        row.setAttribute("data-oo-registry-item", entry.ontology_id);
+        const cb = el("input", "oo-soc-checkbox");
+        cb.type = "checkbox";
+        cb.checked = checked;
+        cb.value = entry.ontology_id;
+        cb.addEventListener("change", () => {
+          if (cb.checked) {
+            if (!ui.selectedIds.includes(entry.ontology_id))
+              ui.selectedIds.push(entry.ontology_id);
+          } else {
+            ui.selectedIds = ui.selectedIds.filter((id) => id !== entry.ontology_id);
+          }
+          state._societyError = "";
+          cbs.loadSociety && renderNow();
+        });
+        const info = el("div", "oo-soc-reg-info");
+        const topLine = el("div", "oo-soc-item-top");
+        topLine.appendChild(el("span", "oo-soc-item-name", entry.label || entry.name));
+        topLine.appendChild(el("span", "oo-pill", `${SOURCE_LABELS[entry.source] || entry.source}${entry.layer && entry.source === "stdlib" ? ` · ${entry.layer}` : ""}`));
+        topLine.appendChild(el("span", entry.has_runtime ? "oo-pill oo-pill-ok" : "oo-pill oo-pill-info", entry.has_runtime ? "含预置运行态" : "纯蓝图·自动装配"));
+        info.appendChild(topLine);
+        if (entry.description) {
+          info.appendChild(el("div", "oo-kv", entry.description));
+        }
+        const subMeta = [`业务对象 ${entry.entity_count || 0}`, `内部岗位 ${entry.role_count || 0}`];
+        if (Array.isArray(entry.requires_services) && entry.requires_services.length > 0) {
+          subMeta.push(`依赖外部接口：${entry.requires_services.join("、")}`);
+        }
+        info.appendChild(el("div", "oo-kv", subMeta.join(" · ")));
+        row.append(cb, info);
+        listEl.appendChild(row);
+      }
+      body.appendChild(listEl);
+      body.appendChild(el("div", "oo-sec-title", "步骤 2：填写新世界实例名称与编号并注册"));
+      const labelById = new Map(entries.map((e) => [e.ontology_id, e.label || e.name || e.ontology_id]));
+      const selLabels = ui.selectedIds.map((id) => labelById.get(id) || id);
+      const selSummary = ui.selectedIds.length === 0 ? "尚未勾选本体论（请在上方勾选 1 个或多个）" : `已选 ${ui.selectedIds.length} 个本体论：${selLabels.join(" + ")}${ui.selectedIds.length > 1 ? "（将执行多本体组合冲突校验）" : ""}`;
+      body.appendChild(el("div", "oo-kv oo-soc-sel-bar", selSummary));
+      const formGrid = el("div", "oo-soc-form-grid");
+      const nameWrap = el("label", "oo-soc-field");
+      nameWrap.appendChild(el("span", "oo-kv-k", "实例名称（展示给业务人员）"));
+      const nameInp = el("input", "oo-input");
+      nameInp.type = "text";
+      nameInp.placeholder = "例如：静安门店 / 星河商贸集团（留空自动生成）";
+      nameInp.value = ui.displayName || "";
+      nameInp.setAttribute("data-oo-inst-display-name", "1");
+      nameInp.addEventListener("input", () => {
+        ui.displayName = nameInp.value;
+      });
+      nameWrap.appendChild(nameInp);
+      const idWrap = el("label", "oo-soc-field");
+      idWrap.appendChild(el("span", "oo-kv-k", "实例编号（可选，英文字母/数字/下划线）"));
+      const idInp = el("input", "oo-input");
+      idInp.type = "text";
+      idInp.placeholder = "例如：jingan_branch（留空自动生成）";
+      idInp.value = ui.instanceId || "";
+      idInp.setAttribute("data-oo-inst-id", "1");
+      idInp.addEventListener("input", () => {
+        ui.instanceId = idInp.value;
+      });
+      idWrap.appendChild(idInp);
+      const catWrap = el("label", "oo-soc-field");
+      catWrap.appendChild(el("span", "oo-kv-k", "主体类别"));
+      const catSel = el("select", "oo-input");
+      catSel.setAttribute("data-oo-inst-category", "1");
+      for (const [val, lbl] of [
+        ["", "自动识别"],
+        ["individual", "自然人主体 / 登记台"],
+        ["enterprise", "法人与企业主体"],
+        ["institution", "公共与制度机构"]
+      ]) {
+        const opt = el("option", "", lbl);
+        opt.value = val;
+        if (ui.targetCategory === val)
+          opt.selected = true;
+        catSel.appendChild(opt);
+      }
+      catSel.addEventListener("change", () => {
+        ui.targetCategory = catSel.value;
+      });
+      catWrap.appendChild(catSel);
+      formGrid.append(nameWrap, idWrap, catWrap);
+      body.appendChild(formGrid);
+      const submitBar = el("div", "oo-actions");
+      const subBtn = el("button", "oo-btn oo-btn-primary", state._societySubmitting ? "正在校验并实例化..." : "\uD83D\uDE80 实例化并注册到虚拟社会");
+      subBtn.type = "button";
+      subBtn.disabled = Boolean(state._societySubmitting) || ui.selectedIds.length === 0;
+      subBtn.setAttribute("data-oo-inst-submit", "1");
+      subBtn.addEventListener("click", () => cbs.instantiateWorld());
+      submitBar.appendChild(subBtn);
+      body.appendChild(submitBar);
+    }
+  } else {
+    const bindings = Array.isArray(soc.bindings) ? soc.bindings : [];
+    const revocations = Array.isArray(soc.revocations) ? soc.revocations : [];
+    body.appendChild(el("div", "oo-sec-title", `\uD83D\uDD17 全社会跨世界槽位绑定（${bindings.length}）`));
+    if (bindings.length === 0) {
+      body.appendChild(el("div", "oo-kv", "当前虚拟社会尚无跨世界绑定记录。"));
+    } else {
+      for (const b of bindings) {
+        const row = el("div", "oo-binding-row");
+        const info = el("div", "oo-binding-info");
+        const top = el("div", "oo-binding-top");
+        const dirLbl = b.direction === "inward" ? "对内进驻" : "对下依赖";
+        top.appendChild(el("span", "oo-badge oo-badge-federated", dirLbl));
+        top.appendChild(el("span", "oo-binding-name", `${b.bound_display_name || b.bound_world_uri} → ${b.host_world_uri}`));
+        const st = STATUS_ZH[b.status] || { text: b.status || "", cls: "oo-pill" };
+        top.appendChild(el("span", st.cls, st.text));
+        info.appendChild(top);
+        const parts = [`插槽：${b.slot_name}`];
+        if (b.contract_ref)
+          parts.push(`契约单号：${b.contract_ref}`);
+        if (b.revoked_reason)
+          parts.push(`解除原因：${b.revoked_reason}`);
+        info.appendChild(el("div", "oo-kv", parts.join(" · ")));
+        row.appendChild(info);
+        body.appendChild(row);
+      }
+    }
+    body.appendChild(el("div", "oo-sec-title", `\uD83D\uDED1 权威吊销记录 CRL（${revocations.length}）`));
+    if (revocations.length === 0) {
+      body.appendChild(el("div", "oo-kv", "暂无跨世界撤权吊销记录。"));
+    } else {
+      for (const r of revocations) {
+        const row = el("div", "oo-binding-row");
+        const info = el("div", "oo-binding-info");
+        info.appendChild(el("div", "oo-binding-name", `${r.bound_world_uri} ✕ ${r.host_world_uri}（${r.slot_name}）`));
+        info.appendChild(el("div", "oo-kv", `发起方：${r.revoked_by || "-"} · 原因：${r.reason || "-"} · 时间：${r.revoked_at || "-"}`));
+        row.appendChild(info);
+        body.appendChild(row);
+      }
+    }
+  }
+  function renderNow() {
+    if (typeof cbs.onLocalRender === "function")
+      cbs.onLocalRender();
+  }
+  wrap.appendChild(body);
   return wrap;
 }
 
@@ -1916,12 +2493,22 @@ function groupEntitiesForRoleNav(entities, entityKinds, entityModules, moduleLab
         unassigned.push(e);
       }
     }
-    const modOrder = Object.keys(modLabels).filter((m) => byMod.has(m));
+    const modOrder = [];
+    for (const e of entities) {
+      const m = mods[e];
+      if (m && byMod.has(m) && !modOrder.includes(m))
+        modOrder.push(m);
+    }
+    for (const m of Object.keys(modLabels)) {
+      if (byMod.has(m) && !modOrder.includes(m))
+        modOrder.push(m);
+    }
     for (const m of byMod.keys()) {
       if (!modOrder.includes(m))
         modOrder.push(m);
     }
-    for (const m of modOrder) {
+    for (let idx = 0;idx < modOrder.length; idx += 1) {
+      const m = modOrder[idx];
       const items = sortList(byMod.get(m));
       const allMaster = items.every((e) => kinds[e] === "master");
       groups.push({
@@ -1991,7 +2578,11 @@ function createM0CardController({ root, doc, bridge }) {
     switcherMode: "directory",
     identityRoster: null,
     _switcherOpen: false,
-    _switcherUi: null
+    _switcherUi: null,
+    societyOverview: null,
+    _societyOpen: false,
+    _societyUi: null,
+    _societyRegistry: null
   };
   let dirtyGuardHost = null;
   let bannerHost = null;
@@ -4138,7 +4729,7 @@ function createM0CardController({ root, doc, bridge }) {
     if (syncRejectOutcomes.length > 0 && !isPublicSvcCard) {
       for (const ro of syncRejectOutcomes) {
         const sumTxt = ro.summary || ro["处理结果"] || "对端明确拒收，已完成本地回滚/关单";
-        body.appendChild(el("div", "oo-banner oo-banner-error", `⚠ 同步联动回执：${sumTxt}`));
+        body.appendChild(el("div", "oo-status-banner oo-status-err", `⚠ 同步联动回执：${sumTxt}`));
         const det = ro.details && typeof ro.details === "object" ? ro.details : ro;
         const detEntries = Object.entries(det).filter(([dk, dv]) => dv !== null && dv !== undefined && dv !== "" && !["outcome", "rejected", "summary", "details"].includes(dk));
         if (detEntries.length > 0) {
@@ -4606,6 +5197,14 @@ function createM0CardController({ root, doc, bridge }) {
     }
     return wrap;
   }
+  const societyCbs = createSocietyCallbacks({
+    state,
+    bridge,
+    extractToolPayload,
+    applyToolResult: (rawRes) => applyToolResultImpl(rawRes),
+    render: () => render()
+  });
+  societyCbs.onLocalRender = () => render();
   function render() {
     clearNode(root);
     const shell = el("div", "oo-shell");
@@ -4655,9 +5254,19 @@ function createM0CardController({ root, doc, bridge }) {
         ...swCbs,
         onToggleBindings: () => {
           state._bindingsOpen = !state._bindingsOpen;
-          if (state._bindingsOpen)
+          if (state._bindingsOpen) {
+            state._societyOpen = false;
             loadBindings();
-          else
+          } else
+            render();
+        },
+        onToggleSociety: () => {
+          state._societyOpen = !state._societyOpen;
+          if (state._societyOpen) {
+            state._bindingsOpen = false;
+            state.banner = null;
+            societyCbs.loadSociety();
+          } else
             render();
         }
       }));
@@ -4680,8 +5289,17 @@ function createM0CardController({ root, doc, bridge }) {
     bannerHost = el("div", "oo-banner-host");
     shell.appendChild(bannerHost);
     refreshBannerBar();
-    if (state.currentCard) {
+    if (state._societyOpen && state.switcherMode !== "production") {
+      shell.appendChild(renderSocietyPanel(el, state, societyCbs, {
+        onClose: () => {
+          state._societyOpen = false;
+          render();
+        }
+      }));
+    } else if (state.currentCard) {
       shell.appendChild(renderCard(state.currentCard));
+    } else if (state.societyOverview && state.switcherMode !== "production") {
+      shell.appendChild(renderSocietyPanel(el, state, societyCbs));
     } else if (state.rawFallback) {
       const wrap = el("div", "oo-card-wrap");
       const head = el("div", "oo-head");
@@ -4704,6 +5322,56 @@ function createM0CardController({ root, doc, bridge }) {
       shell.appendChild(empty);
     }
     root.appendChild(shell);
+  }
+  function applyToolResultImpl(toolResult) {
+    const parsed = extractToolPayload(toolResult);
+    state.loadingText = "";
+    if (parsed.sessions)
+      state.sessions = parsed.sessions;
+    if (parsed.data && parsed.data.switcher_mode)
+      state.switcherMode = parsed.data.switcher_mode;
+    if (parsed.data && parsed.data.roster !== undefined)
+      state.identityRoster = parsed.data.roster;
+    if (parsed.data && parsed.data.society)
+      state.societyOverview = parsed.data.society;
+    if (parsed.card) {
+      state._societyOpen = false;
+      state.rawFallback = null;
+      if (parsed.card.session_id) {
+        const matchedS = state.sessions.find((s) => s.session_id === parsed.card.session_id);
+        if (matchedS)
+          recordRecentIdentity(state, matchedS);
+      }
+      const applied = focusSync.handleRemoteCard(parsed.card, parsed.data && parsed.data.focus_seq, { fromAgent: true });
+      if (parsed.data && Array.isArray(parsed.data.linked_identities)) {
+        state.linkedIdentities = parsed.data.linked_identities;
+      }
+      if (!applied) {
+        if (parsed.sessions && !state.isFormDirty)
+          render();
+        else
+          refreshBannerBar();
+      }
+      return;
+    }
+    if (parsed.error) {
+      state.banner = { text: `操作未通过：${parsed.error.message}`, isError: true };
+      render();
+      return;
+    }
+    if (parsed.sessions) {
+      state.currentCard = null;
+      state.rawFallback = null;
+      if (parsed.sessions.length === 0 && state.societyOverview && state.switcherMode !== "production") {
+        state._societyOpen = true;
+      }
+      render();
+      return;
+    }
+    if (parsed.data && Object.keys(parsed.data).length > 0) {
+      state.rawFallback = parsed.data;
+    }
+    render();
   }
   return {
     state,
@@ -4735,50 +5403,7 @@ function createM0CardController({ root, doc, bridge }) {
         render();
       }
     },
-    applyToolResult(toolResult) {
-      const parsed = extractToolPayload(toolResult);
-      state.loadingText = "";
-      if (parsed.sessions)
-        state.sessions = parsed.sessions;
-      if (parsed.data && parsed.data.switcher_mode)
-        state.switcherMode = parsed.data.switcher_mode;
-      if (parsed.data && parsed.data.roster !== undefined)
-        state.identityRoster = parsed.data.roster;
-      if (parsed.card) {
-        state.rawFallback = null;
-        if (parsed.card.session_id) {
-          const matchedS = state.sessions.find((s) => s.session_id === parsed.card.session_id);
-          if (matchedS)
-            recordRecentIdentity(state, matchedS);
-        }
-        const applied = focusSync.handleRemoteCard(parsed.card, parsed.data && parsed.data.focus_seq, { fromAgent: true });
-        if (parsed.data && Array.isArray(parsed.data.linked_identities)) {
-          state.linkedIdentities = parsed.data.linked_identities;
-        }
-        if (!applied) {
-          if (parsed.sessions && !state.isFormDirty)
-            render();
-          else
-            refreshBannerBar();
-        }
-        return;
-      }
-      if (parsed.error) {
-        state.banner = { text: `操作未通过：${parsed.error.message}`, isError: true };
-        render();
-        return;
-      }
-      if (parsed.sessions) {
-        state.currentCard = null;
-        state.rawFallback = null;
-        render();
-        return;
-      }
-      if (parsed.data && Object.keys(parsed.data).length > 0) {
-        state.rawFallback = parsed.data;
-      }
-      render();
-    }
+    applyToolResult: applyToolResultImpl
   };
 }
 
@@ -4790,7 +5415,7 @@ var WORKBENCH_TAB_KIND = "openontology-workbench";
 var WRAP_CLASS = "dsh-oo-card-wrap";
 var processed = new Map;
 var styleEl = null;
-var SHARED_CSS = ":root {\n  color-scheme: light dark;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nhtml, body {\n  margin: 0;\n  padding: 0;\n  background: var(--color-background-primary, transparent);\n  color: var(--color-text-primary, #1f2328);\n  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n#app {\n  padding: 2px;\n}\n\n.oo-shell {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-session-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.28));\n  border-radius: 10px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-session-label {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  margin-right: 4px;\n}\n\n.oo-card-wrap {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n  border-radius: 10px;\n  overflow: hidden;\n  background: var(--color-background-primary, rgba(128, 128, 128, 0.03));\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-card-wrap.oo-sandbox {\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.65));\n}\n\n.oo-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));\n}\n\n.oo-title {\n  font-weight: 700;\n  font-size: 13.5px;\n  margin-right: auto;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  padding: 1px 8px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-badge-role {\n  background: rgba(99, 102, 241, 0.14);\n  border-color: rgba(99, 102, 241, 0.45);\n}\n\n.oo-badge-entity {\n  background: var(--color-background-info, rgba(14, 165, 233, 0.14));\n  border-color: var(--color-border-info, rgba(14, 165, 233, 0.45));\n}\n\n.oo-badge-service {\n  background: var(--color-background-success, rgba(16, 185, 129, 0.14));\n  border-color: var(--color-border-success, rgba(16, 185, 129, 0.45));\n}\n\n.oo-badge-mailbox {\n  background: rgba(236, 72, 153, 0.14);\n  border-color: rgba(236, 72, 153, 0.45);\n}\n\n.oo-badge-sandbox {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.2));\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.6));\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-badge-live {\n  background: var(--color-background-success, rgba(34, 197, 94, 0.15));\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.45));\n  color: var(--color-text-success, #16a34a);\n}\n\n.oo-badge-warn {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.16));\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-badge-err {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-badge-mask {\n  background: var(--color-background-tertiary, rgba(148, 163, 184, 0.16));\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n\n.oo-subbar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 5px 12px;\n  font-size: 11.5px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.16));\n}\n\n.oo-body {\n  padding: 12px;\n  overflow: auto;\n}\n\n.oo-sec-title {\n  font-size: 11px;\n  font-weight: 700;\n  text-transform: uppercase;\n  letter-spacing: 0.04em;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  margin: 12px 0 6px;\n}\n\n.oo-sec-title:first-child {\n  margin-top: 0;\n}\n\n.oo-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-kv {\n  padding: 7px 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  border-radius: 7px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-kv-badges {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  align-items: center;\n}\n\n.oo-kv-k {\n  font-size: 11px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.82));\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n\n.oo-kv-v {\n  font-size: 13px;\n  font-weight: 600;\n  word-break: break-word;\n  margin-top: 2px;\n}\n\n.oo-fsm {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 4px 0 6px;\n}\n\n.oo-fsm-st {\n  padding: 3px 10px;\n  border-radius: 999px;\n  font-size: 11.5px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  opacity: 0.65;\n}\n\n.oo-fsm-cur {\n  background: var(--color-background-info, rgba(59, 130, 246, 0.2));\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.75));\n  color: var(--color-text-info, inherit);\n  font-weight: 700;\n  opacity: 1;\n}\n\n.oo-fsm-next {\n  background: var(--color-background-success, rgba(34, 197, 94, 0.15));\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.6));\n  opacity: 1;\n}\n\n.oo-table-wrap {\n  width: 100%;\n  max-width: 100%;\n  overflow-x: auto;\n  -webkit-overflow-scrolling: touch;\n  scrollbar-gutter: stable;\n  scrollbar-width: thin;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  border-radius: 7px;\n}\n\n.oo-table-wrap::-webkit-scrollbar {\n  height: 7px;\n}\n\n.oo-table-wrap::-webkit-scrollbar-thumb {\n  background: var(--color-border-primary, rgba(128, 128, 128, 0.42));\n  border-radius: 4px;\n}\n\n.oo-table {\n  width: max-content;\n  min-width: 100%;\n  border-collapse: collapse;\n  font-size: 12px;\n}\n\n@media (min-width: 820px) {\n  .oo-table {\n    width: 100%;\n  }\n}\n\n.oo-table.oo-table-diff {\n  width: 100%;\n  table-layout: auto;\n}\n\n.oo-table th,\n.oo-table td {\n  text-align: left;\n  padding: 6px 9px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  vertical-align: top;\n}\n\n.oo-table th {\n  font-weight: 700;\n  color: var(--color-text-secondary, inherit);\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));\n  white-space: nowrap;\n}\n\n.oo-table td {\n  white-space: nowrap;\n  max-width: 360px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.oo-table td.oo-cell-wrap {\n  white-space: normal;\n  word-break: break-word;\n  min-width: 140px;\n  max-width: 420px;\n  overflow: visible;\n  text-overflow: clip;\n}\n\n.oo-table td.oo-diff-cell {\n  white-space: normal;\n  word-break: break-word;\n  min-width: 220px;\n  max-width: none;\n  overflow: visible;\n  text-overflow: clip;\n}\n\n.oo-table tr:last-child td {\n  border-bottom: none;\n}\n\n.oo-table tbody tr.oo-row-clickable {\n  cursor: pointer;\n}\n\n.oo-table tbody tr.oo-row-clickable:hover {\n  background: var(--color-background-secondary, rgba(59, 130, 246, 0.06));\n}\n\n.oo-diff-del {\n  color: var(--color-text-danger, #dc2626);\n  text-decoration: line-through;\n}\n\n.oo-diff-arrow {\n  opacity: 0.65;\n  margin: 0 5px;\n  font-weight: 600;\n}\n\n.oo-diff-add {\n  color: var(--color-text-success, #16a34a);\n  font-weight: 700;\n}\n\n.oo-item {\n  padding: 8px 10px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  border-radius: 8px;\n  margin-bottom: 6px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-item-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.08));\n}\n\n.oo-item-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 4px;\n}\n\n.oo-actions {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-top: 8px;\n}\n\n.oo-btn {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 4px 10px;\n  font-size: 11.5px;\n  cursor: pointer;\n  font-family: inherit;\n  line-height: 1.45;\n  transition: background 120ms ease, border-color 120ms ease;\n}\n\n.oo-btn:hover:not(:disabled) {\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.65));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-btn:disabled {\n  opacity: 0.5;\n  cursor: not-allowed;\n}\n\n.oo-btn-primary {\n  background: var(--color-background-info, rgba(59, 130, 246, 0.2));\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.65));\n  font-weight: 600;\n}\n\n.oo-btn-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  color: var(--color-text-danger, #dc2626);\n  font-weight: 600;\n}\n\n.oo-btn-on {\n  background: var(--color-background-info, rgba(37, 99, 235, 0.22));\n  border-color: var(--color-border-info, rgba(37, 99, 235, 0.85));\n  font-weight: 700;\n}\n\n.oo-form {\n  margin-top: 8px;\n  padding: 10px;\n  border: 1px solid var(--color-border-info, rgba(59, 130, 246, 0.4));\n  border-radius: 8px;\n  background: var(--color-background-secondary, rgba(59, 130, 246, 0.04));\n}\n\n.oo-form-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n  font-weight: 600;\n  font-size: 12px;\n}\n\n.oo-form-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));\n  gap: 10px 12px;\n}\n\n@media (min-width: 960px) {\n  .oo-form-grid {\n    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));\n  }\n}\n\n.oo-field {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.oo-field label {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-secondary, inherit);\n  display: flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.oo-req {\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-checkbox {\n  width: 16px;\n  height: 16px;\n  align-self: flex-start;\n  margin-top: 6px;\n  accent-color: var(--color-accent, #0969da);\n  cursor: pointer;\n}\n\n.oo-input {\n  padding: 5px 8px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.45));\n  border-radius: 6px;\n  background: var(--color-background-primary, transparent);\n  color: inherit;\n  font-size: 12px;\n  font-family: inherit;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.oo-input[readonly] {\n  opacity: 0.72;\n  background: var(--color-background-tertiary, rgba(128, 128, 128, 0.12));\n  cursor: not-allowed;\n}\n\n.oo-input:focus {\n  outline: none;\n  border-color: var(--color-ring-info, rgba(59, 130, 246, 0.85));\n}\n\n.oo-form-err {\n  color: var(--color-text-danger, #dc2626);\n  font-size: 11.5px;\n  margin-top: 6px;\n}\n\n.oo-status-banner {\n  padding: 7px 10px;\n  border-radius: 7px;\n  font-size: 12px;\n  border: 1px solid var(--color-border-info, rgba(59, 130, 246, 0.4));\n  background: var(--color-background-info, rgba(59, 130, 246, 0.1));\n}\n\n.oo-status-banner.oo-status-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.1));\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-empty {\n  padding: 18px 14px;\n  border: 1px dashed var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  border-radius: 10px;\n  text-align: center;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n}\n\n.oo-empty-title {\n  font-weight: 700;\n  font-size: 14px;\n  color: var(--color-text-primary, inherit);\n  margin-bottom: 6px;\n}\n\n.oo-json {\n  margin: 0;\n  padding: 10px;\n  font-size: 11px;\n  overflow: auto;\n  max-height: 55vh;\n  white-space: pre-wrap;\n  word-break: break-word;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n\n.oo-toolbar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-search-input {\n  flex: 1 1 200px;\n  min-width: 160px;\n}\n\n.oo-facet-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-facet-label {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n}\n\n.oo-th-sort {\n  cursor: pointer;\n  user-select: none;\n}\n\n.oo-th-sort:hover {\n  color: var(--color-text-info, #3b82f6);\n}\n\n.oo-tabs {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-tab-panel {\n  margin-top: 2px;\n}\n\n.oo-confirm-bar {\n  position: sticky;\n  top: 0;\n  z-index: 4;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  margin-bottom: 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.14));\n}\n\n.oo-confirm-bar.oo-confirm-ok {\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.55));\n  background: var(--color-background-success, rgba(34, 197, 94, 0.12));\n}\n\n.oo-confirm-hint {\n  font-size: 12px;\n  font-weight: 600;\n}\n\n.oo-actions-inline {\n  margin-top: 0;\n}\n\n.oo-adv-wrap {\n  margin-top: 8px;\n}\n\n.oo-adv-toggle {\n  font-size: 11px;\n  opacity: 0.88;\n}\n\n.oo-adv-grid {\n  margin-top: 8px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n}\n\n.oo-field-wide {\n  grid-column: 1 / -1;\n}\n\n.oo-line-editor {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-line-table td {\n  white-space: normal;\n  padding: 4px 6px;\n}\n\n.oo-line-input {\n  width: 100%;\n  min-width: 82px;\n}\n\n.oo-line-summary {\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--color-text-info, #2563eb);\n  padding: 2px 4px;\n}\n\n.oo-actor-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  padding: 2px 9px;\n  border-radius: 999px;\n  font-size: 11.5px;\n  font-weight: 700;\n  background: rgba(99, 102, 241, 0.14);\n  border: 1px solid rgba(99, 102, 241, 0.45);\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-breadcrumbs {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n  padding: 5px 12px;\n  font-size: 11.5px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  background: var(--color-background-primary, transparent);\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.14));\n}\n\n.oo-crumb-btn {\n  border: none;\n  background: transparent;\n  padding: 1px 4px;\n  border-radius: 4px;\n  font-size: 11.5px;\n  color: var(--color-text-info, #0969da);\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-crumb-btn:hover {\n  text-decoration: underline;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n}\n\n.oo-crumb-sep {\n  opacity: 0.5;\n}\n\n.oo-crumb-cur {\n  font-weight: 600;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-crumb-ellipsis {\n  padding: 0 3px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.8));\n  user-select: none;\n}\n\n.oo-sop-banner {\n  margin-bottom: 10px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-info, rgba(14, 165, 233, 0.35));\n  background: var(--color-background-info, rgba(14, 165, 233, 0.07));\n}\n\n.oo-sop-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-sop-preview {\n  flex: 1;\n  min-width: 180px;\n  font-size: 12px;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-btn-warn-subtle {\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  color: var(--color-text-warning, #d97706);\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.1));\n}\n\n.oo-sandbox-reset-confirm {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  font-size: 11.5px;\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-tab {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  background: transparent;\n  color: var(--color-text-secondary, inherit);\n  border-radius: 7px;\n  padding: 5px 12px;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n  font-family: inherit;\n  transition: all 120ms ease;\n}\n\n.oo-tab:hover {\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-tab-active {\n  background: var(--color-background-info, rgba(37, 99, 235, 0.16));\n  border-color: var(--color-border-info, rgba(37, 99, 235, 0.75));\n  color: var(--color-text-info, #0969da);\n  font-weight: 700;\n  box-shadow: inset 0 -2px 0 var(--color-border-info, #0969da);\n}\n\n.oo-pill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.oo-pill-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  color: var(--color-text-danger, #cf222e);\n  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));\n}\n\n.oo-pill-warn {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.16));\n  color: var(--color-text-warning, #9a6700);\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.5));\n}\n\n.oo-pill-info {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.12));\n  color: var(--color-text-info, #0969da);\n  border: 1px solid var(--color-border-info, rgba(9, 105, 218, 0.4));\n}\n\n.oo-pill-ok {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.14));\n  color: var(--color-text-success, #1a7f37);\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.45));\n}\n\n.oo-pill-muted {\n  background: var(--color-background-tertiary, rgba(148, 163, 184, 0.16));\n  color: var(--color-text-secondary, #59636e);\n  border: 1px solid var(--color-border-secondary, rgba(148, 163, 184, 0.35));\n}\n\n.oo-receipt-callout {\n  padding: 9px 11px;\n  border-radius: 8px;\n  margin-bottom: 10px;\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.45));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.08));\n}\n\n.oo-receipt-callout-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.45));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.08));\n}\n\n.oo-receipt-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  font-weight: 700;\n  font-size: 12px;\n  margin-bottom: 5px;\n}\n\n.oo-receipt-hint {\n  font-size: 11px;\n  color: var(--color-text-secondary, #59636e);\n  margin-top: 5px;\n}\n\n.oo-pending-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-pending-pill {\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.12));\n  color: var(--color-text-warning, #9a6700);\n  border-radius: 999px;\n  padding: 3px 10px;\n  font-size: 11.5px;\n  font-weight: 700;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-pending-pill:hover {\n  filter: brightness(0.95);\n}\n\n.oo-pending-pill-neutral {\n  border-color: var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-secondary, inherit);\n  font-weight: 600;\n}\n\n.oo-status-banner.oo-status-ok {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.5));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.12));\n  color: var(--color-text-success, #1a7f37);\n  font-weight: 600;\n}\n\n.oo-badge-ok {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.14));\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.45));\n  color: var(--color-text-success, #1a7f37);\n}\n\n.oo-badge-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.5));\n  color: var(--color-text-danger, #cf222e);\n}\n\n.oo-collapse-wrap {\n  margin-top: 10px;\n}\n\n.oo-collapse-body {\n  margin-top: 6px;\n}\n\n.oo-btn {\n  white-space: normal;\n  text-align: left;\n}\n\nselect.oo-input {\n  padding-right: 30px;\n  text-overflow: ellipsis;\n  max-width: 100%;\n}\n\n.oo-bool-group {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-bool-opt {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 4px 12px;\n  font-size: 12px;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-bool-opt-yes {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.16));\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.7));\n  color: var(--color-text-success, #1a7f37);\n  font-weight: 700;\n}\n\n.oo-bool-opt-no {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.14));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.65));\n  color: var(--color-text-danger, #cf222e);\n  font-weight: 700;\n}\n\n.oo-outbox-card {\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.08));\n  margin-bottom: 6px;\n}\n\n.oo-btn-subtle {\n  border-color: transparent;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  font-size: 11px;\n  padding: 2px 7px;\n}\n\n.oo-btn-subtle:hover:not(:disabled) {\n  border-color: var(--color-border-secondary, rgba(128, 128, 128, 0.3));\n}\n\n.oo-textarea {\n  width: 100%;\n  min-height: 62px;\n  resize: vertical;\n  line-height: 1.5;\n}\n\n.oo-switcher-wrap {\n  position: relative;\n  width: 100%;\n  max-width: 100%;\n}\n\n.oo-switcher-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px 8px;\n  flex-wrap: wrap;\n  min-width: 0;\n}\n\n.oo-switcher-bar .oo-badge,\n.oo-switcher-bindings-btn {\n  flex: 0 0 auto;\n  white-space: nowrap;\n}\n\n.oo-switcher-current {\n  font-weight: 700;\n  font-size: 12.5px;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  min-width: 110px;\n  flex: 1 1 140px;\n}\n\n.oo-switcher-trigger {\n  margin-left: auto;\n  flex: 0 0 auto;\n  font-size: 11.5px;\n  padding: 3px 9px;\n}\n\n.oo-switcher-popover {\n  margin-top: 6px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  border-radius: 10px;\n  background: var(--color-background-primary, #ffffff);\n  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);\n  padding: 8px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.oo-switcher-top {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-switcher-search {\n  width: 100%;\n}\n\n.oo-switcher-scope {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-switcher-select {\n  flex: 1 1 130px;\n  min-width: 0;\n  font-size: 11.5px;\n  padding: 4px 26px 4px 8px;\n}\n\n.oo-switcher-body {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 440px;\n  overflow-y: auto;\n  padding-bottom: 14px;\n}\n\n.oo-switcher-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.oo-switcher-sec-title {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, #59636e);\n  padding: 2px 4px;\n}\n\n.oo-switcher-group {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.oo-switcher-group-head {\n  width: 100%;\n  text-align: left;\n  border: none;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: inherit;\n  border-radius: 6px;\n  padding: 5px 8px;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-switcher-group-head:hover {\n  filter: brightness(0.96);\n}\n\n.oo-switcher-group-list {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  padding-left: 8px;\n  max-height: 220px;\n  overflow-y: auto;\n}\n\n.oo-switcher-row {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 5px 8px;\n  font-size: 12px;\n  cursor: pointer;\n  font-family: inherit;\n  text-align: left;\n}\n\n.oo-switcher-row:hover {\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-switcher-row-active {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.1));\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.45));\n  font-weight: 700;\n}\n\n.oo-switcher-row-main {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oo-switcher-row-meta {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: 0 0 auto;\n}\n\n.oo-switcher-cur-dot {\n  font-size: 11px;\n  color: var(--color-text-info, #0969da);\n  font-weight: 700;\n}\n\n.oo-switcher-lazy {\n  font-size: 10.5px;\n  color: var(--color-text-secondary, #59636e);\n  opacity: 0.78;\n}\n\n.oo-switcher-notice {\n  padding: 6px 8px;\n  border-radius: 6px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.14));\n  color: var(--color-text-warning, #9a6700);\n  font-size: 11.5px;\n  line-height: 1.45;\n}\n\n.oo-badge-federated {\n  background: rgba(56, 189, 248, 0.14);\n  border-color: rgba(56, 189, 248, 0.45);\n  color: var(--color-text-info, #0969da);\n}\n\n.oo-switcher-linked {\n  padding: 6px;\n  border-radius: 8px;\n  background: var(--color-background-info, rgba(9, 105, 218, 0.06));\n  border: 1px dashed var(--color-border-info, rgba(9, 105, 218, 0.35));\n}\n\n.oo-bindings-drawer {\n  margin: 0 0 10px;\n  padding: 12px 14px;\n  border-radius: 10px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));\n}\n\n.oo-bindings-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  margin-bottom: 10px;\n}\n\n.oo-bindings-title-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.oo-bindings-grid {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.oo-bindings-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-binding-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-primary, transparent);\n}\n\n.oo-binding-info {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.oo-binding-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-binding-name {\n  font-weight: 700;\n  font-size: 13px;\n}\n\n.oo-pill-err {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  color: var(--color-text-danger, #cf222e);\n  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));\n}\n";
+var SHARED_CSS = ":root {\n  color-scheme: light dark;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nhtml, body {\n  margin: 0;\n  padding: 0;\n  background: var(--color-background-primary, transparent);\n  color: var(--color-text-primary, #1f2328);\n  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n#app {\n  padding: 2px;\n}\n\n.oo-shell {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-session-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.28));\n  border-radius: 10px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-session-label {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  margin-right: 4px;\n}\n\n.oo-card-wrap {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n  border-radius: 10px;\n  overflow: hidden;\n  background: var(--color-background-primary, rgba(128, 128, 128, 0.03));\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-card-wrap.oo-sandbox {\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.65));\n}\n\n.oo-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));\n}\n\n.oo-title {\n  font-weight: 700;\n  font-size: 13.5px;\n  margin-right: auto;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  padding: 1px 8px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-badge-role {\n  background: rgba(99, 102, 241, 0.14);\n  border-color: rgba(99, 102, 241, 0.45);\n}\n\n.oo-badge-entity {\n  background: var(--color-background-info, rgba(14, 165, 233, 0.14));\n  border-color: var(--color-border-info, rgba(14, 165, 233, 0.45));\n}\n\n.oo-badge-service {\n  background: var(--color-background-success, rgba(16, 185, 129, 0.14));\n  border-color: var(--color-border-success, rgba(16, 185, 129, 0.45));\n}\n\n.oo-badge-mailbox {\n  background: rgba(236, 72, 153, 0.14);\n  border-color: rgba(236, 72, 153, 0.45);\n}\n\n.oo-badge-sandbox {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.2));\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.6));\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-badge-live {\n  background: var(--color-background-success, rgba(34, 197, 94, 0.15));\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.45));\n  color: var(--color-text-success, #16a34a);\n}\n\n.oo-badge-warn {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.16));\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-badge-err {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-badge-mask {\n  background: var(--color-background-tertiary, rgba(148, 163, 184, 0.16));\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n\n.oo-subbar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 5px 12px;\n  font-size: 11.5px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.16));\n}\n\n.oo-body {\n  padding: 12px;\n  overflow: auto;\n}\n\n.oo-sec-title {\n  font-size: 11px;\n  font-weight: 700;\n  text-transform: uppercase;\n  letter-spacing: 0.04em;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  margin: 12px 0 6px;\n}\n\n.oo-sec-title:first-child {\n  margin-top: 0;\n}\n\n.oo-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-kv {\n  padding: 7px 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  border-radius: 7px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-kv-badges {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  align-items: center;\n}\n\n.oo-kv-k {\n  font-size: 11px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.82));\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n\n.oo-kv-v {\n  font-size: 13px;\n  font-weight: 600;\n  word-break: break-word;\n  margin-top: 2px;\n}\n\n.oo-fsm {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 4px 0 6px;\n}\n\n.oo-fsm-st {\n  padding: 3px 10px;\n  border-radius: 999px;\n  font-size: 11.5px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  opacity: 0.65;\n}\n\n.oo-fsm-cur {\n  background: var(--color-background-info, rgba(59, 130, 246, 0.2));\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.75));\n  color: var(--color-text-info, inherit);\n  font-weight: 700;\n  opacity: 1;\n}\n\n.oo-fsm-next {\n  background: var(--color-background-success, rgba(34, 197, 94, 0.15));\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.6));\n  opacity: 1;\n}\n\n.oo-table-wrap {\n  width: 100%;\n  max-width: 100%;\n  overflow-x: auto;\n  -webkit-overflow-scrolling: touch;\n  scrollbar-gutter: stable;\n  scrollbar-width: thin;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  border-radius: 7px;\n}\n\n.oo-table-wrap::-webkit-scrollbar {\n  height: 7px;\n}\n\n.oo-table-wrap::-webkit-scrollbar-thumb {\n  background: var(--color-border-primary, rgba(128, 128, 128, 0.42));\n  border-radius: 4px;\n}\n\n.oo-table {\n  width: max-content;\n  min-width: 100%;\n  border-collapse: collapse;\n  font-size: 12px;\n}\n\n@media (min-width: 820px) {\n  .oo-table {\n    width: 100%;\n  }\n}\n\n.oo-table.oo-table-diff {\n  width: 100%;\n  table-layout: auto;\n}\n\n.oo-table th,\n.oo-table td {\n  text-align: left;\n  padding: 6px 9px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  vertical-align: top;\n}\n\n.oo-table th {\n  font-weight: 700;\n  color: var(--color-text-secondary, inherit);\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));\n  white-space: nowrap;\n}\n\n.oo-table td {\n  white-space: nowrap;\n  max-width: 360px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.oo-table td.oo-cell-wrap {\n  white-space: normal;\n  word-break: break-word;\n  min-width: 140px;\n  max-width: 420px;\n  overflow: visible;\n  text-overflow: clip;\n}\n\n.oo-table td.oo-diff-cell {\n  white-space: normal;\n  word-break: break-word;\n  min-width: 220px;\n  max-width: none;\n  overflow: visible;\n  text-overflow: clip;\n}\n\n.oo-table tr:last-child td {\n  border-bottom: none;\n}\n\n.oo-table tbody tr.oo-row-clickable {\n  cursor: pointer;\n}\n\n.oo-table tbody tr.oo-row-clickable:hover {\n  background: var(--color-background-secondary, rgba(59, 130, 246, 0.06));\n}\n\n.oo-diff-del {\n  color: var(--color-text-danger, #dc2626);\n  text-decoration: line-through;\n}\n\n.oo-diff-arrow {\n  opacity: 0.65;\n  margin: 0 5px;\n  font-weight: 600;\n}\n\n.oo-diff-add {\n  color: var(--color-text-success, #16a34a);\n  font-weight: 700;\n}\n\n.oo-item {\n  padding: 8px 10px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  border-radius: 8px;\n  margin-bottom: 6px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-item-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.08));\n}\n\n.oo-item-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 4px;\n}\n\n.oo-actions {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-top: 8px;\n}\n\n.oo-btn {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 4px 10px;\n  font-size: 11.5px;\n  cursor: pointer;\n  font-family: inherit;\n  line-height: 1.45;\n  transition: background 120ms ease, border-color 120ms ease;\n}\n\n.oo-btn:hover:not(:disabled) {\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.65));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-btn:disabled {\n  opacity: 0.5;\n  cursor: not-allowed;\n}\n\n.oo-btn-primary {\n  background: var(--color-background-info, rgba(59, 130, 246, 0.2));\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.65));\n  font-weight: 600;\n}\n\n.oo-btn-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  color: var(--color-text-danger, #dc2626);\n  font-weight: 600;\n}\n\n.oo-btn-on {\n  background: var(--color-background-info, rgba(37, 99, 235, 0.22));\n  border-color: var(--color-border-info, rgba(37, 99, 235, 0.85));\n  font-weight: 700;\n}\n\n.oo-form {\n  margin-top: 8px;\n  padding: 10px;\n  border: 1px solid var(--color-border-info, rgba(59, 130, 246, 0.4));\n  border-radius: 8px;\n  background: var(--color-background-secondary, rgba(59, 130, 246, 0.04));\n}\n\n.oo-form-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n  font-weight: 600;\n  font-size: 12px;\n}\n\n.oo-form-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));\n  gap: 10px 12px;\n}\n\n@media (min-width: 960px) {\n  .oo-form-grid {\n    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));\n  }\n}\n\n.oo-field {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.oo-field label {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-secondary, inherit);\n  display: flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.oo-req {\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-checkbox {\n  width: 16px;\n  height: 16px;\n  align-self: flex-start;\n  margin-top: 6px;\n  accent-color: var(--color-accent, #0969da);\n  cursor: pointer;\n}\n\n.oo-input {\n  padding: 5px 8px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.45));\n  border-radius: 6px;\n  background: var(--color-background-primary, transparent);\n  color: inherit;\n  font-size: 12px;\n  font-family: inherit;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.oo-input[readonly] {\n  opacity: 0.72;\n  background: var(--color-background-tertiary, rgba(128, 128, 128, 0.12));\n  cursor: not-allowed;\n}\n\n.oo-input:focus {\n  outline: none;\n  border-color: var(--color-ring-info, rgba(59, 130, 246, 0.85));\n}\n\n.oo-form-err {\n  color: var(--color-text-danger, #dc2626);\n  font-size: 11.5px;\n  margin-top: 6px;\n}\n\n.oo-status-banner {\n  padding: 7px 10px;\n  border-radius: 7px;\n  font-size: 12px;\n  border: 1px solid var(--color-border-info, rgba(59, 130, 246, 0.4));\n  background: var(--color-background-info, rgba(59, 130, 246, 0.1));\n}\n\n.oo-status-banner.oo-status-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.1));\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-empty {\n  padding: 18px 14px;\n  border: 1px dashed var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  border-radius: 10px;\n  text-align: center;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n}\n\n.oo-empty-title {\n  font-weight: 700;\n  font-size: 14px;\n  color: var(--color-text-primary, inherit);\n  margin-bottom: 6px;\n}\n\n.oo-json {\n  margin: 0;\n  padding: 10px;\n  font-size: 11px;\n  overflow: auto;\n  max-height: 55vh;\n  white-space: pre-wrap;\n  word-break: break-word;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n\n.oo-toolbar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-search-input {\n  flex: 1 1 200px;\n  min-width: 160px;\n}\n\n.oo-facet-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-facet-label {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n}\n\n.oo-th-sort {\n  cursor: pointer;\n  user-select: none;\n}\n\n.oo-th-sort:hover {\n  color: var(--color-text-info, #3b82f6);\n}\n\n.oo-tabs {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-tab-panel {\n  margin-top: 2px;\n}\n\n.oo-confirm-bar {\n  position: sticky;\n  top: 0;\n  z-index: 4;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  margin-bottom: 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.14));\n}\n\n.oo-confirm-bar.oo-confirm-ok {\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.55));\n  background: var(--color-background-success, rgba(34, 197, 94, 0.12));\n}\n\n.oo-confirm-hint {\n  font-size: 12px;\n  font-weight: 600;\n}\n\n.oo-actions-inline {\n  margin-top: 0;\n}\n\n.oo-adv-wrap {\n  margin-top: 8px;\n}\n\n.oo-adv-toggle {\n  font-size: 11px;\n  opacity: 0.88;\n}\n\n.oo-adv-grid {\n  margin-top: 8px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n}\n\n.oo-field-wide {\n  grid-column: 1 / -1;\n}\n\n.oo-line-editor {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-line-table td {\n  white-space: normal;\n  padding: 4px 6px;\n}\n\n.oo-line-input {\n  width: 100%;\n  min-width: 82px;\n}\n\n.oo-line-summary {\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--color-text-info, #2563eb);\n  padding: 2px 4px;\n}\n\n.oo-actor-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  padding: 2px 9px;\n  border-radius: 999px;\n  font-size: 11.5px;\n  font-weight: 700;\n  background: rgba(99, 102, 241, 0.14);\n  border: 1px solid rgba(99, 102, 241, 0.45);\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-breadcrumbs {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n  padding: 5px 12px;\n  font-size: 11.5px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  background: var(--color-background-primary, transparent);\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.14));\n}\n\n.oo-crumb-btn {\n  border: none;\n  background: transparent;\n  padding: 1px 4px;\n  border-radius: 4px;\n  font-size: 11.5px;\n  color: var(--color-text-info, #0969da);\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-crumb-btn:hover {\n  text-decoration: underline;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n}\n\n.oo-crumb-sep {\n  opacity: 0.5;\n}\n\n.oo-crumb-cur {\n  font-weight: 600;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-crumb-ellipsis {\n  padding: 0 3px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.8));\n  user-select: none;\n}\n\n.oo-sop-banner {\n  margin-bottom: 10px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-info, rgba(14, 165, 233, 0.35));\n  background: var(--color-background-info, rgba(14, 165, 233, 0.07));\n}\n\n.oo-sop-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-sop-preview {\n  flex: 1;\n  min-width: 180px;\n  font-size: 12px;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-btn-warn-subtle {\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  color: var(--color-text-warning, #d97706);\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.1));\n}\n\n.oo-sandbox-reset-confirm {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  font-size: 11.5px;\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-tab {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  background: transparent;\n  color: var(--color-text-secondary, inherit);\n  border-radius: 7px;\n  padding: 5px 12px;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n  font-family: inherit;\n  transition: all 120ms ease;\n}\n\n.oo-tab:hover {\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-tab-active {\n  background: var(--color-background-info, rgba(37, 99, 235, 0.16));\n  border-color: var(--color-border-info, rgba(37, 99, 235, 0.75));\n  color: var(--color-text-info, #0969da);\n  font-weight: 700;\n  box-shadow: inset 0 -2px 0 var(--color-border-info, #0969da);\n}\n\n.oo-pill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.oo-pill-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  color: var(--color-text-danger, #cf222e);\n  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));\n}\n\n.oo-pill-warn {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.16));\n  color: var(--color-text-warning, #9a6700);\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.5));\n}\n\n.oo-pill-info {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.12));\n  color: var(--color-text-info, #0969da);\n  border: 1px solid var(--color-border-info, rgba(9, 105, 218, 0.4));\n}\n\n.oo-pill-ok {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.14));\n  color: var(--color-text-success, #1a7f37);\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.45));\n}\n\n.oo-pill-muted {\n  background: var(--color-background-tertiary, rgba(148, 163, 184, 0.16));\n  color: var(--color-text-secondary, #59636e);\n  border: 1px solid var(--color-border-secondary, rgba(148, 163, 184, 0.35));\n}\n\n.oo-receipt-callout {\n  padding: 9px 11px;\n  border-radius: 8px;\n  margin-bottom: 10px;\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.45));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.08));\n}\n\n.oo-receipt-callout-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.45));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.08));\n}\n\n.oo-receipt-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  font-weight: 700;\n  font-size: 12px;\n  margin-bottom: 5px;\n}\n\n.oo-receipt-hint {\n  font-size: 11px;\n  color: var(--color-text-secondary, #59636e);\n  margin-top: 5px;\n}\n\n.oo-pending-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-pending-pill {\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.12));\n  color: var(--color-text-warning, #9a6700);\n  border-radius: 999px;\n  padding: 3px 10px;\n  font-size: 11.5px;\n  font-weight: 700;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-pending-pill:hover {\n  filter: brightness(0.95);\n}\n\n.oo-pending-pill-neutral {\n  border-color: var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-secondary, inherit);\n  font-weight: 600;\n}\n\n.oo-status-banner.oo-status-ok {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.5));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.12));\n  color: var(--color-text-success, #1a7f37);\n  font-weight: 600;\n}\n\n.oo-badge-ok {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.14));\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.45));\n  color: var(--color-text-success, #1a7f37);\n}\n\n.oo-badge-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.5));\n  color: var(--color-text-danger, #cf222e);\n}\n\n.oo-collapse-wrap {\n  margin-top: 10px;\n}\n\n.oo-collapse-body {\n  margin-top: 6px;\n}\n\n.oo-btn {\n  white-space: normal;\n  text-align: left;\n}\n\nselect.oo-input {\n  padding-right: 30px;\n  text-overflow: ellipsis;\n  max-width: 100%;\n}\n\n.oo-bool-group {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-bool-opt {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 4px 12px;\n  font-size: 12px;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-bool-opt-yes {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.16));\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.7));\n  color: var(--color-text-success, #1a7f37);\n  font-weight: 700;\n}\n\n.oo-bool-opt-no {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.14));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.65));\n  color: var(--color-text-danger, #cf222e);\n  font-weight: 700;\n}\n\n.oo-outbox-card {\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.08));\n  margin-bottom: 6px;\n}\n\n.oo-btn-subtle {\n  border-color: transparent;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  font-size: 11px;\n  padding: 2px 7px;\n}\n\n.oo-btn-subtle:hover:not(:disabled) {\n  border-color: var(--color-border-secondary, rgba(128, 128, 128, 0.3));\n}\n\n.oo-textarea {\n  width: 100%;\n  min-height: 62px;\n  resize: vertical;\n  line-height: 1.5;\n}\n\n.oo-switcher-wrap {\n  position: relative;\n  width: 100%;\n  max-width: 100%;\n}\n\n.oo-switcher-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px 8px;\n  flex-wrap: wrap;\n  min-width: 0;\n}\n\n.oo-switcher-bar .oo-badge,\n.oo-switcher-bindings-btn {\n  flex: 0 0 auto;\n  white-space: nowrap;\n}\n\n.oo-switcher-current {\n  font-weight: 700;\n  font-size: 12.5px;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  min-width: 110px;\n  flex: 1 1 140px;\n}\n\n.oo-switcher-trigger {\n  margin-left: auto;\n  flex: 0 0 auto;\n  font-size: 11.5px;\n  padding: 3px 9px;\n}\n\n.oo-switcher-popover {\n  margin-top: 6px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  border-radius: 10px;\n  background: var(--color-background-primary, #ffffff);\n  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);\n  padding: 8px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.oo-switcher-top {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-switcher-search {\n  width: 100%;\n}\n\n.oo-switcher-scope {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-switcher-select {\n  flex: 1 1 130px;\n  min-width: 0;\n  font-size: 11.5px;\n  padding: 4px 26px 4px 8px;\n}\n\n.oo-switcher-body {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 440px;\n  overflow-y: auto;\n  padding-bottom: 14px;\n}\n\n.oo-switcher-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.oo-switcher-sec-title {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, #59636e);\n  padding: 2px 4px;\n}\n\n.oo-switcher-group {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.oo-switcher-group-head {\n  width: 100%;\n  text-align: left;\n  border: none;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: inherit;\n  border-radius: 6px;\n  padding: 5px 8px;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-switcher-group-head:hover {\n  filter: brightness(0.96);\n}\n\n.oo-switcher-group-list {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  padding-left: 8px;\n  max-height: 220px;\n  overflow-y: auto;\n}\n\n.oo-switcher-row {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 5px 8px;\n  font-size: 12px;\n  cursor: pointer;\n  font-family: inherit;\n  text-align: left;\n}\n\n.oo-switcher-row:hover {\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-switcher-row-active {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.1));\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.45));\n  font-weight: 700;\n}\n\n.oo-switcher-row-main {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oo-switcher-row-meta {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: 0 0 auto;\n}\n\n.oo-switcher-cur-dot {\n  font-size: 11px;\n  color: var(--color-text-info, #0969da);\n  font-weight: 700;\n}\n\n.oo-switcher-lazy {\n  font-size: 10.5px;\n  color: var(--color-text-secondary, #59636e);\n  opacity: 0.78;\n}\n\n.oo-switcher-notice {\n  padding: 6px 8px;\n  border-radius: 6px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.14));\n  color: var(--color-text-warning, #9a6700);\n  font-size: 11.5px;\n  line-height: 1.45;\n}\n\n.oo-badge-federated {\n  background: rgba(56, 189, 248, 0.14);\n  border-color: rgba(56, 189, 248, 0.45);\n  color: var(--color-text-info, #0969da);\n}\n\n.oo-switcher-linked {\n  padding: 6px;\n  border-radius: 8px;\n  background: var(--color-background-info, rgba(9, 105, 218, 0.06));\n  border: 1px dashed var(--color-border-info, rgba(9, 105, 218, 0.35));\n}\n\n.oo-bindings-drawer {\n  margin: 0 0 10px;\n  padding: 12px 14px;\n  border-radius: 10px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));\n}\n\n.oo-bindings-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  margin-bottom: 10px;\n}\n\n.oo-bindings-title-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.oo-bindings-grid {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.oo-bindings-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-binding-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-primary, transparent);\n}\n\n.oo-binding-info {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.oo-binding-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-binding-name {\n  font-weight: 700;\n  font-size: 13px;\n  overflow-wrap: anywhere;\n  word-break: break-word;\n}\n\n.oo-switcher-society-btn {\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.oo-empty .oo-btn-primary {\n  color: var(--color-text-primary, #1f2328);\n}\n\n.oo-pill-err {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  color: var(--color-text-danger, #cf222e);\n  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));\n}\n\n.oo-soc-wrap {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-soc-stats {\n  gap: 6px;\n}\n\n.oo-soc-tabs {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n}\n\n.oo-soc-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-soc-item {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 10px 12px;\n  border-radius: 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n  min-width: 0;\n}\n\n.oo-soc-item-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-soc-item-name {\n  font-weight: 700;\n  font-size: 13px;\n  word-break: break-word;\n}\n\n.oo-soc-warn {\n  font-size: 11.5px;\n  padding: 4px 8px;\n  border-radius: 6px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.14));\n  color: var(--color-text-warning, #9a6700);\n}\n\n.oo-soc-filter {\n  display: flex;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-soc-filter .oo-input {\n  flex: 1 1 180px;\n  min-width: 0;\n}\n\n.oo-soc-reg-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 360px;\n  overflow-y: auto;\n  padding-right: 2px;\n}\n\n.oo-soc-reg-row {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n  background: var(--color-background-primary, transparent);\n  cursor: pointer;\n}\n\n.oo-soc-reg-row-sel {\n  border-color: var(--color-border-info, #0969da);\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n}\n\n.oo-soc-checkbox {\n  margin-top: 3px;\n  flex: 0 0 auto;\n}\n\n.oo-soc-reg-info {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n  flex: 1 1 auto;\n}\n\n.oo-soc-sel-bar {\n  margin-bottom: 8px;\n  font-weight: 600;\n}\n\n.oo-soc-form-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));\n  gap: 8px;\n  margin-bottom: 10px;\n}\n\n.oo-soc-field {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n";
 var DSH_EXTRA_CSS = `
 .${WRAP_CLASS} { margin: 10px 0; scroll-margin-bottom: 120px; }
 .oo-dsh-sidebar-root {

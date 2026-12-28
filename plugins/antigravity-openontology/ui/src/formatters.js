@@ -634,11 +634,19 @@ export function groupEntitiesForRoleNav(entities, entityKinds, entityModules, mo
         unassigned.push(e);
       }
     }
-    const modOrder = Object.keys(modLabels).filter((m) => byMod.has(m));
+    const modOrder = [];
+    for (const e of entities) {
+      const m = mods[e];
+      if (m && byMod.has(m) && !modOrder.includes(m)) modOrder.push(m);
+    }
+    for (const m of Object.keys(modLabels)) {
+      if (byMod.has(m) && !modOrder.includes(m)) modOrder.push(m);
+    }
     for (const m of byMod.keys()) {
       if (!modOrder.includes(m)) modOrder.push(m);
     }
-    for (const m of modOrder) {
+    for (let idx = 0; idx < modOrder.length; idx += 1) {
+      const m = modOrder[idx];
       const items = sortList(byMod.get(m));
       const allMaster = items.every((e) => kinds[e] === "master");
       groups.push({

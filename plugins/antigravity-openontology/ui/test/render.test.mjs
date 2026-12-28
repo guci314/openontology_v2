@@ -4119,3 +4119,196 @@ test("RFC-0010 Fractal WorldInstance switcher linked identities and slot binding
   assert.match(root.textContent, /893\.00/);
   assert.match(root.textContent, /初始提交快照（已由上方同步联动结果冲正\/更新）/);
 });
+
+test("RFC-0010 §4 Virtual Society Workbench: empty landing, multi-ontology registry instantiation & 1-click enter", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  let createdWorld = null;
+  const bridge = {
+    canSendMessage: () => false,
+    async callServerTool(req) {
+      calls.push(req);
+      if (req.name === "world_ops" && req.arguments.op === "list_ontology_registry") {
+        return wrapToolResult({
+          count: 2,
+          entries: [
+            {
+              ontology_id: "stdlib:order_to_cash",
+              name: "std_order_to_cash",
+              label: "标准销售订单履约",
+              source: "stdlib",
+              layer: "L1",
+              category: "enterprise",
+              description: "订单到收款标准业务蓝图",
+              entity_count: 4,
+              role_count: 2,
+              has_runtime: false,
+            },
+            {
+              ontology_id: "stdlib:inventory_ledger",
+              name: "std_inventory_ledger",
+              label: "标准库存台账",
+              source: "stdlib",
+              layer: "L1",
+              category: "enterprise",
+              description: "出入库库存台账蓝图",
+              entity_count: 3,
+              role_count: 1,
+              has_runtime: false,
+            },
+          ],
+        });
+      }
+      if (req.name === "world_ops" && req.arguments.op === "instantiate_world") {
+        createdWorld = {
+          instance_id: req.arguments.instance_id || "star_corp",
+          world_uri: "world://star_corp/star_corp",
+          display_name: req.arguments.display_name || "星河综合商贸",
+          category: "enterprise",
+          ontology_name: "star_corp",
+          ontology_ids: req.arguments.ontology_ids,
+          roles: [{ name: "OpsRole", label: "运营岗" }],
+          unbound_requires: [],
+        };
+        return wrapToolResult({
+          world: createdWorld,
+          society: {
+            society_id: "default",
+            name: "默认虚拟社会",
+            individual_hosts: [],
+            individuals: [],
+            enterprises: [createdWorld],
+            institutions: [],
+            bindings: [],
+            revocations: [],
+            counts: { individuals: 0, individual_hosts: 0, enterprises: 1, institutions: 0, active_bindings: 0 },
+          },
+          sessions: [],
+        });
+      }
+      if (req.name === "world_ops" && req.arguments.op === "open_society_world") {
+        return wrapToolResult({
+          session_id: "s_star_1",
+          sessions: [
+            {
+              session_id: "s_star_1",
+              ontology: "star_corp",
+              ontology_label: "星河综合商贸",
+              instance_label: "星河综合商贸",
+              role: "OpsRole",
+              role_label: "运营岗",
+              surface: "role",
+              actor_id: "human:ops_default",
+              display_name: "默认运营岗",
+              mode: "live",
+              world_id: "live:star_corp",
+            },
+          ],
+          society: {
+            society_id: "default",
+            name: "默认虚拟社会",
+            individual_hosts: [],
+            individuals: [],
+            enterprises: [createdWorld],
+            institutions: [],
+            bindings: [],
+            revocations: [],
+            counts: { individuals: 0, individual_hosts: 0, enterprises: 1, institutions: 0, active_bindings: 0 },
+          },
+          card: {
+            schema: "oo.card/v1",
+            card_type: "role",
+            card_id: "card_star_1",
+            ontology: "star_corp",
+            session_id: "s_star_1",
+            mode: "live",
+            clock_now: "2026-12-27T10:00:00Z",
+            actor: { actor_id: "human:ops_default", display_name: "默认运营岗", role: "OpsRole", rls_tags: {} },
+            title: "运营岗 · 上岗工作台",
+            payload: { ontology_label: "星河综合商贸", role: { sops: [] }, inbox: { items: [] }, shortcuts: { entities: [], write_ops: [], readonly_ops: [] } },
+            interactions: [],
+          },
+        });
+      }
+      return wrapToolResult({});
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+  // 1. Cold-start empty Virtual Society lands directly on Virtual Society Workbench
+  ctrl.applyToolResult(
+    wrapToolResult({
+      sessions: [],
+      active_session_id: null,
+      switcher_mode: "directory",
+      society: {
+        society_id: "default",
+        name: "默认虚拟社会",
+        individual_hosts: [],
+        individuals: [],
+        enterprises: [],
+        institutions: [],
+        bindings: [],
+        revocations: [],
+        counts: { individuals: 0, individual_hosts: 0, enterprises: 0, institutions: 0, active_bindings: 0 },
+      },
+    })
+  );
+  assert.ok(root.querySelector('[data-oo-society-panel="1"]'), "Empty workbench must open Virtual Society panel");
+  assert.match(root.textContent, /虚拟社会尚未注册任何世界主体/);
+
+  // 2. Click CTA to load OntologyRegistry & multi-select 2 ontologies
+  const ctaBtn = root.querySelector('[data-oo-society-cta="instantiate"]');
+  assert.ok(ctaBtn);
+  await ctaBtn.dispatch("click");
+  const cbs = root.querySelectorAll(".oo-soc-checkbox");
+  assert.equal(cbs.length, 2);
+  cbs[0].checked = true;
+  await cbs[0].dispatch("change");
+  const cbs2 = root.querySelectorAll(".oo-soc-checkbox");
+  cbs2[1].checked = true;
+  await cbs2[1].dispatch("change");
+  assert.match(root.textContent, /已选 2 个本体论：标准销售订单履约 \+ 标准库存台账/);
+
+  const nameInp = root.querySelector('[data-oo-inst-display-name="1"]');
+  nameInp.value = "星河综合商贸";
+  await nameInp.dispatch("input");
+  const idInp = root.querySelector('[data-oo-inst-id="1"]');
+  idInp.value = "star_corp";
+  await idInp.dispatch("input");
+
+  const subBtn = root.querySelector('[data-oo-inst-submit="1"]');
+  assert.equal(subBtn.disabled, false);
+  await subBtn.dispatch("click");
+  const instCall = calls.find((c) => c.name === "world_ops" && c.arguments.op === "instantiate_world");
+  assert.ok(instCall);
+  assert.deepEqual(instCall.arguments.ontology_ids, ["stdlib:order_to_cash", "stdlib:inventory_ledger"]);
+  assert.match(root.textContent, /已在虚拟社会中成功实例化「星河综合商贸」/);
+
+  // 3. One-click enter newly instantiated world switches into live Role card with 🌐 虚拟社会 toggle in switcher bar
+  const enterBtn = root.querySelector('[data-oo-enter-created="star_corp"]');
+  assert.ok(enterBtn);
+  await enterBtn.dispatch("click");
+  assert.match(root.textContent, /运营岗 · 上岗工作台/);
+  assert.ok(root.querySelector('[data-oo-society-toggle="1"]'), "Top bar must expose 🌐 虚拟社会 toggle in directory mode");
+  assert.match(root.textContent, /正式库 · 星河综合商贸/);
+
+  // 4. R1 P1/P2 Ratchets: opening 🌐 虚拟社会 hides redundant 返回当前工作台 in card head, and module nav honors entity order
+  const socToggle = root.querySelector('[data-oo-society-toggle="1"]');
+  await socToggle.dispatch("click");
+  assert.equal(
+    root.querySelectorAll("button").some((b) => b.textContent.includes("返回当前工作台")),
+    false,
+    "Should not duplicate 返回当前工作台 when top bar already shows 返回岗位"
+  );
+  const { groupEntitiesForRoleNav } = await import("../src/formatters.js");
+  const nav = groupEntitiesForRoleNav(
+    ["OwnE1", "OwnE2", "OwnE3", "OwnE4", "BaseE1", "BaseE2", "BaseE3"],
+    { OwnE1: "master", OwnE2: "ledger", OwnE3: "document", OwnE4: "ledger", BaseE1: "master", BaseE2: "master", BaseE3: "ledger" },
+    { OwnE1: "own_mod", OwnE2: "own_mod", OwnE3: "own_mod", OwnE4: "own_mod", BaseE1: "base_mod", BaseE2: "base_mod", BaseE3: "base_mod" },
+    { base_mod: "基础主数据目录", own_mod: "本岗位专属台账" },
+    {}
+  );
+  assert.equal(nav.grouped, true);
+  assert.equal(nav.groups[0].key, "mod:own_mod", "Own-module group must appear BEFORE inherited base_mod");
+});

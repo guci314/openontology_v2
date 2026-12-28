@@ -61,6 +61,16 @@ from .gateway import GatewayCallResult, RuntimeGateway
 from .openai_agents import OpenAIAgentsRoleRunner, OpenAICompatibleLLMClient
 from .osdk import OSDK, ActionsClient, ObjectProxy, ObjectSet, ServicesClient, WorkItemsClient
 from .runner import LLMClient, LLMResponse, RoleRunner, RunnerTrace, StepRecord, ToolCall
+from .society import (
+    OntologyRegistry,
+    RegistryEntry,
+    SOCIETY_DIR_ENV,
+    SocietyWorldRecord,
+    SubjectCategory,
+    WorldSociety,
+    build_society_world_runtime,
+    resolve_default_society_dir,
+)
 from .sync_rules import SyncContext, SyncRule
 
 __all__ = [
@@ -90,6 +100,14 @@ __all__ = [
     "RelayMessageRecord",
     "RelayEventRecord",
     "sign_relay_envelope",
+    "OntologyRegistry",
+    "RegistryEntry",
+    "SOCIETY_DIR_ENV",
+    "SocietyWorldRecord",
+    "SubjectCategory",
+    "WorldSociety",
+    "build_society_world_runtime",
+    "resolve_default_society_dir",
     "RuntimeGateway",
     "GatewayCallResult",
     "Clock",

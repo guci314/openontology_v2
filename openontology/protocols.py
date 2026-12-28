@@ -176,7 +176,7 @@ class ClearingTransferDTO(Value):
 
 
 class ClearingHouseProtocol(ServiceInterface):
-    """Standard atomic clearing & delivery-gated escrow protocol."""
+    """标准清算银行与担保托管协议（原子锁定、按交付放款、退款与余额查询）。"""
 
     @op
     def lock_escrow(
@@ -187,7 +187,9 @@ class ClearingHouseProtocol(ServiceInterface):
         payee_org: str,
         amount: Decimal,
         currency: str = "CNY",
-    ) -> EscrowLockDTO: ...
+    ) -> EscrowLockDTO:
+        """锁定担保托管资金。"""
+        ...
 
     @op
     def release_escrow(
@@ -195,7 +197,9 @@ class ClearingHouseProtocol(ServiceInterface):
         escrow_ref: str,
         claim_amount: Decimal,
         delivery_proof_ref: str = "",
-    ) -> EscrowLockDTO: ...
+    ) -> EscrowLockDTO:
+        """凭交付凭证释放托管资金。"""
+        ...
 
     @op
     def refund_escrow(
@@ -203,7 +207,9 @@ class ClearingHouseProtocol(ServiceInterface):
         escrow_ref: str,
         refund_amount: Decimal,
         reason: str = "",
-    ) -> EscrowLockDTO: ...
+    ) -> EscrowLockDTO:
+        """退回担保托管资金。"""
+        ...
 
     @op
     def transfer_direct(
@@ -214,10 +220,14 @@ class ClearingHouseProtocol(ServiceInterface):
         to_org: str,
         amount: Decimal,
         currency: str = "CNY",
-    ) -> ClearingTransferDTO: ...
+    ) -> ClearingTransferDTO:
+        """发起直连对公划转。"""
+        ...
 
     @op(readonly=True)
-    def get_balance(self, org_id: str, currency: str = "CNY") -> Decimal: ...
+    def get_balance(self, org_id: str, currency: str = "CNY") -> Decimal:
+        """查询清算账户余额：按机构与币种只读查询当前清算可用余额。"""
+        ...
 
 
 # =====================================================================

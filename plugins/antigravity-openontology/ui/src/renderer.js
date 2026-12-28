@@ -9,6 +9,7 @@
 import { buildModelFocusContext, buildQuickApproveButton, createFocusSyncManager, formatSandboxSyncDisplay, mountMailboxAssigneeList, renderPendingRemoteBar } from "./focus_sync.js";
 import { createSwitcherCallbacks, recordRecentIdentity, renderIdentitySwitcher } from "./switcher.js";
 import { renderBindingsPanel } from "./bindings_panel.js";
+import { createSocietyCallbacks, renderSocietyPanel } from "./society_panel.js";
 import {
   CARD_SCHEMA,
   CARD_TYPE_LABELS,
@@ -97,6 +98,7 @@ export function createM0CardController({ root, doc, bridge }) {
     focusSeq: 0, focusSeqBySession: {}, isFormDirty: false, pendingRemoteCard: null, hideSessionBar: false,
     showDebugJson: urlHasDebug,
     switcherMode: "directory", identityRoster: null, _switcherOpen: false, _switcherUi: null,
+    societyOverview: null, _societyOpen: false, _societyUi: null, _societyRegistry: null,
   };
   let dirtyGuardHost = null;
   let bannerHost = null;
@@ -2497,7 +2499,7 @@ export function createM0CardController({ root, doc, bridge }) {
     if (syncRejectOutcomes.length > 0 && !isPublicSvcCard) {
       for (const ro of syncRejectOutcomes) {
         const sumTxt = ro.summary || ro["处理结果"] || "对端明确拒收，已完成本地回滚/关单";
-        body.appendChild(el("div", "oo-banner oo-banner-error", `⚠ 同步联动回执：${sumTxt}`));
+        body.appendChild(el("div", "oo-status-banner oo-status-err", `⚠ 同步联动回执：${sumTxt}`));
         const det = ro.details && typeof ro.details === "object" ? ro.details : ro;
         const detEntries = Object.entries(det).filter(
           ([dk, dv]) =>
@@ -3069,6 +3071,15 @@ export function createM0CardController({ root, doc, bridge }) {
     return wrap;
   }
 
+  const societyCbs = createSocietyCallbacks({
+    state,
+    bridge,
+    extractToolPayload,
+    applyToolResult: (rawRes) => applyToolResultImpl(rawRes),
+    render: () => render(),
+  });
+  societyCbs.onLocalRender = () => render();
+
   function render() {
     clearNode(root);
     const shell = el("div", "oo-shell");
@@ -3122,7 +3133,12 @@ export function createM0CardController({ root, doc, bridge }) {
           ...swCbs,
           onToggleBindings: () => {
             state._bindingsOpen = !state._bindingsOpen;
-            if (state._bindingsOpen) loadBindings();
+            if (state._bindingsOpen) { state._societyOpen = false; loadBindings(); }
+            else render();
+          },
+          onToggleSociety: () => {
+            state._societyOpen = !state._societyOpen;
+            if (state._societyOpen) { state._bindingsOpen = false; state.banner = null; societyCbs.loadSociety(); }
             else render();
           },
         })
@@ -3147,8 +3163,16 @@ export function createM0CardController({ root, doc, bridge }) {
     shell.appendChild(bannerHost);
     refreshBannerBar();
 
-    if (state.currentCard) {
+    if (state._societyOpen && state.switcherMode !== "production") {
+      shell.appendChild(
+        renderSocietyPanel(el, state, societyCbs, {
+          onClose: () => { state._societyOpen = false; render(); },
+        })
+      );
+    } else if (state.currentCard) {
       shell.appendChild(renderCard(state.currentCard));
+    } else if (state.societyOverview && state.switcherMode !== "production") {
+      shell.appendChild(renderSocietyPanel(el, state, societyCbs));
     } else if (state.rawFallback) {
       const wrap = el("div", "oo-card-wrap");
       const head = el("div", "oo-head");
@@ -3180,6 +3204,50 @@ export function createM0CardController({ root, doc, bridge }) {
     root.appendChild(shell);
   }
 
+  function applyToolResultImpl(toolResult) {
+    const parsed = extractToolPayload(toolResult);
+    state.loadingText = "";
+    if (parsed.sessions) state.sessions = parsed.sessions;
+    if (parsed.data && parsed.data.switcher_mode) state.switcherMode = parsed.data.switcher_mode;
+    if (parsed.data && parsed.data.roster !== undefined) state.identityRoster = parsed.data.roster;
+    if (parsed.data && parsed.data.society) state.societyOverview = parsed.data.society;
+    if (parsed.card) {
+      state._societyOpen = false;
+      state.rawFallback = null;
+      if (parsed.card.session_id) {
+        const matchedS = state.sessions.find((s) => s.session_id === parsed.card.session_id);
+        if (matchedS) recordRecentIdentity(state, matchedS);
+      }
+      const applied = focusSync.handleRemoteCard(parsed.card, parsed.data && parsed.data.focus_seq, { fromAgent: true });
+      if (parsed.data && Array.isArray(parsed.data.linked_identities)) {
+        state.linkedIdentities = parsed.data.linked_identities;
+      }
+      if (!applied) {
+        if (parsed.sessions && !state.isFormDirty) render();
+        else refreshBannerBar();
+      }
+      return;
+    }
+    if (parsed.error) {
+      state.banner = { text: `操作未通过：${parsed.error.message}`, isError: true };
+      render();
+      return;
+    }
+    if (parsed.sessions) {
+      state.currentCard = null;
+      state.rawFallback = null;
+      if (parsed.sessions.length === 0 && state.societyOverview && state.switcherMode !== "production") {
+        state._societyOpen = true;
+      }
+      render();
+      return;
+    }
+    if (parsed.data && Object.keys(parsed.data).length > 0) {
+      state.rawFallback = parsed.data;
+    }
+    render();
+  }
+
   return {
     state,
     render,
@@ -3201,43 +3269,6 @@ export function createM0CardController({ root, doc, bridge }) {
         render();
       }
     },
-    applyToolResult(toolResult) {
-      const parsed = extractToolPayload(toolResult);
-      state.loadingText = "";
-      if (parsed.sessions) state.sessions = parsed.sessions;
-      if (parsed.data && parsed.data.switcher_mode) state.switcherMode = parsed.data.switcher_mode;
-      if (parsed.data && parsed.data.roster !== undefined) state.identityRoster = parsed.data.roster;
-      if (parsed.card) {
-        state.rawFallback = null;
-        if (parsed.card.session_id) {
-          const matchedS = state.sessions.find((s) => s.session_id === parsed.card.session_id);
-          if (matchedS) recordRecentIdentity(state, matchedS);
-        }
-        const applied = focusSync.handleRemoteCard(parsed.card, parsed.data && parsed.data.focus_seq, { fromAgent: true });
-        if (parsed.data && Array.isArray(parsed.data.linked_identities)) {
-          state.linkedIdentities = parsed.data.linked_identities;
-        }
-        if (!applied) {
-          if (parsed.sessions && !state.isFormDirty) render();
-          else refreshBannerBar();
-        }
-        return;
-      }
-      if (parsed.error) {
-        state.banner = { text: `操作未通过：${parsed.error.message}`, isError: true };
-        render();
-        return;
-      }
-      if (parsed.sessions) {
-        state.currentCard = null;
-        state.rawFallback = null;
-        render();
-        return;
-      }
-      if (parsed.data && Object.keys(parsed.data).length > 0) {
-        state.rawFallback = parsed.data;
-      }
-      render();
-    },
+    applyToolResult: applyToolResultImpl,
   };
 }

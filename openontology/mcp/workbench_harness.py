@@ -182,12 +182,13 @@ async function loadScenario(key) {
   currentScenarioKey = key;
   renderTabs();
   if (changed) resetChatLog();
-  const sc = SCENARIOS[key];
-  if (!sc || !appInitialized) return;
+  if (!appInitialized) return;
+  const sc = key ? SCENARIOS[key] : null;
+  const openArgs = sc && sc.session_id ? { session_id: sc.session_id } : {};
   frame.contentWindow.postMessage(
-    { jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: { session_id: sc.session_id } } }, TARGET_ORIGIN
+    { jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: openArgs } }, TARGET_ORIGIN
   );
-  const res = await rpcCallTool("open_m0_workbench", { session_id: sc.session_id });
+  const res = await rpcCallTool("open_m0_workbench", openArgs);
   frame.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: res }, TARGET_ORIGIN);
 }
 
@@ -404,7 +405,7 @@ def _discover_personas(
 
 
 def build_workbench_server(
-    runtime_module: str,
+    runtime_module: str | None = None,
     *,
     port: int = 18770,
     db_path: str | Path | None = None,
@@ -412,24 +413,26 @@ def build_workbench_server(
     run_sync: bool = False,
     peer_runtimes: Sequence[str] = (),
     relay_db_path: str | Path | None = None,
+    society_dir: str | Path | None = None,
 ) -> tuple[ThreadingHTTPServer, Any, dict[str, dict[str, Any]], Path, dict[str, Any] | None]:
-    """Create a live local HTTP server hosting all auto-discovered M0 sessions for one or more federated worlds."""
+    """Create a live local HTTP server hosting all auto-discovered M0 sessions (or an empty Virtual Society)."""
     work_dir = Path(tempfile.mkdtemp(prefix="oo_m0_workbench_"))
+    eff_society_dir = Path(society_dir).resolve() if society_dir else (work_dir / "society")
+    eff_society_dir.mkdir(parents=True, exist_ok=True)
     eff_db = Path(db_path).resolve() if db_path else (work_dir / "brain.sqlite3")
     eff_db.parent.mkdir(parents=True, exist_ok=True)
     adapter_dir = work_dir / "adapters"
 
     peers = [str(p).strip() for p in (peer_runtimes or ()) if str(p).strip()]
     multi_world = bool(peers)
-    if multi_world or relay_db_path:
-        eff_relay = Path(relay_db_path).resolve() if relay_db_path else (work_dir / "relay.sqlite3")
-        eff_relay.parent.mkdir(parents=True, exist_ok=True)
-        os.environ["OO_FEDERATION_RELAY_DB"] = str(eff_relay)
-        os.environ.setdefault("OO_M0_MAX_WORKERS", "16")
+    eff_relay = Path(relay_db_path).resolve() if relay_db_path else (eff_society_dir / "relay.sqlite3")
+    eff_relay.parent.mkdir(parents=True, exist_ok=True)
+    os.environ["OO_FEDERATION_RELAY_DB"] = str(eff_relay)
+    os.environ.setdefault("OO_M0_MAX_WORKERS", "16")
 
-    world_entries: list[tuple[str, str, Path, Path]] = [
-        ("", runtime_module, eff_db, adapter_dir),
-    ]
+    world_entries: list[tuple[str, str, Path, Path]] = []
+    if runtime_module:
+        world_entries.append(("", runtime_module, eff_db, adapter_dir))
     base_db_dir = eff_db.parent if db_path else work_dir
     for idx, pr in enumerate(peers, start=1):
         p_db = base_db_dir / f"peer_{idx}.sqlite3"
@@ -449,7 +452,11 @@ def build_workbench_server(
             onto_labels.append(o_label)
         discovered.append((key_prefix, rt_ref, w_db, o_label, p_specs))
 
-    srv = create_m0_mcp_server(allow_admin=True, session_store_path=work_dir / "sessions.json")
+    srv = create_m0_mcp_server(
+        allow_admin=True,
+        session_store_path=work_dir / "sessions.json",
+        society_dir=eff_society_dir,
+    )
     lock = threading.Lock()
     scenarios: dict[str, dict[str, Any]] = {}
     primary_sandbox_sid: str | None = None
@@ -497,8 +504,8 @@ def build_workbench_server(
         )
 
     csrf_token = secrets.token_urlsafe(32)
-    title_prefix = " × ".join(dict.fromkeys(onto_labels)) if onto_labels else ""
-    wb_title = f"{title_prefix} · 业务工作台" if title_prefix else "业务工作台"
+    title_prefix = " × ".join(dict.fromkeys(onto_labels)) if onto_labels else "虚拟社会"
+    wb_title = f"{title_prefix} · 业务工作台"
     safe_wb_title = html.escape(wb_title, quote=True)
     host_html = (
         WORKBENCH_HOST_HTML.replace("__WORKBENCH_TITLE__", safe_wb_title)
@@ -588,7 +595,9 @@ def build_workbench_server(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Launch a generic OpenOntology v4 M0 4-Card browser workbench")
-    parser.add_argument("--runtime", required=True, help="Absolute path to runtime .py file or importable module path")
+    parser.add_argument("--runtime", default="", help="Optional path to runtime .py file or module path (omit with --society-only)")
+    parser.add_argument("--society-only", action="store_true", help="Launch directly on the Virtual Society Workbench with 0 pre-opened sessions")
+    parser.add_argument("--society-dir", default="", help="Optional persistent Virtual Society directory")
     parser.add_argument("--peer-runtime", action="append", default=[], help="Optional peer runtime(s) to mount in the same federated workbench")
     parser.add_argument("--relay-db", default="", help="Optional shared federation relay SQLite path")
     parser.add_argument("--port", type=int, default=18770, help="Local TCP port (default: 18770)")
@@ -596,16 +605,19 @@ def main() -> None:
     parser.add_argument("--sync", action="store_true", help="Invoke sync_all_master_data(rt) if defined on runtime")
     parser.add_argument("--rls", default="{}", help="Optional JSON dict of RLS tags applied to opened sessions")
     args = parser.parse_args()
+    if not args.runtime and not args.society_only:
+        parser.error("either --runtime or --society-only is required")
 
     rls_map = json.loads(args.rls or "{}")
     httpd, srv, scenarios, eff_db, sync_rep = build_workbench_server(
-        args.runtime,
+        args.runtime or None,
         port=args.port,
         db_path=args.db or None,
         rls_tags=rls_map or None,
         run_sync=bool(args.sync),
         peer_runtimes=args.peer_runtime,
         relay_db_path=args.relay_db or None,
+        society_dir=args.society_dir or None,
     )
     actual_port = httpd.server_address[1]
     labels = [sc["label"] for sc in scenarios.values()]

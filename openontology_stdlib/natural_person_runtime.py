@@ -92,6 +92,8 @@ def _sync_person_mirrors(
                     "services": ["WorkerDirectoryInterface"],
                     "agents": ["WorkerAgentInterface"],
                     "events": [EVENT_TOPIC_BINDING_REVOKED],
+                    "subject_role": "NaturalPersonRole",
+                    "subject_actor_id": f"person:{pid}",
                     "public_profile": {
                         "person_id": pid,
                         "full_name": str(p.full_name),
@@ -110,7 +112,7 @@ def process_natural_person_relay_inbox(
     admin = Actor(actor_id="system:np_relay", role="admin", unmasked=True)
     sdk = rt.osdk(admin)
     handled = 0
-    candidate_uris = {make_world_uri(natural_person.name, "default")}
+    candidate_uris = {rt.world_uri, make_world_uri(natural_person.name, "default")}
     for p in sdk.objects(NaturalPerson).limit(1000).all():
         candidate_uris.add(make_world_uri(natural_person.name, str(p.person_id)))
     # Also scan relay_messages for any unknown person_id targeting std_natural_person so definite_reject fires cleanly!
@@ -211,14 +213,19 @@ def build_runtime(
     db_url: str | None = None,
     adapter_state_dir: str | Path | None = None,
     relay_db_path: str | Path | None = None,
+    instance_id: str = "default",
+    display_name: str = "",
+    world_uri: str = "",
     autonomous_roles: bool = False,
 ) -> OntologyRuntime:
     """Build a persistent, workbench-mountable pooled runtime for ``std_natural_person``."""
+    eff_inst = str(instance_id or "default").strip() or "default"
+    eff_uri = str(world_uri or "").strip() or make_world_uri(natural_person.name, eff_inst)
     rt = OntologyRuntime(
         natural_person,
         db_url=db_url or brain_db_url,
         auto_dispatch=False,
-        world_uri=make_world_uri(natural_person.name, "default"),
+        world_uri=eff_uri,
     )
     for rname, rspec in natural_person.roles.items():
         if rspec.public:
@@ -249,11 +256,19 @@ def build_runtime(
     relay = SQLiteFederationRelay(rel_path) if rel_path is not None else None
 
     if relay is not None:
+        host_ref = WorldRef(
+            world_uri=rt.world_uri,
+            display_name=display_name or "标准自然人世界",
+            kind="pooled_ontology",
+        )
         relay.register_world(
-            rt.world_ref,
+            host_ref,
             runtime_module="openontology_stdlib.natural_person_runtime",
             db_path=rt.db_url,
             provides={
+                "category": "individual",
+                "instance_id": eff_inst,
+                "roles": ["PersonRegistrySteward", "NaturalPersonRole"],
                 "services": ["WorkerDirectoryInterface"],
                 "agents": ["WorkerAgentInterface"],
                 "events": [EVENT_TOPIC_BINDING_REVOKED],
@@ -268,7 +283,20 @@ def build_runtime(
         if relay is None:
             return
         bound_uri = make_world_uri(natural_person.name, str(lk.person_id))
-        host_uri = make_world_uri(str(lk.employer_org), "default")
+        emp_raw = str(lk.employer_org or "").strip()
+        if emp_raw.startswith("world://"):
+            host_uri = emp_raw
+        elif "/" in emp_raw:
+            e_onto, e_inst = emp_raw.split("/", 1)
+            host_uri = make_world_uri(e_onto, e_inst)
+        else:
+            host_uri = make_world_uri(emp_raw, "default")
+        _mode_zh = {
+            "resigned": "自然人已在个人世界主动辞职离岗",
+            "laid_off": "自然人世界管理员已办理停岗裁员",
+            "terminated": "自然人档案已注销归档或终止聘任",
+        }
+        zh_reason = _mode_zh.get(mode, f"自然人侧已终止聘任（{mode}）")
         # P0-1 & P0-4: Authoritative synchronous CRL write authorized as bound_world_uri!
         relay.revoke_in_crl(
             revoker_world_uri=bound_uri,
@@ -276,15 +304,16 @@ def build_runtime(
             bound_world_uri=bound_uri,
             slot_name=str(lk.bound_role),
             binding_id=str(lk.binding_id or ""),
-            reason=f"natural_person_{mode}",
+            reason=zh_reason,
         )
         relay.publish_event(
             topic=EVENT_TOPIC_BINDING_REVOKED,
             publisher_world_uri=bound_uri,
             payload={
                 "bound_world_uri": bound_uri,
+                "host_world_uri": host_uri,
                 "person_id": str(lk.person_id),
-                "employer_org": str(lk.employer_org),
+                "employer_org": emp_raw,
                 "slot_name": str(lk.bound_role),
                 "binding_id": str(lk.binding_id or ""),
                 "link_id": str(lk.link_id),

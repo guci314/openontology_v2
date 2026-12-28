@@ -33,6 +33,7 @@ from ..runtime import (
     OrganAdapter,
     RuntimeGateway,
     SandboxAdapterGuard,
+    enforce_runtime_caller_access,
     resolve_simulation_model,
 )
 from ..runtime.loader import build_persistent_runtime as _build_persistent_runtime
@@ -62,8 +63,10 @@ from ._m0_worker_helpers import (
     infer_allowed_guard_states as _infer_allowed_guard_states,
     is_creation_method as _is_creation_method,
     is_destructive_method as _is_destructive_method,
+    order_role_entities as _order_role_entities,
     query_ref_options as _query_ref_options_helper,
     redact_masked as _redact_masked,
+    resolve_sole_default_human_actor as _resolve_sole_default_human_actor,
     resolve_workitem_payload_field_labels as _resolve_wi_payload_labels,
 )
 from .cards import (
@@ -90,6 +93,7 @@ class M0SessionWorker:
         self.emit_cards: bool = bool(init_cfg.get("emit_cards", True))
         self.allow_admin: bool = bool(init_cfg.get("allow_admin", False))
         self.surface: str = str(init_cfg.get("surface") or "role")
+        self._world_display_name: str = str(init_cfg.get("display_name") or "").strip()
         self._sandbox_intercepts_file: Path | None = None
         self._synced_intercept_count: int = 0
         self.runtime, self.resolved_factory, self.ephemeral_in_memory = _build_persistent_runtime(
@@ -98,6 +102,9 @@ class M0SessionWorker:
             mode=self.mode,
             db_url=init_cfg.get("db_url"),
             adapter_state_dir=init_cfg.get("adapter_state_dir"),
+            instance_id=str(init_cfg.get("instance_id") or "") or None,
+            display_name=self._world_display_name or None,
+            world_uri=str(init_cfg.get("world_uri") or "") or None,
         )
         # Kernel-level safety net: in sandbox mode, hard-circuit-break ALL external peripheral write adapters
         # even if the runtime module did not define a custom build_sandbox_runtime().
@@ -249,6 +256,8 @@ class M0SessionWorker:
                 if role != "admin"
                 else None
             )
+            if matched is None:
+                matched = _resolve_sole_default_human_actor(self.runtime, role, raw_aid, rls_tags)
             if matched is not None:
                 for rk, rv in matched.rls_tags.items():
                     if rk in rls_tags and rls_tags[rk] != rv:
@@ -1127,7 +1136,11 @@ class M0SessionWorker:
 
         flat_field_labels = self._all_flat_field_labels()
 
-        role_entities = [n for n in sorted(self.runtime.ontology.entities) if not (n == "WorkItem" and has_wi_sub)]
+        role_entities = _order_role_entities(
+            self.runtime.ontology,
+            role_spec,
+            [n for n in sorted(self.runtime.ontology.entities) if not (n == "WorkItem" and has_wi_sub)],
+        )
         entity_kinds_map = {
             n: k
             for n in role_entities
@@ -1788,6 +1801,9 @@ class M0SessionWorker:
         )
         out: dict[str, Any] = {
             "ontology_name": self.runtime.ontology.name,
+            "ontology_label": self._ontology_display_label(),
+            "instance_label": self._world_display_name,
+            "world_uri": self.runtime.world_uri,
             "factory": self.resolved_factory,
             "mode": self.mode,
             "db_url": self.runtime.db_url,
@@ -1817,6 +1833,8 @@ class M0SessionWorker:
         return out
 
     def get_role_handbook(self) -> dict[str, Any]:
+        if self.surface != "public":
+            enforce_runtime_caller_access(self.runtime, self.actor)
         if self.surface == "mailbox":
             aspec = self.runtime.ontology.agent_interfaces.get(self.actor.role)
             out_mb: dict[str, Any] = {
@@ -2975,6 +2993,10 @@ def _main() -> int:
                 data = worker.world_ops(args)
             elif cmd == "find_linked_actors":
                 data = _find_linked_actors(worker.runtime, str(args.get("external_identity") or ""))
+            elif cmd == "check_access":
+                if worker.surface != "public":
+                    enforce_runtime_caller_access(worker.runtime, worker.actor)
+                data = {"ok": True}
             elif cmd == "identity_roster":
                 viewer_role = str(args.get("viewer_role") or worker.actor.role)
                 viewer_aid = str(args.get("viewer_actor_id") or worker.actor.actor_id)

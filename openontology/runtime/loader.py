@@ -177,6 +177,9 @@ def build_persistent_runtime(
     mode: str,
     db_url: str | None,
     adapter_state_dir: str | None,
+    instance_id: str | None = None,
+    display_name: str | None = None,
+    world_uri: str | None = None,
 ) -> tuple[OntologyRuntime, str, bool]:
     """Load ``runtime_module`` and instantiate an ``OntologyRuntime``.
 
@@ -212,6 +215,12 @@ def build_persistent_runtime(
 
     if adapter_state_dir is not None and ("adapter_state_dir" in sig.parameters or has_var_kw):
         call_kwargs["adapter_state_dir"] = adapter_state_dir
+    if instance_id and ("instance_id" in sig.parameters or has_var_kw):
+        call_kwargs["instance_id"] = instance_id
+    if display_name and ("display_name" in sig.parameters or has_var_kw):
+        call_kwargs["display_name"] = display_name
+    if world_uri and ("world_uri" in sig.parameters or has_var_kw):
+        call_kwargs["world_uri"] = world_uri
 
     if mode == "live" and db_url is not None and not supports_db_url:
         raise GovernanceViolationError(

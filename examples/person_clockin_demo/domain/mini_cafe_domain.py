@@ -158,7 +158,7 @@ class BaristaAssignment(Entity):
     )
 
     __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
-        "PENDING": ("ACTIVE", "REJECTED"),
+        "PENDING": ("ACTIVE", "REJECTED", "REVOKED"),
         "ACTIVE": ("REVOKED",),
         "REJECTED": (),
         "REVOKED": (),
@@ -216,7 +216,7 @@ class WorkerDirectoryInterface(ServiceInterface):
         self,
         query: Annotated[str, field(default="", description="姓名或编号关键词（留空查全部）")] = "",
     ) -> list[dict[str, str]]:
-        """只读查询可聘任外部主体的公开非敏感名片（不含任何个人存款或隐私资产）。"""
+        """查询可聘任外部主体：只读检索公开非敏感名片（不含个人存款或隐私资产）。"""
         ...
 
     def accept_role_binding(
@@ -315,9 +315,16 @@ class CafeCounterService(Service):
         amt = _q2(opening_cash)
         if amt < _ZERO:
             raise InvariantError("期初备用金不得为负数", code="INVALID_OPENING_CASH")
+        clean_shop = shop_name.strip() or "巷口极简咖啡店"
+        for existing_reg in tx.query(CafeRegister):
+            if existing_reg.shop_name.strip() == clean_shop:
+                raise InvariantError(
+                    f"门店「{clean_shop}」已存在收银台（{existing_reg.register_id}），请勿重复开台",
+                    code="DUPLICATE_SHOP_REGISTER",
+                )
         reg = CafeRegister(
             register_id=tx.generate_id(CafeRegister),
-            shop_name=shop_name.strip() or "巷口极简咖啡店",
+            shop_name=clean_shop,
             opening_cash=amt,
             total_revenue=_ZERO,
             total_refunds=_ZERO,
@@ -691,7 +698,7 @@ class CafeCounterService(Service):
                 "idempotency_key": idem,
                 "person_id": asgn.person_id,
                 "amount": str(amt),
-                "memo": f"巷口咖啡店发薪（{rem_id}）",
+                "memo": f"{reg.shop_name}发薪（{rem_id}）",
                 "remittance_id": rem_id,
                 "register_id": reg.register_id,
                 "assignment_id": asgn.assignment_id,
@@ -719,6 +726,7 @@ class CafeCounterService(Service):
         rem = tx.require(WageRemittance, remittance_id)
         if rem.status != "IN_TRANSIT":
             raise InvariantError(f"发薪清算单 {rem.remittance_id} 非在途状态，无需重试", code="REMITTANCE_NOT_IN_TRANSIT")
+        reg = tx.require(CafeRegister, rem.register_id)
         tx.emit_service_call(
             WorkerDirectoryInterface,
             "receive_payroll_credit",
@@ -726,7 +734,7 @@ class CafeCounterService(Service):
                 "idempotency_key": rem.idempotency_key,
                 "person_id": rem.person_id,
                 "amount": str(rem.amount),
-                "memo": f"巷口咖啡店发薪幂等重试（{rem.remittance_id}）",
+                "memo": f"{reg.shop_name}发薪幂等重试（{rem.remittance_id}）",
                 "remittance_id": rem.remittance_id,
                 "register_id": rem.register_id,
                 "assignment_id": rem.assignment_id,
@@ -796,6 +804,26 @@ class CafeCounterService(Service):
         asgn.dismiss_reason = reason.strip() or "自然人已在个人世界主动辞职"
         asgn.status = "REVOKED"
         return {"聘任单编号": asgn.assignment_id, "上岗状态": "已离岗解绑"}
+
+    @op(readonly=False, roles=("BaristaRole", "admin"))
+    def withdraw_pending_assignment(
+        self,
+        tx: TxContext,
+        *,
+        assignment_id: Annotated[Ref.where(BaristaAssignment, status="PENDING"), field(description="待对端确认的聘任单")],
+        reason: Annotated[str, field(default="主动撤回待确认聘任申请", description="撤回原因")] = "主动撤回待确认聘任申请",
+    ) -> dict[str, Any]:
+        """撤回尚未收到对端回执的待确认聘任单，释放该自然人的重复发起限制。"""
+        asgn = tx.require(BaristaAssignment, assignment_id)
+        if asgn.status != "PENDING":
+            raise InvariantError(f"聘任单 {asgn.assignment_id} 非待对端确认状态，无法撤回", code="ASSIGNMENT_NOT_PENDING")
+        asgn.dismiss_reason = reason.strip() or "主动撤回待确认聘任申请"
+        asgn.status = "REVOKED"
+        return {
+            "聘任单编号": asgn.assignment_id,
+            "咖啡师姓名": asgn.barista_name,
+            "上岗状态": "已离岗解绑",
+        }
 
     @op(readonly=False, roles=("BaristaRole", "admin"))
     def dismiss_barista(
@@ -868,6 +896,7 @@ class BaristaRole(Role):
         "CafeCounterService.refund_order",
         "CafeCounterService.pay_barista_wage",
         "CafeCounterService.hire_federated_barista",
+        "CafeCounterService.withdraw_pending_assignment",
         "CafeCounterService.remit_barista_wage",
         "CafeCounterService.retry_in_transit_wage",
         "CafeCounterService.dismiss_barista",
