@@ -32,6 +32,7 @@ class CardActor(BaseModel):
     actor_type: Literal["human", "agent"] = "human"
     rls_tags: dict[str, str] = Field(default_factory=dict)
     rls_labels: dict[str, str] = Field(default_factory=dict)
+    rls_value_labels: dict[str, str] = Field(default_factory=dict)
 
 
 class CardExecution(BaseModel):

@@ -8,6 +8,7 @@
  */
 
 import { extractToolPayload, formatActionLabel } from "./formatters.js";
+import { ingestRoleDashboardMeta } from "./workbench_dashboard.js";
 
 function _base64ToBytes(b64) {
   if (typeof atob === "function") {
@@ -94,11 +95,19 @@ export function createAttachmentInputWithCtx(ctx, { fname, fieldTitle, initialVa
 
   const statusRow = el("div", "oo-att-status");
   const previewRow = el("div", "oo-att-preview");
-  const fileInp = el("input", "oo-att-file");
+  const pickerRow = el("div", "oo-file-picker");
+  const fileInp = el("input", "oo-att-file oo-sr-file-input");
   fileInp.type = "file";
   fileInp.accept = ".png,.jpg,.jpeg,.webp,.pdf,.csv,.xlsx,.txt";
   fileInp.disabled = Boolean(disabled);
   fileInp.setAttribute("data-oo-att-file", fname);
+  const pickBtn = el("button", "oo-btn oo-btn-xs", "📎 选择上传文件");
+  pickBtn.type = "button";
+  pickBtn.disabled = Boolean(disabled);
+  pickBtn.addEventListener("click", () => {
+    if (!disabled && typeof fileInp.click === "function") fileInp.click();
+  });
+  pickerRow.append(pickBtn, fileInp);
 
   const renderState = () => {
     statusRow.textContent = "";
@@ -168,7 +177,7 @@ export function createAttachmentInputWithCtx(ctx, { fname, fieldTitle, initialVa
   });
 
   renderState();
-  wrap.append(fileInp, statusRow, previewRow);
+  wrap.append(pickerRow, statusRow, previewRow);
 
   return {
     node: wrap,
@@ -329,10 +338,18 @@ export function mountTableExportImportBar(ctx, hostEl, card, { requeryTable }) {
       actSel.appendChild(o);
     }
     if (createOps.length > 0) actSel.value = createOps[0]._opName;
-    const fileInp = el("input", "oo-input");
+    const filePickerWrap = el("span", "oo-file-picker");
+    const fileInp = el("input", "oo-input oo-sr-file-input");
     fileInp.type = "file";
     fileInp.accept = ".csv,.xlsx";
     fileInp.setAttribute("data-oo-import-file", entityName);
+    const pickFileBtn = el("button", "oo-btn oo-btn-xs", "📂 选择表格文件");
+    pickFileBtn.type = "button";
+    pickFileBtn.addEventListener("click", () => {
+      if (typeof fileInp.click === "function") fileInp.click();
+    });
+    const pickedNameSpan = el("span", "oo-att-hint", "未选择文件");
+    filePickerWrap.append(pickFileBtn, pickedNameSpan, fileInp);
 
     const previewBtn = el("button", "oo-btn oo-btn-primary oo-btn-xs", "1. 预演校验");
     previewBtn.type = "button";
@@ -353,9 +370,11 @@ export function mountTableExportImportBar(ctx, hostEl, card, { requeryTable }) {
       if (!f) {
         selectedB64 = "";
         selectedName = "";
+        pickedNameSpan.textContent = "未选择文件";
         return;
       }
       selectedName = f.name;
+      pickedNameSpan.textContent = f.name;
       selectedB64 = await _fileToBase64(f);
       resultBox.appendChild(el("div", "oo-kv", `已选择文件：${f.name}，请点击「1. 预演校验」。`));
     });
@@ -404,6 +423,7 @@ export function mountTableExportImportBar(ctx, hostEl, card, { requeryTable }) {
         if (lastPreviewOk) commitBtn.className = "oo-btn oo-btn-primary oo-btn-xs";
       } else if (rep.committed) {
         commitBtn.disabled = true;
+        if (ctx.state) ingestRoleDashboardMeta(ctx.state, parsed);
         if (typeof setBanner === "function") setBanner(`批量导入完成：成功写入 ${rep.succeeded} 条记录`, false);
         if (typeof requeryTable === "function") requeryTable({ offset: 0 });
       }
@@ -412,7 +432,7 @@ export function mountTableExportImportBar(ctx, hostEl, card, { requeryTable }) {
     previewBtn.addEventListener("click", () => runImport(true));
     commitBtn.addEventListener("click", () => runImport(false));
     if (createOps.length > 1) ctrlRow.appendChild(actSel);
-    ctrlRow.append(fileInp, previewBtn, commitBtn);
+    ctrlRow.append(filePickerWrap, previewBtn, commitBtn);
     importDrawer.append(head, ctrlRow, resultBox);
 
     impBtn.addEventListener("click", () => {

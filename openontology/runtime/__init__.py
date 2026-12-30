@@ -41,7 +41,14 @@ from .counter_chat import (
     has_configured_counter_llm,
     set_counter_default_mode,
 )
-from .attachments import AttachmentStore, StoredAttachment, sanitize_filename, sniff_verified_mime
+from .attachments import (
+    AttachmentStore,
+    BlobBackend,
+    LocalDiskBlobBackend,
+    StoredAttachment,
+    sanitize_filename,
+    sniff_verified_mime,
+)
 from .bindings import (
     ObjectWorldInstance,
     OntologyWorldInstance,
@@ -89,7 +96,9 @@ from .migrations import (
     BackupRecord,
     MigrationPlan,
     apply_safe_schema_migration,
+    backup_postgres_db,
     backup_sqlite_db,
+    list_postgres_backups,
     list_schema_migrations,
     list_sqlite_backups,
     plan_schema_migration,

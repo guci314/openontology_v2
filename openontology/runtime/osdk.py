@@ -219,6 +219,7 @@ class ObjectSet(Generic[TEntity]):
             actor=self._sdk.actor,
             rls_unscoped=self._sdk._runtime._is_rls_unscoped(self._sdk.actor),
             entities=self._sdk._runtime.ontology.entities,
+            dialect_name=self._sdk._runtime.engine.dialect.name,
         )
 
     def _needs_work_item_rls_filter(self) -> bool:
@@ -237,6 +238,7 @@ class ObjectSet(Generic[TEntity]):
                 actor=self._sdk.actor,
                 rls_unscoped=self._sdk._runtime._is_rls_unscoped(self._sdk.actor),
                 entities=self._sdk._runtime.ontology.entities,
+                dialect_name=self._sdk._runtime.engine.dialect.name,
             )
             with self._sdk._runtime._session_factory() as session:
                 rows = [

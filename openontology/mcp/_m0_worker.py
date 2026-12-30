@@ -283,7 +283,10 @@ class M0SessionWorker:
             else:
                 self.actor_external_identity = ""
                 actor_id = raw_aid or f"m0:{role}"
-                if role != "admin" and role in self.runtime.ontology.roles:
+                init_actor_disp = str(init_cfg.get("actor_display_name") or "").strip()
+                if init_actor_disp:
+                    self.actor_display_name = init_actor_disp
+                elif role != "admin" and role in self.runtime.ontology.roles:
                     self.actor_display_name = self._display_label_from_doc(self.runtime.ontology.roles[role].description, role)
                 if role != "admin":
                     try:
@@ -321,9 +324,23 @@ class M0SessionWorker:
 
     def _card_actor(self) -> CardActor:
         rls_labels: dict[str, str] = {}
+        rls_value_labels: dict[str, str] = {}
         if self.actor.rls_tags:
             flat_fl = self._all_flat_field_labels()
-            for k in self.actor.rls_tags:
+            for k, v in self.actor.rls_tags.items():
+                for pass_rls_only in (True, False):
+                    found_val_lbl = ""
+                    for ecls in self.runtime.ontology.entities.values():
+                        if pass_rls_only and k not in getattr(ecls, "__oo_rls__", ()):
+                            continue
+                        fmeta = getattr(ecls, "__oo_fields__", {}).get(k)
+                        ch_map = getattr(fmeta, "choice_labels", None) if fmeta is not None else None
+                        if isinstance(ch_map, Mapping) and str(v) in ch_map and str(ch_map[str(v)]).strip():
+                            found_val_lbl = str(ch_map[str(v)]).strip()
+                            break
+                    if found_val_lbl:
+                        rls_value_labels[k] = found_val_lbl
+                        break
                 if k in flat_fl and flat_fl[k]:
                     rls_labels[k] = flat_fl[k]
                     continue
@@ -351,6 +368,7 @@ class M0SessionWorker:
             actor_type="agent" if self.actor_type == "agent" else "human",
             rls_tags=dict(self.actor.rls_tags),
             rls_labels=rls_labels,
+            rls_value_labels=rls_value_labels,
         )
 
     def _actor_labels_map(self) -> dict[str, str]:

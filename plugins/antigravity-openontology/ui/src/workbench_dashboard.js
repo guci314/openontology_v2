@@ -535,7 +535,20 @@ export function renderSituationHome(
   // Fallback compact header when host hides session bar (e.g., standalone embedded role card)
   if (state.hideSessionBar || !Array.isArray(state.sessions) || state.sessions.length === 0) {
     const miniHead = el("div", "oo-wb-mini-head");
-    miniHead.appendChild(el("strong", "", `${d.world_display_name || p.ontology_label || card.ontology} · ${(p.role && p.role.display_name) || card.title}`));
+    const miniLeft = el("div", "oo-actions oo-actions-inline");
+    miniLeft.appendChild(
+      el("strong", "", `${d.world_display_name || p.ontology_label || card.ontology} · ${(p.role && p.role.display_name) || card.title}`)
+    );
+    const actorObj = card.actor || {};
+    if (actorObj.rls_tags && Object.keys(actorObj.rls_tags).length > 0) {
+      const rlMap = actorObj.rls_labels && typeof actorObj.rls_labels === "object" ? actorObj.rls_labels : {};
+      const rvlMap = actorObj.rls_value_labels && typeof actorObj.rls_value_labels === "object" ? actorObj.rls_value_labels : {};
+      const scopeTxt = Object.entries(actorObj.rls_tags)
+        .map(([k, v]) => `${formatFieldLabel(k, rlMap[k] || "")}：${rvlMap[k] || formatStatus(v)}`)
+        .join("，");
+      miniLeft.appendChild(el("span", "oo-badge", `数据范围：${scopeTxt}`));
+    }
+    miniHead.appendChild(miniLeft);
     const mActs = el("div", "oo-actions oo-actions-inline");
     if (Array.isArray(p.role && p.role.sops) && p.role.sops.length > 0) {
       const sopBtn = el("button", "oo-btn oo-btn-sm", state._sopDrawerOpen ? "收起指引" : "? 岗位指引");

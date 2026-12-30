@@ -190,6 +190,10 @@ class OntologyRuntime:
             engine_kwargs["connect_args"] = {"check_same_thread": False}
             if not self._is_file_sqlite:
                 engine_kwargs["poolclass"] = StaticPool
+        else:
+            engine_kwargs["pool_pre_ping"] = True
+            engine_kwargs["pool_size"] = int(os.environ.get("OO_DB_POOL_SIZE", "10") or "10")
+            engine_kwargs["max_overflow"] = int(os.environ.get("OO_DB_MAX_OVERFLOW", "20") or "20")
         self.engine: Engine = create_engine(db_url, **engine_kwargs)
         if url_obj.drivername.startswith("sqlite"):
             is_file_sq = self._is_file_sqlite
@@ -777,26 +781,42 @@ class OntologyRuntime:
         backup_dir: Path | str | None = None,
         keep_last: int | None = None,
     ) -> BackupRecord:
-        """Create an ACID-consistent online SQLite backup (verified via PRAGMA integrity_check)."""
+        """Create an ACID-consistent online backup (SQLite online backup or PostgreSQL pg_dump)."""
+        keep = self._backup_keep_last if keep_last is None else keep_last
         db_file = resolve_sqlite_file_path(self.db_url)
-        if db_file is None:
-            raise GovernanceViolationError(
-                "Online SQLite backup requires a file-backed sqlite:/// database URL",
-                code="BACKUP_NOT_FILE_SQLITE",
+        if db_file is not None:
+            return backup_sqlite_db(
+                db_file,
+                backup_dir=backup_dir,
+                reason=reason,
+                keep_last=keep,
             )
-        return backup_sqlite_db(
-            db_file,
-            backup_dir=backup_dir,
-            reason=reason,
-            keep_last=self._backup_keep_last if keep_last is None else keep_last,
+        if self.engine.dialect.name == "postgresql":
+            from .migrations import backup_postgres_db
+
+            eff_dir = backup_dir or os.environ.get("OO_BACKUP_DIR") or (Path.cwd() / ".backups")
+            return backup_postgres_db(
+                self.db_url,
+                backup_dir=eff_dir,
+                reason=reason,
+                keep_last=keep,
+            )
+        raise GovernanceViolationError(
+            "Online backup requires a file-backed sqlite:/// or postgresql:// database URL",
+            code="BACKUP_UNSUPPORTED_DIALECT",
         )
 
     def list_backups(self, *, backup_dir: Path | str | None = None) -> list[BackupRecord]:
-        """List verified backup snapshots for this runtime's SQLite database."""
+        """List verified backup snapshots for this runtime's database (SQLite or PostgreSQL)."""
         db_file = resolve_sqlite_file_path(self.db_url)
-        if db_file is None:
-            return []
-        return list_sqlite_backups(db_file, backup_dir=backup_dir)
+        if db_file is not None:
+            return list_sqlite_backups(db_file, backup_dir=backup_dir)
+        if self.engine.dialect.name == "postgresql":
+            from .migrations import list_postgres_backups
+
+            eff_dir = backup_dir or os.environ.get("OO_BACKUP_DIR") or (Path.cwd() / ".backups")
+            return list_postgres_backups(self.db_url, backup_dir=eff_dir)
+        return []
 
     def list_tables(self) -> list[str]:
         return sorted(sa_inspect(self.engine).get_table_names())

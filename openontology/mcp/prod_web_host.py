@@ -28,9 +28,8 @@ import html
 import json
 import os
 import secrets
-import sqlite3
 import threading
-import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http.cookies import SimpleCookie
@@ -39,8 +38,35 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, quote, urlparse
 
+from sqlalchemy import (
+    Column,
+    Float,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    create_engine,
+    delete,
+    event as sa_event,
+    func,
+    select,
+    text,
+    update,
+)
+from sqlalchemy.engine import Engine
+from sqlalchemy.engine.url import make_url
+from sqlalchemy.exc import IntegrityError as SAIntegrityError
+
 from ..runtime.attachments import INLINE_SAFE_MIME_TYPES
-from ..runtime.migrations import backup_sqlite_db, list_sqlite_backups
+from ..runtime.migrations import (
+    backup_postgres_db,
+    backup_sqlite_db,
+    list_postgres_backups,
+    list_sqlite_backups,
+    resolve_sqlite_file_path,
+)
 from .m0_tools import M0_APP_URI, create_m0_mcp_server
 
 _SESSION_COOKIE_NAME = "oo_session"
@@ -151,70 +177,131 @@ def _token_digest(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+def _normalize_db_url(path_or_url: Path | str) -> str:
+    raw = str(path_or_url).strip()
+    if "://" in raw:
+        return raw
+    p = Path(raw).expanduser().resolve()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return f"sqlite:///{p}"
+
+
 class UserAuthStore:
-    """SQLite WAL-backed user credential, session token, and login rate-limit store."""
+    """Multi-backend (SQLite WAL / PostgreSQL) user credential, session token, and distributed login rate-limit store.
+
+    Safe for multi-process / multi-node horizontal scaling behind a load balancer when backed by PostgreSQL:
+    all users, active sessions, per-node worker ownership mappings, and brute-force rate-limit buckets are
+    persisted in the shared database with zero in-process-only auth state.
+    """
 
     def __init__(
         self,
         db_path: Path | str,
         *,
+        db_url: str | None = None,
         session_ttl_seconds: int = 12 * 3600,
         max_login_failures: int = 5,
         lockout_window_seconds: int = 300,
     ) -> None:
-        self.db_path = Path(db_path).expanduser().resolve()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.db_url = _normalize_db_url(db_url if db_url else db_path)
+        sq_file = resolve_sqlite_file_path(self.db_url)
+        self.db_path: Path | None = sq_file
+        if sq_file is not None:
+            sq_file.parent.mkdir(parents=True, exist_ok=True)
         self.session_ttl_seconds = max(60, int(session_ttl_seconds))
         self.max_login_failures = max(2, int(max_login_failures))
         self.lockout_window_seconds = max(10, int(lockout_window_seconds))
         self._lock = threading.RLock()
-        self._failed_attempts: dict[tuple[str, str], list[float]] = {}
+
+        url_obj = make_url(self.db_url)
+        eng_kwargs: dict[str, Any] = {"future": True}
+        if url_obj.drivername.startswith("sqlite"):
+            eng_kwargs["connect_args"] = {"check_same_thread": False}
+        else:
+            eng_kwargs["pool_pre_ping"] = True
+            eng_kwargs["pool_size"] = 8
+            eng_kwargs["max_overflow"] = 16
+        self._engine: Engine = create_engine(self.db_url, **eng_kwargs)
+        if url_obj.drivername.startswith("sqlite"):
+            @sa_event.listens_for(self._engine, "connect")
+            def _cfg_sq(dbapi_conn: Any, _rec: Any) -> None:
+                cur = dbapi_conn.cursor()
+                try:
+                    cur.execute("PRAGMA journal_mode=WAL")
+                    cur.execute("PRAGMA busy_timeout=5000")
+                finally:
+                    cur.close()
+
+        self._meta = MetaData()
+        self._users_tbl = Table(
+            "oo_web_users",
+            self._meta,
+            Column("username", String(128), primary_key=True),
+            Column("display_name", String(256), nullable=False),
+            Column("password_hash", Text, nullable=False),
+            Column("actor_id", String(256), nullable=False),
+            Column("role", String(128), nullable=False),
+            Column("rls_tags_json", Text, nullable=False, default="{}"),
+            Column("surface", String(32), nullable=False, default="role"),
+            Column("active", Integer, nullable=False, default=1),
+            Column("is_admin", Integer, nullable=False, default=0),
+            Column("created_at", String(64), nullable=False),
+            Column("updated_at", String(64), nullable=False),
+        )
+        self._sessions_tbl = Table(
+            "oo_web_sessions",
+            self._meta,
+            Column("token_hash", String(128), primary_key=True),
+            Column("username", String(128), nullable=False),
+            Column("csrf_token", String(128), nullable=False),
+            Column("m0_session_id", String(128), nullable=False, default=""),
+            Column("created_at", String(64), nullable=False),
+            Column("expires_at", String(64), nullable=False),
+            Column("last_seen_at", String(64), nullable=False),
+            Column("revoked", Integer, nullable=False, default=0),
+            Index("ix_oo_web_sessions_user", "username"),
+        )
+        self._workers_tbl = Table(
+            "oo_web_session_workers",
+            self._meta,
+            Column("m0_session_id", String(128), primary_key=True),
+            Column("token_hash", String(128), nullable=False),
+            Column("node_id", String(128), nullable=False),
+            Column("created_at", String(64), nullable=False),
+            Index("ix_oo_web_workers_tok", "token_hash"),
+        )
+        self._attempts_tbl = Table(
+            "oo_web_login_attempts",
+            self._meta,
+            Column("attempt_id", String(64), primary_key=True),
+            Column("rate_key", String(256), nullable=False),
+            Column("attempted_ts", Float, nullable=False),
+            Index("ix_oo_web_login_attempts_key", "rate_key", "attempted_ts"),
+        )
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        return conn
+    def close(self) -> None:
+        self._engine.dispose()
+
+    def ping(self) -> bool:
+        try:
+            with self._engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            return True
+        except Exception:
+            return False
 
     def _init_db(self) -> None:
-        with self._lock, self._connect() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS oo_web_users (
-                    username TEXT PRIMARY KEY,
-                    display_name TEXT NOT NULL,
-                    password_hash TEXT NOT NULL,
-                    actor_id TEXT NOT NULL,
-                    role TEXT NOT NULL,
-                    rls_tags_json TEXT NOT NULL DEFAULT '{}',
-                    surface TEXT NOT NULL DEFAULT 'role',
-                    active INTEGER NOT NULL DEFAULT 1,
-                    is_admin INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS oo_web_sessions (
-                    token_hash TEXT PRIMARY KEY,
-                    username TEXT NOT NULL,
-                    csrf_token TEXT NOT NULL,
-                    m0_session_id TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    last_seen_at TEXT NOT NULL,
-                    revoked INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE INDEX IF NOT EXISTS ix_oo_web_sessions_user ON oo_web_sessions (username);
-                """
-            )
-            try:
-                os.chmod(self.db_path, 0o600)
-            except OSError:
-                pass
+        with self._lock:
+            self._meta.create_all(self._engine)
+            if self.db_path is not None and self.db_path.is_file():
+                try:
+                    os.chmod(self.db_path, 0o600)
+                except OSError:
+                    pass
 
     @staticmethod
-    def _row_to_user(row: sqlite3.Row) -> WebUserRecord:
+    def _row_to_user(row: Mapping[str, Any]) -> WebUserRecord:
         rls_raw = json.loads(row["rls_tags_json"]) if row["rls_tags_json"] else {}
         return WebUserRecord(
             username=str(row["username"]),
@@ -255,99 +342,112 @@ class UserAuthStore:
         eff_disp = str(display_name or uname).strip()
         pwd_hash = hash_password(password)
         rls_clean = {str(k): str(v) for k, v in (rls_tags or {}).items() if v is not None and str(v) != ""}
+        rls_json = json.dumps(rls_clean, ensure_ascii=False, sort_keys=True)
         now = datetime.now(timezone.utc).isoformat()
-        with self._lock, self._connect() as conn:
-            if upsert:
+        with self._lock, self._engine.begin() as conn:
+            existing = conn.execute(
+                select(self._users_tbl.c.username).where(self._users_tbl.c.username == uname)
+            ).first()
+            if existing is not None:
+                if not upsert:
+                    raise ValueError(f"用户 {uname!r} 已存在")
                 conn.execute(
-                    """
-                    INSERT INTO oo_web_users
-                        (username, display_name, password_hash, actor_id, role, rls_tags_json, surface, active, is_admin, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-                    ON CONFLICT(username) DO UPDATE SET
-                        display_name=excluded.display_name,
-                        password_hash=excluded.password_hash,
-                        actor_id=excluded.actor_id,
-                        role=excluded.role,
-                        rls_tags_json=excluded.rls_tags_json,
-                        surface=excluded.surface,
+                    update(self._users_tbl)
+                    .where(self._users_tbl.c.username == uname)
+                    .values(
+                        display_name=eff_disp,
+                        password_hash=pwd_hash,
+                        actor_id=eff_actor_id,
+                        role=eff_role,
+                        rls_tags_json=rls_json,
+                        surface=eff_surface,
                         active=1,
-                        is_admin=excluded.is_admin,
-                        updated_at=excluded.updated_at
-                    """,
-                    (
-                        uname,
-                        eff_disp,
-                        pwd_hash,
-                        eff_actor_id,
-                        eff_role,
-                        json.dumps(rls_clean, ensure_ascii=False, sort_keys=True),
-                        eff_surface,
-                        1 if is_admin else 0,
-                        now,
-                        now,
-                    ),
+                        is_admin=1 if is_admin else 0,
+                        updated_at=now,
+                    )
                 )
             else:
                 try:
                     conn.execute(
-                        """
-                        INSERT INTO oo_web_users
-                            (username, display_name, password_hash, actor_id, role, rls_tags_json, surface, active, is_admin, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-                        """,
-                        (
-                            uname,
-                            eff_disp,
-                            pwd_hash,
-                            eff_actor_id,
-                            eff_role,
-                            json.dumps(rls_clean, ensure_ascii=False, sort_keys=True),
-                            eff_surface,
-                            1 if is_admin else 0,
-                            now,
-                            now,
-                        ),
+                        self._users_tbl.insert().values(
+                            username=uname,
+                            display_name=eff_disp,
+                            password_hash=pwd_hash,
+                            actor_id=eff_actor_id,
+                            role=eff_role,
+                            rls_tags_json=rls_json,
+                            surface=eff_surface,
+                            active=1,
+                            is_admin=1 if is_admin else 0,
+                            created_at=now,
+                            updated_at=now,
+                        )
                     )
-                except sqlite3.IntegrityError as exc:
+                except SAIntegrityError as exc:
                     raise ValueError(f"用户 {uname!r} 已存在") from exc
-            row = conn.execute("SELECT * FROM oo_web_users WHERE username = ?", (uname,)).fetchone()
+            row = conn.execute(select(self._users_tbl).where(self._users_tbl.c.username == uname)).mappings().first()
             assert row is not None
             return self._row_to_user(row)
 
     def get_user(self, username: str) -> WebUserRecord | None:
-        with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT * FROM oo_web_users WHERE username = ?", (str(username).strip(),)).fetchone()
+        with self._engine.connect() as conn:
+            row = (
+                conn.execute(select(self._users_tbl).where(self._users_tbl.c.username == str(username).strip()))
+                .mappings()
+                .first()
+            )
             return self._row_to_user(row) if row is not None else None
 
     def list_users(self) -> list[WebUserRecord]:
-        with self._lock, self._connect() as conn:
-            rows = conn.execute("SELECT * FROM oo_web_users ORDER BY username ASC").fetchall()
+        with self._engine.connect() as conn:
+            rows = conn.execute(select(self._users_tbl).order_by(self._users_tbl.c.username.asc())).mappings().all()
             return [self._row_to_user(r) for r in rows]
 
     def count_users(self) -> int:
-        with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT COUNT(*) FROM oo_web_users WHERE active = 1").fetchone()
-            return int(row[0] or 0) if row else 0
+        with self._engine.connect() as conn:
+            val = conn.execute(
+                select(func.count()).select_from(self._users_tbl).where(self._users_tbl.c.active == 1)
+            ).scalar()
+            return int(val or 0)
 
     def set_user_active(self, username: str, active: bool) -> list[str]:
-        """Enable or disable a user; disabling revokes all active sessions and returns their M0 session IDs."""
+        """Enable or disable a user; disabling revokes all active sessions across all nodes."""
         uname = str(username).strip()
         now = datetime.now(timezone.utc).isoformat()
-        with self._lock, self._connect() as conn:
-            cur = conn.execute(
-                "UPDATE oo_web_users SET active = ?, updated_at = ? WHERE username = ?",
-                (1 if active else 0, now, uname),
+        with self._lock, self._engine.begin() as conn:
+            res = conn.execute(
+                update(self._users_tbl)
+                .where(self._users_tbl.c.username == uname)
+                .values(active=1 if active else 0, updated_at=now)
             )
-            if cur.rowcount == 0:
+            if res.rowcount == 0:
                 raise AuthError("USER_NOT_FOUND", f"用户 {uname!r} 不存在", status_code=404)
             revoked_m0: list[str] = []
             if not active:
-                rows = conn.execute(
-                    "SELECT m0_session_id FROM oo_web_sessions WHERE username = ? AND revoked = 0",
-                    (uname,),
-                ).fetchall()
-                revoked_m0 = [str(r["m0_session_id"]) for r in rows if r["m0_session_id"]]
-                conn.execute("UPDATE oo_web_sessions SET revoked = 1 WHERE username = ?", (uname,))
+                sess_rows = (
+                    conn.execute(
+                        select(self._sessions_tbl.c.token_hash, self._sessions_tbl.c.m0_session_id).where(
+                            self._sessions_tbl.c.username == uname,
+                            self._sessions_tbl.c.revoked == 0,
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+                tok_hashes = [str(r["token_hash"]) for r in sess_rows]
+                revoked_set = {str(r["m0_session_id"]) for r in sess_rows if r["m0_session_id"]}
+                if tok_hashes:
+                    w_rows = conn.execute(
+                        select(self._workers_tbl.c.m0_session_id).where(
+                            self._workers_tbl.c.token_hash.in_(tok_hashes)
+                        )
+                    ).scalars().all()
+                    revoked_set.update(str(s) for s in w_rows if s)
+                    conn.execute(delete(self._workers_tbl).where(self._workers_tbl.c.token_hash.in_(tok_hashes)))
+                revoked_m0 = sorted(revoked_set)
+                conn.execute(
+                    update(self._sessions_tbl).where(self._sessions_tbl.c.username == uname).values(revoked=1)
+                )
             return revoked_m0
 
     def change_password(
@@ -359,29 +459,47 @@ class UserAuthStore:
         keep_token_hash: str | None = None,
     ) -> None:
         uname = str(username).strip()
-        with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT * FROM oo_web_users WHERE username = ?", (uname,)).fetchone()
+        with self._lock, self._engine.begin() as conn:
+            row = conn.execute(select(self._users_tbl).where(self._users_tbl.c.username == uname)).mappings().first()
             if row is None or not verify_password(old_password, str(row["password_hash"])):
                 raise AuthError("INVALID_CREDENTIALS", "原密码不正确", status_code=401)
             new_hash = hash_password(new_password)
             now = datetime.now(timezone.utc).isoformat()
             conn.execute(
-                "UPDATE oo_web_users SET password_hash = ?, updated_at = ? WHERE username = ?",
-                (new_hash, now, uname),
+                update(self._users_tbl)
+                .where(self._users_tbl.c.username == uname)
+                .values(password_hash=new_hash, updated_at=now)
             )
             if keep_token_hash:
                 conn.execute(
-                    "UPDATE oo_web_sessions SET revoked = 1 WHERE username = ? AND token_hash != ?",
-                    (uname, keep_token_hash),
+                    update(self._sessions_tbl)
+                    .where(self._sessions_tbl.c.username == uname, self._sessions_tbl.c.token_hash != keep_token_hash)
+                    .values(revoked=1)
                 )
             else:
-                conn.execute("UPDATE oo_web_sessions SET revoked = 1 WHERE username = ?", (uname,))
+                conn.execute(
+                    update(self._sessions_tbl).where(self._sessions_tbl.c.username == uname).values(revoked=1)
+                )
 
-    def _check_rate_limit(self, key: tuple[str, str], now_mono: float) -> None:
-        hist = [ts for ts in self._failed_attempts.get(key, ()) if now_mono - ts <= self.lockout_window_seconds]
-        self._failed_attempts[key] = hist
-        if len(hist) >= self.max_login_failures:
-            wait_s = max(1, int(self.lockout_window_seconds - (now_mono - hist[0])))
+    def _check_rate_limit_conn(self, conn: Any, rate_key: str, now_ts: float) -> None:
+        cutoff = now_ts - float(self.lockout_window_seconds)
+        conn.execute(
+            delete(self._attempts_tbl).where(
+                self._attempts_tbl.c.rate_key == rate_key,
+                self._attempts_tbl.c.attempted_ts < cutoff,
+            )
+        )
+        rows = (
+            conn.execute(
+                select(self._attempts_tbl.c.attempted_ts)
+                .where(self._attempts_tbl.c.rate_key == rate_key)
+                .order_by(self._attempts_tbl.c.attempted_ts.asc())
+            )
+            .scalars()
+            .all()
+        )
+        if len(rows) >= self.max_login_failures:
+            wait_s = max(1, int(self.lockout_window_seconds - (now_ts - float(rows[0]))))
             raise AuthError(
                 "RATE_LIMITED",
                 f"登录失败次数过多，请 {wait_s} 秒后再试",
@@ -396,64 +514,118 @@ class UserAuthStore:
         client_ip: str = "127.0.0.1",
     ) -> tuple[WebUserRecord, str, str]:
         uname = str(username or "").strip()
-        rl_key = (uname.lower(), str(client_ip or "127.0.0.1"))
-        now_mono = time.monotonic()
+        rate_key = f"{uname.lower()}|{str(client_ip or '127.0.0.1')}"
+        now_dt = datetime.now(timezone.utc)
+        now_ts = now_dt.timestamp()
         with self._lock:
-            self._check_rate_limit(rl_key, now_mono)
-            with self._connect() as conn:
-                row = conn.execute("SELECT * FROM oo_web_users WHERE username = ?", (uname,)).fetchone()
+            with self._engine.begin() as conn:
+                self._check_rate_limit_conn(conn, rate_key, now_ts)
+                row = conn.execute(select(self._users_tbl).where(self._users_tbl.c.username == uname)).mappings().first()
                 if row is None or not verify_password(password, str(row["password_hash"])):
-                    self._failed_attempts.setdefault(rl_key, []).append(now_mono)
-                    raise AuthError("INVALID_CREDENTIALS", "用户名或密码错误", status_code=401)
-                if not bool(row["active"]):
-                    raise AuthError("USER_DISABLED", "该账号已停用，请联系管理员", status_code=403)
-                self._failed_attempts.pop(rl_key, None)
-                user = self._row_to_user(row)
-                raw_token = secrets.token_urlsafe(32)
-                csrf_token = secrets.token_urlsafe(24)
-                now_dt = datetime.now(timezone.utc)
-                exp_dt = now_dt + timedelta(seconds=self.session_ttl_seconds)
-                conn.execute(
-                    """
-                    INSERT INTO oo_web_sessions
-                        (token_hash, username, csrf_token, m0_session_id, created_at, expires_at, last_seen_at, revoked)
-                    VALUES (?, ?, ?, '', ?, ?, ?, 0)
-                    """,
-                    (
-                        _token_digest(raw_token),
-                        user.username,
-                        csrf_token,
-                        now_dt.isoformat(),
-                        exp_dt.isoformat(),
-                        now_dt.isoformat(),
-                    ),
-                )
-                return user, raw_token, csrf_token
+                    conn.execute(
+                        self._attempts_tbl.insert().values(
+                            attempt_id=uuid.uuid4().hex,
+                            rate_key=rate_key,
+                            attempted_ts=now_ts,
+                        )
+                    )
+                    auth_fail: AuthError | None = AuthError("INVALID_CREDENTIALS", "用户名或密码错误", status_code=401)
+                elif not bool(row["active"]):
+                    auth_fail = AuthError("USER_DISABLED", "该账号已停用，请联系管理员", status_code=403)
+                else:
+                    auth_fail = None
+                    conn.execute(delete(self._attempts_tbl).where(self._attempts_tbl.c.rate_key == rate_key))
+                    user = self._row_to_user(row)
+                    raw_token = secrets.token_urlsafe(32)
+                    csrf_token = secrets.token_urlsafe(24)
+                    exp_dt = now_dt + timedelta(seconds=self.session_ttl_seconds)
+                    conn.execute(
+                        self._sessions_tbl.insert().values(
+                            token_hash=_token_digest(raw_token),
+                            username=user.username,
+                            csrf_token=csrf_token,
+                            m0_session_id="",
+                            created_at=now_dt.isoformat(),
+                            expires_at=exp_dt.isoformat(),
+                            last_seen_at=now_dt.isoformat(),
+                            revoked=0,
+                        )
+                    )
+                    return user, raw_token, csrf_token
+            assert auth_fail is not None
+            raise auth_fail
 
-    def bind_m0_session(self, raw_token: str, m0_session_id: str) -> None:
+    def bind_m0_session(self, raw_token: str, m0_session_id: str, *, node_id: str = "default") -> None:
         th = _token_digest(raw_token)
-        with self._lock, self._connect() as conn:
+        sid = str(m0_session_id)
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._engine.begin() as conn:
             conn.execute(
-                "UPDATE oo_web_sessions SET m0_session_id = ? WHERE token_hash = ?",
-                (str(m0_session_id), th),
+                update(self._sessions_tbl).where(self._sessions_tbl.c.token_hash == th).values(m0_session_id=sid)
             )
+            exists_w = conn.execute(
+                select(self._workers_tbl.c.m0_session_id).where(self._workers_tbl.c.m0_session_id == sid)
+            ).first()
+            if exists_w is None:
+                conn.execute(
+                    self._workers_tbl.insert().values(
+                        m0_session_id=sid,
+                        token_hash=th,
+                        node_id=str(node_id),
+                        created_at=now,
+                    )
+                )
+
+    def owns_m0_session(self, token_hash: str, m0_session_id: str) -> bool:
+        """Check whether ``m0_session_id`` was issued to this authenticated session (on this OR a peer replica)."""
+        sid = str(m0_session_id or "").strip()
+        if not sid:
+            return False
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                select(self._workers_tbl.c.token_hash).where(self._workers_tbl.c.m0_session_id == sid)
+            ).first()
+            if row is not None:
+                return hmac.compare_digest(str(row[0]), str(token_hash))
+            srow = conn.execute(
+                select(self._sessions_tbl.c.token_hash).where(self._sessions_tbl.c.m0_session_id == sid)
+            ).first()
+            return bool(srow is not None and hmac.compare_digest(str(srow[0]), str(token_hash)))
 
     def verify_session(self, raw_token: str | None) -> AuthenticatedSession | None:
         if not raw_token:
             return None
         th = _token_digest(raw_token)
         now_dt = datetime.now(timezone.utc)
-        with self._lock, self._connect() as conn:
-            row = conn.execute(
-                """
-                SELECT s.*, u.display_name, u.actor_id, u.role, u.rls_tags_json, u.surface, u.active, u.is_admin,
-                       u.created_at AS u_created_at, u.updated_at AS u_updated_at
-                FROM oo_web_sessions s
-                JOIN oo_web_users u ON u.username = s.username
-                WHERE s.token_hash = ?
-                """,
-                (th,),
-            ).fetchone()
+        with self._engine.begin() as conn:
+            j = self._sessions_tbl.join(
+                self._users_tbl, self._users_tbl.c.username == self._sessions_tbl.c.username
+            )
+            row = (
+                conn.execute(
+                    select(
+                        self._sessions_tbl.c.token_hash,
+                        self._sessions_tbl.c.username,
+                        self._sessions_tbl.c.csrf_token,
+                        self._sessions_tbl.c.m0_session_id,
+                        self._sessions_tbl.c.expires_at,
+                        self._sessions_tbl.c.revoked,
+                        self._users_tbl.c.display_name,
+                        self._users_tbl.c.actor_id,
+                        self._users_tbl.c.role,
+                        self._users_tbl.c.rls_tags_json,
+                        self._users_tbl.c.surface,
+                        self._users_tbl.c.active,
+                        self._users_tbl.c.is_admin,
+                        self._users_tbl.c.created_at.label("u_created_at"),
+                        self._users_tbl.c.updated_at.label("u_updated_at"),
+                    )
+                    .select_from(j)
+                    .where(self._sessions_tbl.c.token_hash == th)
+                )
+                .mappings()
+                .first()
+            )
             if row is None or bool(row["revoked"]) or not bool(row["active"]):
                 return None
             try:
@@ -463,11 +635,14 @@ class UserAuthStore:
             except Exception:
                 return None
             if now_dt >= exp_dt:
-                conn.execute("UPDATE oo_web_sessions SET revoked = 1 WHERE token_hash = ?", (th,))
+                conn.execute(
+                    update(self._sessions_tbl).where(self._sessions_tbl.c.token_hash == th).values(revoked=1)
+                )
                 return None
             conn.execute(
-                "UPDATE oo_web_sessions SET last_seen_at = ? WHERE token_hash = ?",
-                (now_dt.isoformat(), th),
+                update(self._sessions_tbl)
+                .where(self._sessions_tbl.c.token_hash == th)
+                .values(last_seen_at=now_dt.isoformat())
             )
             rls_raw = json.loads(row["rls_tags_json"]) if row["rls_tags_json"] else {}
             user = WebUserRecord(
@@ -494,9 +669,16 @@ class UserAuthStore:
         if not raw_token:
             return ""
         th = _token_digest(raw_token)
-        with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT m0_session_id FROM oo_web_sessions WHERE token_hash = ?", (th,)).fetchone()
-            conn.execute("UPDATE oo_web_sessions SET revoked = 1 WHERE token_hash = ?", (th,))
+        with self._lock, self._engine.begin() as conn:
+            row = (
+                conn.execute(
+                    select(self._sessions_tbl.c.m0_session_id).where(self._sessions_tbl.c.token_hash == th)
+                )
+                .mappings()
+                .first()
+            )
+            conn.execute(update(self._sessions_tbl).where(self._sessions_tbl.c.token_hash == th).values(revoked=1))
+            conn.execute(delete(self._workers_tbl).where(self._workers_tbl.c.token_hash == th))
             return str(row["m0_session_id"] or "") if row else ""
 
 
@@ -746,9 +928,14 @@ def _safe_script_json(obj: Any) -> str:
 def create_production_web_server(
     runtime_module: str,
     *,
-    db_path: Path | str,
+    db_path: Path | str | None = None,
+    db_url: str | None = None,
     auth_db_path: Path | str | None = None,
+    auth_db_url: str | None = None,
     work_dir: Path | str | None = None,
+    attachments_dir: Path | str | None = None,
+    backup_dir: Path | str | None = None,
+    node_id: str | None = None,
     host: str = "127.0.0.1",
     port: int = 8080,
     site_title: str = "OpenOntology 业务工作台",
@@ -760,58 +947,129 @@ def create_production_web_server(
     max_live_workers: int = 32,
     extra_routes: Mapping[str, Callable[..., bool]] | None = None,
 ) -> tuple[ThreadingHTTPServer, Any, UserAuthStore]:
-    """Create a production multi-user authenticated concurrent HTTP server for an ontology runtime."""
-    eff_db = Path(db_path).expanduser().resolve()
-    eff_db.parent.mkdir(parents=True, exist_ok=True)
-    eff_work = Path(work_dir).expanduser().resolve() if work_dir else (eff_db.parent / ".prod_web")
+    """Create a production multi-user authenticated concurrent HTTP server for an ontology runtime.
+
+    Supports BOTH single-node SQLite WAL (`db_path=...`) AND stateless multi-node PostgreSQL
+    deployments (`db_url="postgresql+psycopg://..."`, `auth_db_url="postgresql+psycopg://..."`,
+    shared `attachments_dir`, and DB-backed sessions + distributed login throttling).
+    """
+    if not db_url and not db_path:
+        raise ValueError("create_production_web_server requires either db_path or db_url")
+    eff_db_url = _normalize_db_url(db_url if db_url else db_path)  # type: ignore[arg-type]
+    eff_sqlite_file = resolve_sqlite_file_path(eff_db_url)
+    eff_node_id = str(node_id or f"node-{uuid.uuid4().hex[:8]}").strip()
+
+    if work_dir:
+        eff_work = Path(work_dir).expanduser().resolve()
+    elif eff_sqlite_file is not None:
+        eff_work = eff_sqlite_file.parent / ".prod_web"
+    else:
+        eff_work = (Path.cwd() / ".prod_web" / eff_node_id).resolve()
     eff_work.mkdir(parents=True, exist_ok=True)
-    eff_auth_db = Path(auth_db_path).expanduser().resolve() if auth_db_path else (eff_work / "users_auth.sqlite3")
 
-    if auto_backup and eff_db.is_file() and eff_db.stat().st_size > 0:
-        backup_sqlite_db(eff_db, reason="prod_startup", keep_last=backup_keep_last)
+    eff_db: Path = eff_sqlite_file if eff_sqlite_file is not None else (eff_work / "remote_db.ref")
+    if eff_sqlite_file is not None:
+        eff_sqlite_file.parent.mkdir(parents=True, exist_ok=True)
 
-    auth_store = UserAuthStore(eff_auth_db)
+    if auth_db_url:
+        eff_auth_url = _normalize_db_url(auth_db_url)
+    elif auth_db_path:
+        eff_auth_url = _normalize_db_url(auth_db_path)
+    elif eff_sqlite_file is None:
+        # Multi-node PostgreSQL default: share auth/sessions/rate-limit tables in the same PostgreSQL cluster!
+        eff_auth_url = eff_db_url
+    else:
+        eff_auth_url = _normalize_db_url(eff_work / "users_auth.sqlite3")
+
+    eff_att_dir = (
+        Path(attachments_dir).expanduser().resolve()
+        if attachments_dir
+        else ((eff_sqlite_file.parent / ".attachments") if eff_sqlite_file is not None else (eff_work / ".attachments"))
+    )
+    eff_att_dir.mkdir(parents=True, exist_ok=True)
+    eff_backup_dir = (
+        Path(backup_dir).expanduser().resolve()
+        if backup_dir
+        else ((eff_sqlite_file.parent / ".backups") if eff_sqlite_file is not None else (eff_work / ".backups"))
+    )
+
+    if auto_backup:
+        if eff_sqlite_file is not None and eff_sqlite_file.is_file() and eff_sqlite_file.stat().st_size > 0:
+            backup_sqlite_db(eff_sqlite_file, backup_dir=eff_backup_dir, reason="prod_startup", keep_last=backup_keep_last)
+        elif eff_sqlite_file is None and eff_db_url.startswith("postgresql"):
+            try:
+                backup_postgres_db(eff_db_url, backup_dir=eff_backup_dir, reason="prod_startup", keep_last=backup_keep_last)
+            except Exception:
+                pass
+
+    auth_store = UserAuthStore(eff_auth_url, db_url=eff_auth_url)
     srv = create_m0_mcp_server(
         allow_admin=True,
-        session_store_path=eff_work / "sessions.json",
+        session_store_path=eff_work / f"sessions_{eff_node_id}.json",
         society_dir=eff_work / "society",
         max_live_workers=max(8, int(max_live_workers)),
         worker_env={
             "OO_AUTO_MIGRATE": "1" if auto_migrate else "0",
             "OO_AUTO_BACKUP": "1" if auto_backup else "0",
+            "OO_ATTACHMENTS_DIR": str(eff_att_dir),
+            "OO_BACKUP_DIR": str(eff_backup_dir),
         },
     )
     app_html_cache: dict[str, bytes] = {}
     app_cache_lock = threading.Lock()
+    node_m0_map: dict[str, str] = {}
+    node_m0_lock = threading.RLock()
     safe_title = html.escape(site_title, quote=True)
     login_html_bytes = LOGIN_PAGE_HTML.replace("__SITE_TITLE__", safe_title).encode("utf-8")
 
+    def _check_business_db_ready() -> bool:
+        if eff_sqlite_file is not None:
+            return eff_sqlite_file.parent.is_dir()
+        try:
+            probe_eng = create_engine(eff_db_url, future=True)
+            try:
+                with probe_eng.connect() as conn:
+                    conn.execute(text("SELECT 1"))
+                return True
+            finally:
+                probe_eng.dispose()
+        except Exception:
+            return False
+
     def _ensure_user_m0_session(auth_sess: AuthenticatedSession, raw_token: str) -> str:
-        if auth_sess.m0_session_id:
-            # Verify worker still known to session manager
-            existing = {s["session_id"] for s in srv.session_manager.list_sessions()}
-            if auth_sess.m0_session_id in existing:
+        with node_m0_lock:
+            existing_sids = {s["session_id"] for s in srv.session_manager.list_sessions()}
+            cached_local = node_m0_map.get(auth_sess.token_hash)
+            if cached_local and cached_local in existing_sids:
+                return cached_local
+            if auth_sess.m0_session_id and auth_sess.m0_session_id in existing_sids:
+                node_m0_map[auth_sess.token_hash] = auth_sess.m0_session_id
                 return auth_sess.m0_session_id
-        user = auth_sess.user
-        open_args: dict[str, Any] = {
-            "runtime_module": runtime_module,
-            "db_path": str(eff_db),
-            "role": user.role,
-            "actor_id": user.actor_id,
-            "surface": user.surface,
-            "mode": "live",
-            "emit_cards": True,
-            "unmasked": bool(user.is_admin),
-            "ui_initiated": True,
-        }
-        if user.rls_tags:
-            open_args["rls_tags"] = dict(user.rls_tags)
-        res = srv.call_tool("open_session", open_args)
-        if not res.get("ok"):
-            raise AuthError("SESSION_INIT_FAILED", str(res.get("message") or "无法初始化岗位会话"), status_code=500)
-        sid = str(res["data"]["session_id"])
-        auth_store.bind_m0_session(raw_token, sid)
-        return sid
+            user = auth_sess.user
+            open_args: dict[str, Any] = {
+                "runtime_module": runtime_module,
+                "role": user.role,
+                "actor_id": user.actor_id,
+                "actor_display_name": user.display_name,
+                "surface": user.surface,
+                "mode": "live",
+                "emit_cards": True,
+                "unmasked": bool(user.is_admin),
+                "ui_initiated": True,
+            }
+            if eff_sqlite_file is not None:
+                open_args["db_path"] = str(eff_sqlite_file)
+            else:
+                open_args["db_url"] = eff_db_url
+            if user.rls_tags:
+                open_args["rls_tags"] = dict(user.rls_tags)
+            res = srv.call_tool("open_session", open_args)
+            if not res.get("ok"):
+                raise AuthError("SESSION_INIT_FAILED", str(res.get("message") or "无法初始化岗位会话"), status_code=500)
+            sid = str(res["data"]["session_id"])
+            node_m0_map[auth_sess.token_hash] = sid
+            auth_store.bind_m0_session(raw_token, sid, node_id=eff_node_id)
+            return sid
 
     class ProdHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *a: Any) -> None:
@@ -956,14 +1214,20 @@ def create_production_web_server(
                 self._send_json(200, {"ok": True})
                 return
             if path == "/readyz":
+                db_ok = _check_business_db_ready()
+                auth_ok = auth_store.ping()
+                ok_all = bool(db_ok and auth_ok)
                 self._send_json(
-                    200,
+                    200 if ok_all else 503,
                     {
-                        "ok": True,
-                        "db_ready": eff_db.parent.is_dir(),
+                        "ok": ok_all,
+                        "node_id": eff_node_id,
+                        "db_backend": "sqlite" if eff_sqlite_file is not None else make_url(eff_db_url).get_backend_name(),
+                        "db_ready": db_ok,
+                        "auth_ready": auth_ok,
                         "auto_migrate": auto_migrate,
                         "auto_backup": auto_backup,
-                        "active_users": auth_store.count_users(),
+                        "active_users": auth_store.count_users() if auth_ok else 0,
                     },
                 )
                 return
@@ -1038,7 +1302,10 @@ def create_production_web_server(
                 if not sess.user.is_admin:
                     self._send_json(403, {"ok": False, "error": "ADMIN_REQUIRED", "message": "仅管理员可查看备份列表"})
                     return
-                baks = [b.to_dict() for b in list_sqlite_backups(eff_db)]
+                if eff_sqlite_file is not None:
+                    baks = [b.to_dict() for b in list_sqlite_backups(eff_sqlite_file, backup_dir=eff_backup_dir)]
+                else:
+                    baks = [b.to_dict() for b in list_postgres_backups(eff_db_url, backup_dir=eff_backup_dir)]
                 self._send_json(200, {"ok": True, "backups": baks})
                 return
             if path == "/api/export":
@@ -1241,7 +1508,10 @@ def create_production_web_server(
                 body = self._read_json_body(max_bytes=16384) or {}
                 reason = str(body.get("reason") or "admin_manual")
                 try:
-                    rec = backup_sqlite_db(eff_db, reason=reason, keep_last=backup_keep_last)
+                    if eff_sqlite_file is not None:
+                        rec = backup_sqlite_db(eff_sqlite_file, backup_dir=eff_backup_dir, reason=reason, keep_last=backup_keep_last)
+                    else:
+                        rec = backup_postgres_db(eff_db_url, backup_dir=eff_backup_dir, reason=reason, keep_last=backup_keep_last)
                     self._send_json(200, {"ok": True, "backup": rec.to_dict()})
                 except Exception as exc:
                     self._send_json(500, {"ok": False, "error": "BACKUP_FAILED", "message": str(exc)})
@@ -1320,18 +1590,23 @@ def create_production_web_server(
                                 return
 
                     req_sid = str(targs.get("session_id") or "").strip()
-                    if req_sid and req_sid != bound_sid and not sess.user.is_admin:
-                        self._send_json(
-                            403,
-                            {
-                                "error": {
-                                    "code": -32003,
-                                    "data": {"code": "SESSION_OWNERSHIP_FORBIDDEN"},
-                                    "message": "禁止越权访问其他员工的会话",
-                                }
-                            },
-                        )
-                        return
+                    if req_sid and req_sid != bound_sid:
+                        if auth_store.owns_m0_session(sess.token_hash, req_sid):
+                            # Seamless sticky-less multi-node failover: session_id belonged to THIS SAME
+                            # authenticated user on a peer replica -> rewrite transparently to this node's worker!
+                            targs["session_id"] = bound_sid
+                        elif not sess.user.is_admin:
+                            self._send_json(
+                                403,
+                                {
+                                    "error": {
+                                        "code": -32003,
+                                        "data": {"code": "SESSION_OWNERSHIP_FORBIDDEN"},
+                                        "message": "禁止越权访问其他员工的会话",
+                                    }
+                                },
+                            )
+                            return
                     if tname not in ("open_session", "list_sessions", "open_m0_workbench") and not req_sid:
                         targs["session_id"] = bound_sid
                     if tname == "open_m0_workbench" and not sess.user.is_admin:
@@ -1399,14 +1674,19 @@ def create_production_web_server(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Launch OpenOntology v4 Production Multi-User Authenticated Web Host")
     parser.add_argument("--runtime", required=True, help="Runtime module path or .py file")
-    parser.add_argument("--db", required=True, help="Persistent SQLite database path")
-    parser.add_argument("--auth-db", default="", help="Optional path for user credential SQLite DB")
+    parser.add_argument("--db", default="", help="Persistent SQLite database path OR full SQLAlchemy URL (postgresql+psycopg://...)")
+    parser.add_argument("--db-url", default="", help="Full SQLAlchemy database URL (overrides --db when set)")
+    parser.add_argument("--auth-db", default="", help="Optional path or URL for user credential/session DB")
+    parser.add_argument("--auth-db-url", default="", help="Optional full SQLAlchemy URL for shared auth/session/rate-limit DB")
+    parser.add_argument("--attachments-dir", default="", help="Shared attachment blob directory (e.g. NFS/PVC mount for multi-node)")
+    parser.add_argument("--backup-dir", default="", help="Directory for SQLite/PostgreSQL online backup snapshots")
+    parser.add_argument("--node-id", default="", help="Unique replica node identifier for multi-node horizontal scaling")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (use 127.0.0.1 behind Nginx/Caddy)")
     parser.add_argument("--port", type=int, default=8080, help="Bind port (default: 8080)")
     parser.add_argument("--title", default="OpenOntology 业务工作台", help="Display title")
     parser.add_argument("--trust-proxy", action="store_true", help="Trust X-Forwarded-Proto/Host/For from reverse proxy")
     parser.add_argument("--no-auto-migrate", action="store_true", help="Disable safe additive auto-migration")
-    parser.add_argument("--no-auto-backup", action="store_true", help="Disable pre-start SQLite online backup")
+    parser.add_argument("--no-auto-backup", action="store_true", help="Disable pre-start online backup")
     parser.add_argument(
         "--seed-user",
         action="append",
@@ -1414,11 +1694,19 @@ def main() -> None:
         help="Seed user as username:password:role[:actor_id[:surface[:admin]]]",
     )
     args = parser.parse_args()
+    raw_db = args.db_url or args.db
+    if not raw_db:
+        raise SystemExit("Must provide --db (path or URL) or --db-url")
 
     httpd, srv, auth_store = create_production_web_server(
         args.runtime,
-        db_path=args.db,
-        auth_db_path=args.auth_db or None,
+        db_path=None if "://" in raw_db else raw_db,
+        db_url=raw_db if "://" in raw_db else None,
+        auth_db_path=(args.auth_db or None) if "://" not in (args.auth_db or "") else None,
+        auth_db_url=args.auth_db_url or (args.auth_db if "://" in (args.auth_db or "") else None),
+        attachments_dir=args.attachments_dir or None,
+        backup_dir=args.backup_dir or None,
+        node_id=args.node_id or None,
         host=args.host,
         port=args.port,
         site_title=args.title,

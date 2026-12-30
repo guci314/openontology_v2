@@ -216,6 +216,7 @@ JS_AUDIT = r"""
 
   const overflowX = document.documentElement.scrollWidth > window.innerWidth + 2;
   const clippedActions = [];
+  const wrappedActions = [];
   for (const btn of document.querySelectorAll('[data-oo-row-action]')) {
     const wrap = btn.closest('.oo-table-wrap');
     if (!wrap) continue;
@@ -227,6 +228,15 @@ JS_AUDIT = r"""
         label: btn.textContent.trim(),
         btnRight: Math.round(br.right),
         wrapRight: Math.round(wr.right),
+      });
+    }
+    const csBtn = getComputedStyle(btn);
+    const lh = parseFloat(csBtn.lineHeight) || parseFloat(csBtn.fontSize || "12") * 1.4;
+    if (br.height > Math.max(lh * 1.9, 34)) {
+      wrappedActions.push({
+        label: btn.textContent.trim(),
+        height: Math.round(br.height),
+        lineHeight: Math.round(lh),
       });
     }
   }
@@ -263,6 +273,7 @@ JS_AUDIT = r"""
   return {
     overflowX,
     clippedActions,
+    wrappedActions,
     smallFonts: smallFonts.slice(0, 10),
     contrastFails: contrastFails.slice(0, 10),
     rowActionCount: document.querySelectorAll('[data-oo-row-action]').length,
@@ -317,6 +328,7 @@ def main() -> None:
                 assert len(errs) == 0, f"Console errors on facility 1440: {errs}"
                 assert fac_1440["rowActionCount"] >= 2, f"Expected row actions on facility T-901: {fac_1440}"
                 assert fac_1440["clippedActions"] == [], f"1440px clipped row actions: {fac_1440['clippedActions']}"
+                assert fac_1440["wrappedActions"] == [], f"1440px wrapped row actions: {fac_1440['wrappedActions']}"
                 assert fac_1440["smallFonts"] == [], f"Small fonts <11px: {fac_1440['smallFonts']}"
                 assert fac_1440["contrastFails"] == [], f"Light contrast fails: {fac_1440['contrastFails']}"
 
@@ -330,6 +342,7 @@ def main() -> None:
                 results["facility_1440_asset_table"] = {**fac_asset_tbl, "create_buttons": asset_creates}
                 assert len(asset_creates) >= 1, f"Expected [+ 新增] button on AssetUnit table: {asset_creates}"
                 assert fac_asset_tbl["clippedActions"] == [], f"AssetUnit table clipped actions: {fac_asset_tbl['clippedActions']}"
+                assert fac_asset_tbl["wrappedActions"] == [], f"AssetUnit table wrapped actions: {fac_asset_tbl['wrappedActions']}"
                 frame.locator('[data-oo-wb-nav="home"]').click()
                 frame.locator('[data-oo-wb-home="1"]').wait_for(timeout=10000)
 

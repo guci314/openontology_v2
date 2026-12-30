@@ -6519,3 +6519,99 @@ test("R2 print modal ratchet: Print button never spawns ghost window.open tab an
     globalThis.open = prevOpen;
   }
 });
+
+test("P2/P3 polish ratchets: RLS value Chinese label, hidden locked RLS facet, Chinese file picker, and instant sidebar sync on batch import", async () => {
+  const { doc, root } = createFakeDoc();
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async ({ name, arguments: args }) => {
+      if (name === "world_ops" && args.op === "import_tabular") {
+        if (args.dry_run) {
+          return wrapToolResult({ total: 2, succeeded: 2, failed: 0, committed: false, rows: [{ row_num: 2, ok: true }, { row_num: 3, ok: true }] });
+        }
+        return wrapToolResult({
+          total: 2,
+          succeeded: 2,
+          failed: 0,
+          committed: true,
+          rows: [{ row_num: 2, ok: true }, { row_num: 3, ok: true }],
+          role_dashboard_meta: {
+            dashboard: {
+              world_display_name: "星河实业",
+              total_live_docs: 3,
+              nav_groups: [{ kind: "document", label: "业务单据", items: [{ entity: "Voucher", label: "费用报销单", count: 3 }] }],
+            },
+            sops: [],
+          },
+        });
+      }
+      return wrapToolResult({ ok: true, data: {} });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  // Seed initial role dashboard cache with count=1
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_id: "ent-tbl-p2",
+        card_type: "entity",
+        title: "费用报销单 列表",
+        ontology: "expense",
+        session_id: "s-p2",
+        mode: "live",
+        actor: {
+          actor_id: "u1",
+          role: "FinanceClerk",
+          display_name: "张华",
+          rls_tags: { branch: "SH" },
+          rls_labels: { branch: "所属分公司" },
+          rls_value_labels: { branch: "上海分公司" },
+        },
+        payload: {
+          view: "table",
+          entity_type: "Voucher",
+          entity_label: "费用报销单",
+          primary_key_field: "vid",
+          columns: [
+            { name: "vid", label: "单号", type: "str", masked: false },
+            { name: "note", label: "说明", type: "str", masked: false },
+          ],
+          rows: [{ vid: "EXP-1", note: "" }],
+          filter_facets: [
+            { field: "branch", label: "所属分公司", values: ["SH", "BJ"] },
+            { field: "status", label: "状态", values: ["draft", "submitted"] },
+          ],
+          create_actions: [{ action: "create_voucher", label: "新建报销单" }],
+        },
+        interactions: [],
+      },
+      role_dashboard_meta: {
+        dashboard: {
+          world_display_name: "星河实业",
+          total_live_docs: 1,
+          nav_groups: [{ kind: "document", label: "业务单据", items: [{ entity: "Voucher", label: "费用报销单", count: 1 }] }],
+        },
+        sops: [],
+      },
+    })
+  );
+  // P2-4: RLS badge uses Chinese choice label (上海分公司, not SH) & locked branch facet hidden
+  assert.match(root.textContent, /数据范围：所属分公司：上海分公司/);
+  assert.doesNotMatch(root.textContent, /北京分公司/, "Locked single-branch RLS facet must hide unreachable branches");
+  // P3: Empty text unified to — (not （空）) & Chinese file picker button rendered
+  assert.doesNotMatch(root.textContent, /（空）/);
+  assert.match(root.textContent, /选择表格文件/);
+  // P2-1: Batch import commit immediately updates sidebar count from 1 -> 3
+  const impOpen = root.querySelector('[data-oo-import-open="Voucher"]');
+  await impOpen.dispatch("click");
+  const fileInp = root.querySelector('[data-oo-import-file="Voucher"]');
+  fileInp.files = [{ name: "good.csv", text: async () => "title\nA\nB\n" }];
+  await fileInp.dispatch("change");
+  await new Promise((r) => setTimeout(r, 0));
+  await root.querySelector('[data-oo-import-preview="Voucher"]').dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  await root.querySelector('[data-oo-import-commit="Voucher"]').dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(root.textContent, /费用报销单.*3/, "Sidebar entity badge must sync immediately to 3 after atomic batch import");
+});

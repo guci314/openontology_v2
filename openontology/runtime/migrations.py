@@ -17,7 +17,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -309,7 +311,88 @@ def restore_sqlite_db(
     }
 
 
-def _sa_column_to_ddl_type(col: Column[Any]) -> str:
+def _pg_cli_url(db_url: str) -> str:
+    """Normalize SQLAlchemy ``postgresql+psycopg://...`` URL to libpq ``postgresql://...`` for pg_dump."""
+    return re.sub(r"^postgresql\+[A-Za-z0-9_]+://", "postgresql://", str(db_url).strip())
+
+
+def backup_postgres_db(
+    db_url: str,
+    *,
+    backup_dir: Path | str,
+    reason: str = "manual",
+    keep_last: int = 14,
+) -> BackupRecord:
+    """Create a consistent PostgreSQL custom-format snapshot using ``pg_dump`` with rolling retention."""
+    pg_dump = shutil.which("pg_dump")
+    if not pg_dump:
+        raise GovernanceViolationError(
+            "PostgreSQL 在线备份需要本机安装 pg_dump 命令",
+            code="PG_DUMP_NOT_FOUND",
+        )
+    url_obj = make_url(db_url)
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", str(url_obj.database or "postgres")).strip("_") or "postgres"
+    bdir = Path(backup_dir).expanduser().resolve()
+    bdir.mkdir(parents=True, exist_ok=True)
+    ts_now = datetime.now(timezone.utc)
+    ts_slug = ts_now.strftime("%Y%m%dT%H%M%S%fZ")
+    safe_reason = re.sub(r"[^A-Za-z0-9_-]+", "_", str(reason or "manual")).strip("_") or "manual"
+    dst_path = bdir / f"{stem}.{ts_slug}.{safe_reason}.pgdump"
+    tmp_path = bdir / f".{dst_path.name}.tmp"
+    proc = subprocess.run(
+        [pg_dump, "--format=custom", "--no-owner", "--file", str(tmp_path), _pg_cli_url(db_url)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if proc.returncode != 0 or not tmp_path.is_file() or tmp_path.stat().st_size == 0:
+        tmp_path.unlink(missing_ok=True)
+        raise GovernanceViolationError(
+            f"PostgreSQL 备份失败：{(proc.stderr or proc.stdout).strip()[:300]}",
+            code="PG_BACKUP_FAILED",
+        )
+    os.replace(tmp_path, dst_path)
+    if keep_last > 0:
+        matching = sorted(bdir.glob(f"{stem}.*.pgdump"), key=lambda p: p.name, reverse=True)
+        for stale in matching[keep_last:]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+    return BackupRecord(
+        path=str(dst_path),
+        created_at=ts_now.isoformat(),
+        size_bytes=dst_path.stat().st_size,
+        reason=safe_reason,
+        integrity_ok=True,
+    )
+
+
+def list_postgres_backups(db_url: str, *, backup_dir: Path | str) -> list[BackupRecord]:
+    """List PostgreSQL ``.pgdump`` snapshots in newest-first order."""
+    bdir = Path(backup_dir).expanduser().resolve()
+    if not bdir.is_dir():
+        return []
+    url_obj = make_url(db_url)
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", str(url_obj.database or "postgres")).strip("_") or "postgres"
+    out: list[BackupRecord] = []
+    for p in sorted(bdir.glob(f"{stem}.*.pgdump"), key=lambda item: item.name, reverse=True):
+        parts = p.name.split(".")
+        reason = parts[-2] if len(parts) >= 4 else "manual"
+        st = p.stat()
+        out.append(
+            BackupRecord(
+                path=str(p),
+                created_at=datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+                size_bytes=st.st_size,
+                reason=reason,
+                integrity_ok=st.st_size > 0,
+            )
+        )
+    return out
+
+
+def _sa_column_to_ddl_type(col: Column[Any], dialect_name: str = "sqlite") -> str:
     tp = col.type
     impl = getattr(tp, "impl", tp)
     if isinstance(impl, type):
@@ -322,9 +405,9 @@ def _sa_column_to_ddl_type(col: Column[Any]) -> str:
     if isinstance(tp, sqltypes.Integer) or isinstance(impl, sqltypes.Integer):
         return "INTEGER"
     if isinstance(tp, sqltypes.Float) or isinstance(impl, sqltypes.Float):
-        return "FLOAT"
+        return "DOUBLE PRECISION" if dialect_name == "postgresql" else "FLOAT"
     if isinstance(tp, sqltypes.DateTime) or isinstance(impl, sqltypes.DateTime):
-        return "DATETIME"
+        return "TIMESTAMP" if dialect_name == "postgresql" else "DATETIME"
     if isinstance(tp, sqltypes.Date) or isinstance(impl, sqltypes.Date):
         return "DATE"
     if isinstance(tp, sqltypes.JSON) or isinstance(impl, sqltypes.JSON):
@@ -334,10 +417,12 @@ def _sa_column_to_ddl_type(col: Column[Any]) -> str:
     return "VARCHAR"
 
 
-def _sql_literal_default(val: Any, sql_type: str) -> str | None:
+def _sql_literal_default(val: Any, sql_type: str, dialect_name: str = "sqlite") -> str | None:
     if val is None:
         return None
     if isinstance(val, bool):
+        if dialect_name == "postgresql":
+            return "TRUE" if val else "FALSE"
         return "1" if val else "0"
     if isinstance(val, (int, float)):
         return str(val)
@@ -357,19 +442,23 @@ def _sql_literal_default(val: Any, sql_type: str) -> str | None:
     return None
 
 
-def _resolve_column_default_sql(col: Column[Any], sql_type: str) -> tuple[str | None, bool]:
+def _resolve_column_default_sql(
+    col: Column[Any],
+    sql_type: str,
+    dialect_name: str = "sqlite",
+) -> tuple[str | None, bool]:
     """Return ``(sql_default_literal, has_explicit_default)`` for a SQLAlchemy Column."""
     if col.default is not None:
         arg = getattr(col.default, "arg", None)
         if not callable(arg):
-            lit = _sql_literal_default(arg, sql_type)
+            lit = _sql_literal_default(arg, sql_type, dialect_name=dialect_name)
             if lit is not None:
                 return lit, True
         else:
             # Handle common zero-arg default factories (list, dict)
             try:
                 sample = arg()
-                lit = _sql_literal_default(sample, sql_type)
+                lit = _sql_literal_default(sample, sql_type, dialect_name=dialect_name)
                 if lit is not None:
                     return lit, True
             except Exception:
@@ -421,8 +510,9 @@ def plan_schema_migration(
 
         for col in tbl.columns:
             if col.name not in existing_cols:
-                sql_type = _sa_column_to_ddl_type(col)
-                sql_default, has_default = _resolve_column_default_sql(col, sql_type)
+                d_name = rt.engine.dialect.name
+                sql_type = _sa_column_to_ddl_type(col, dialect_name=d_name)
+                sql_default, has_default = _resolve_column_default_sql(col, sql_type, dialect_name=d_name)
                 if not col.nullable and not has_default:
                     if row_count is None:
                         row_count = _table_row_count(rt.engine, tbl.name)
@@ -435,10 +525,10 @@ def plan_schema_migration(
                     # Empty table: safe to add with neutral fallback or NULL-free empty literal
                     if sql_type == "INTEGER":
                         sql_default = "0"
-                    elif sql_type == "FLOAT":
+                    elif sql_type in ("FLOAT", "DOUBLE PRECISION"):
                         sql_default = "0.0"
                     elif sql_type == "BOOLEAN":
-                        sql_default = "0"
+                        sql_default = "FALSE" if d_name == "postgresql" else "0"
                     else:
                         sql_default = "''"
                 additive_columns.append(
@@ -648,6 +738,49 @@ def init_runtime_schema(
     entity_tables = compile_ontology_tables(rt.ontology)
     current_desc = rt.ontology.describe()
 
+    if rt.engine.dialect.name == "postgresql":
+        # Serialize concurrent multi-node schema init / DDL across replicas via PG session advisory lock
+        lock_key = f"openontology_schema_init:{rt.ontology.name}"
+        with rt.engine.connect() as lock_conn:
+            lock_conn.execute(text("SELECT pg_advisory_lock(hashtext(:k))"), {"k": lock_key})
+            lock_conn.commit()
+            try:
+                return _init_runtime_schema_locked(
+                    rt,
+                    entity_tables=entity_tables,
+                    current_desc=current_desc,
+                    strict_schema=strict_schema,
+                    auto_migrate=auto_migrate,
+                    auto_backup=auto_backup,
+                    backup_keep_last=backup_keep_last,
+                )
+            finally:
+                try:
+                    lock_conn.execute(text("SELECT pg_advisory_unlock(hashtext(:k))"), {"k": lock_key})
+                    lock_conn.commit()
+                except Exception:
+                    pass
+    return _init_runtime_schema_locked(
+        rt,
+        entity_tables=entity_tables,
+        current_desc=current_desc,
+        strict_schema=strict_schema,
+        auto_migrate=auto_migrate,
+        auto_backup=auto_backup,
+        backup_keep_last=backup_keep_last,
+    )
+
+
+def _init_runtime_schema_locked(
+    rt: "OntologyRuntime",
+    *,
+    entity_tables: list[Table],
+    current_desc: Mapping[str, Any],
+    strict_schema: bool,
+    auto_migrate: bool,
+    auto_backup: bool,
+    backup_keep_last: int = 14,
+) -> dict[str, Any] | None:
     db_file = resolve_sqlite_file_path(rt.db_url)
     if auto_backup and db_file is not None and db_file.is_file() and db_file.stat().st_size > 0:
         backup_sqlite_db(db_file, reason="startup", keep_last=backup_keep_last)
@@ -689,6 +822,7 @@ def init_runtime_schema(
                 )
     if "ontology_outbox" in existing_sys_tables:
         outbox_cols = {c["name"] for c in insp.get_columns("ontology_outbox")}
+        dt_sql = "TIMESTAMP" if rt.engine.dialect.name == "postgresql" else "DATETIME"
         outbox_migrations = [
             ("mode", "VARCHAR NOT NULL DEFAULT 'sync'"),
             ("origin", "VARCHAR NOT NULL DEFAULT 'domain_commitment'"),
@@ -699,7 +833,7 @@ def init_runtime_schema(
             ("max_retries", "INTEGER NOT NULL DEFAULT 3"),
             ("dead_letter_role", "VARCHAR NOT NULL DEFAULT ''"),
             ("rls_tags_json", "TEXT NOT NULL DEFAULT '{}'"),
-            ("lease_until", "DATETIME"),
+            ("lease_until", dt_sql),
         ]
         missing_ob = [(c, ddl) for c, ddl in outbox_migrations if c not in outbox_cols]
         if missing_ob:
@@ -728,6 +862,39 @@ def init_runtime_schema(
                     BEGIN
                         SELECT RAISE(ABORT, 'GOVERNANCE_VIOLATION: ontology_ledger is append-only');
                     END;
+                    """
+                )
+            )
+    elif rt.engine.dialect.name == "postgresql":
+        with rt.engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE OR REPLACE FUNCTION oo_ledger_append_only() RETURNS trigger AS $$
+                    BEGIN
+                        RAISE EXCEPTION 'GOVERNANCE_VIOLATION: ontology_ledger is append-only';
+                    END;
+                    $$ LANGUAGE plpgsql;
+                    """
+                )
+            )
+            conn.execute(text("DROP TRIGGER IF EXISTS trg_ledger_no_delete ON ontology_ledger"))
+            conn.execute(
+                text(
+                    """
+                    CREATE TRIGGER trg_ledger_no_delete
+                    BEFORE DELETE ON ontology_ledger
+                    FOR EACH ROW EXECUTE FUNCTION oo_ledger_append_only();
+                    """
+                )
+            )
+            conn.execute(text("DROP TRIGGER IF EXISTS trg_ledger_no_update ON ontology_ledger"))
+            conn.execute(
+                text(
+                    """
+                    CREATE TRIGGER trg_ledger_no_update
+                    BEFORE UPDATE ON ontology_ledger
+                    FOR EACH ROW EXECUTE FUNCTION oo_ledger_append_only();
                     """
                 )
             )

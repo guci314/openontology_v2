@@ -15,7 +15,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
-from sqlalchemy import func, literal, or_, select
+from sqlalchemy import Numeric, cast, func, literal, or_, select
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql import Select
 
@@ -223,30 +223,46 @@ def _is_decimal_field(entity_cls: type[Entity], fname: str) -> bool:
     return bool(fmeta is not None and fmeta.base_type is Decimal)
 
 
-def _apply_predicate(stmt: Select[Any], entity_ref: Any, entity_cls: type[Entity], pred: Predicate) -> Select[Any]:
+def _apply_predicate(
+    stmt: Select[Any],
+    entity_ref: Any,
+    entity_cls: type[Entity],
+    pred: Predicate,
+    *,
+    dialect_name: str = "sqlite",
+) -> Select[Any]:
     col = getattr(entity_ref, pred.field)
     op = pred.op
     val = pred.value
     is_dec = _is_decimal_field(entity_cls, pred.field)
 
     if is_dec and op in ("eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in"):
-        lhs = func.oo_dec_key(col)
+        if dialect_name == "sqlite":
+            lhs = func.oo_dec_key(col)
+            cmp_val: Any = [decimal_sort_key(v) for v in val] if op in ("in", "not_in") else decimal_sort_key(val)
+        else:
+            lhs = cast(col, Numeric)
+            cmp_val = (
+                [v if isinstance(v, Decimal) else Decimal(str(v)) for v in val]
+                if op in ("in", "not_in")
+                else (val if isinstance(val, Decimal) else Decimal(str(val)))
+            )
         if op == "eq":
-            return stmt.where(lhs == decimal_sort_key(val))
+            return stmt.where(lhs == cmp_val)
         if op == "ne":
-            return stmt.where(lhs != decimal_sort_key(val))
+            return stmt.where(lhs != cmp_val)
         if op == "gt":
-            return stmt.where(lhs > decimal_sort_key(val))
+            return stmt.where(lhs > cmp_val)
         if op == "gte":
-            return stmt.where(lhs >= decimal_sort_key(val))
+            return stmt.where(lhs >= cmp_val)
         if op == "lt":
-            return stmt.where(lhs < decimal_sort_key(val))
+            return stmt.where(lhs < cmp_val)
         if op == "lte":
-            return stmt.where(lhs <= decimal_sort_key(val))
+            return stmt.where(lhs <= cmp_val)
         if op == "in":
-            return stmt.where(lhs.in_([decimal_sort_key(v) for v in val]))
+            return stmt.where(lhs.in_(cmp_val))
         if op == "not_in":
-            return stmt.where(lhs.notin_([decimal_sort_key(v) for v in val]))
+            return stmt.where(lhs.notin_(cmp_val))
 
     if op == "eq":
         return stmt.where(col == val)
@@ -328,6 +344,7 @@ def build_select_stmt(
     actor: Actor,
     rls_unscoped: bool = False,
     entities: Mapping[str, type[Entity]] | None = None,
+    dialect_name: str = "sqlite",
 ) -> Select[Any]:
     """Compile an ``ObjectSet`` query chain into a governed SQLAlchemy 2.0 ``Select``."""
     stmt = select(target_cls)
@@ -348,18 +365,21 @@ def build_select_stmt(
             # Enforce RLS + predicates on every traversed hop!
             stmt = _apply_rls(stmt, src_alias, hop.source_cls, actor, rls_unscoped=rls_unscoped, entities=entities)
             for pred in hop.source_predicates:
-                stmt = _apply_predicate(stmt, src_alias, hop.source_cls, pred)
+                stmt = _apply_predicate(stmt, src_alias, hop.source_cls, pred, dialect_name=dialect_name)
         # Deduplicate target entities when traversing 1-to-N -> N-to-1
         stmt = stmt.distinct()
 
     # Apply RLS & predicates on target entity
     stmt = _apply_rls(stmt, target_cls, target_cls, actor, rls_unscoped=rls_unscoped, entities=entities)
     for pred in predicates:
-        stmt = _apply_predicate(stmt, target_cls, target_cls, pred)
+        stmt = _apply_predicate(stmt, target_cls, target_cls, pred, dialect_name=dialect_name)
 
     for o in orders:
         col = getattr(target_cls, o.field)
-        order_expr = func.oo_dec_key(col) if _is_decimal_field(target_cls, o.field) else col
+        if _is_decimal_field(target_cls, o.field):
+            order_expr: Any = func.oo_dec_key(col) if dialect_name == "sqlite" else cast(col, Numeric)
+        else:
+            order_expr = col
         stmt = stmt.order_by(order_expr.desc() if o.desc else order_expr.asc())
 
     if offset_val is not None:
@@ -413,6 +433,7 @@ def execute_aggregate(
         for _out, (fname, agg_op) in specs.items()
     )
 
+    dialect_name = session.bind.dialect.name if session.bind is not None else "sqlite"
     base_stmt = build_select_stmt(
         target_cls=target_cls,
         hops=hops,
@@ -423,6 +444,7 @@ def execute_aggregate(
         actor=actor,
         rls_unscoped=rls_unscoped,
         entities=entities,
+        dialect_name=dialect_name,
     )
     if allowed_pks is not None:
         base_stmt = base_stmt.where(getattr(target_cls, pk_name).in_(list(allowed_pks)))

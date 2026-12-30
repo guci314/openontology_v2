@@ -2055,17 +2055,29 @@ select.oo-input {
     min-width: 100%;
     table-layout: auto;
   }
+  .oo-table.oo-table-entity.oo-table-compact th,
+  .oo-table.oo-table-entity.oo-table-compact td {
+    padding: 5px 5px;
+  }
   .oo-table.oo-table-entity.oo-table-compact th {
     white-space: normal;
     line-height: 1.3;
   }
-  .oo-table.oo-table-entity.oo-table-compact td {
+  .oo-table.oo-table-entity.oo-table-compact td:not(.oo-wb-act-cell) {
     white-space: normal;
     word-break: break-word;
     overflow: visible;
     text-overflow: clip;
-    min-width: 64px;
-    max-width: 200px;
+    min-width: 44px;
+    max-width: 150px;
+  }
+  .oo-table.oo-table-entity.oo-table-compact td.oo-wb-act-cell {
+    max-width: none;
+    width: 1%;
+    white-space: nowrap;
+  }
+  .oo-table.oo-table-entity.oo-table-compact td .oo-att-chip {
+    max-width: 120px;
   }
   .oo-table.oo-table-entity.oo-table-compact td:first-child {
     white-space: nowrap;
@@ -2077,6 +2089,17 @@ select.oo-input {
   align-items: center;
   gap: 5px;
   flex-wrap: nowrap;
+}
+
+.oo-wb-row-actions .oo-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.oo-table th.oo-wb-act-col,
+.oo-table td.oo-wb-act-cell {
+  white-space: nowrap;
+  width: 1%;
 }
 
 .oo-ref-link {
@@ -2250,10 +2273,31 @@ select.oo-input {
   object-fit: contain;
 }
 
+.oo-file-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.oo-sr-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .oo-att-chip {
-  max-width: 100%;
+  max-width: 155px;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  vertical-align: middle;
 }
 
 .oo-att-modal {

@@ -15,13 +15,16 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Protocol
+
+from sqlalchemy import Column, Integer, MetaData, String, Table, Text, create_engine, event as sa_event, select
+from sqlalchemy.engine import Engine
+from sqlalchemy.engine.url import make_url
 
 from ..dsl import Actor, AttachmentRef
 from ..errors import GovernanceViolationError, NotFoundError, PermissionDeniedError
@@ -144,51 +147,92 @@ class StoredAttachment:
         }
 
 
+class BlobBackend(Protocol):
+    """Pluggable content-addressed binary blob storage protocol (local disk, shared NFS/PVC, or S3/OSS)."""
+
+    def put_blob(self, sha256_hex: str, raw_bytes: bytes) -> None: ...
+    def get_blob(self, sha256_hex: str) -> bytes | None: ...
+
+
+class LocalDiskBlobBackend:
+    """Atomic content-addressed local/shared-volume blob store (sharded by SHA-256 prefix)."""
+
+    def __init__(self, root_dir: Path | str) -> None:
+        self.root_dir = Path(root_dir).expanduser().resolve()
+        self.root_dir.mkdir(parents=True, exist_ok=True)
+
+    def _blob_path(self, sha256_hex: str) -> Path:
+        if not re.match(r"^[0-9a-f]{64}$", sha256_hex):
+            raise GovernanceViolationError("无效附件摘要", code="INVALID_ATTACHMENT_HASH")
+        return self.root_dir / "blobs" / sha256_hex[:2] / sha256_hex
+
+    def put_blob(self, sha256_hex: str, raw_bytes: bytes) -> None:
+        blob_path = self._blob_path(sha256_hex)
+        blob_path.parent.mkdir(parents=True, exist_ok=True)
+        if not blob_path.exists():
+            tmp = blob_path.with_suffix(f".{uuid.uuid4().hex[:6]}.tmp")
+            tmp.write_bytes(raw_bytes)
+            os.replace(tmp, blob_path)
+
+    def get_blob(self, sha256_hex: str) -> bytes | None:
+        blob_path = self._blob_path(sha256_hex)
+        if not blob_path.is_file():
+            return None
+        return blob_path.read_bytes()
+
+
 class AttachmentStore:
-    """Content-addressed local disk blob store + SQLite metadata registry with Actor RLS."""
+    """Multi-backend (SQLite / PostgreSQL) metadata registry + pluggable content-addressed blob store with Actor RLS."""
 
     def __init__(
         self,
         store_dir: Path | str,
         *,
         max_bytes: int = DEFAULT_MAX_ATTACHMENT_BYTES,
+        metadata_db_url: str | None = None,
+        blob_backend: BlobBackend | None = None,
     ) -> None:
         self.store_dir = Path(store_dir).expanduser().resolve()
         self.store_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.store_dir / "attachments.sqlite3"
+        self.metadata_db_url = str(metadata_db_url).strip() if metadata_db_url else f"sqlite:///{self.db_path}"
+        self.blobs: BlobBackend = blob_backend or LocalDiskBlobBackend(self.store_dir)
         self.max_bytes = max(1024, int(max_bytes))
         self._lock = threading.RLock()
-        self._init_db()
+        url_obj = make_url(self.metadata_db_url)
+        eng_kwargs: dict[str, Any] = {"future": True}
+        if url_obj.drivername.startswith("sqlite"):
+            eng_kwargs["connect_args"] = {"check_same_thread": False}
+        else:
+            eng_kwargs["pool_pre_ping"] = True
+        self._engine: Engine = create_engine(self.metadata_db_url, **eng_kwargs)
+        if url_obj.drivername.startswith("sqlite"):
+            @sa_event.listens_for(self._engine, "connect")
+            def _cfg_sq(dbapi_conn: Any, _rec: Any) -> None:
+                cur = dbapi_conn.cursor()
+                try:
+                    cur.execute("PRAGMA journal_mode=WAL")
+                    cur.execute("PRAGMA busy_timeout=5000")
+                finally:
+                    cur.close()
+        self._meta = MetaData()
+        self._tbl = Table(
+            "oo_attachments",
+            self._meta,
+            Column("attachment_id", String(64), primary_key=True),
+            Column("world_uri", String(256), nullable=False),
+            Column("filename", String(512), nullable=False),
+            Column("content_type", String(128), nullable=False),
+            Column("size_bytes", Integer, nullable=False),
+            Column("sha256", String(64), nullable=False),
+            Column("uploaded_by", String(128), nullable=False),
+            Column("rls_tags_json", Text, nullable=False, default="{}"),
+            Column("created_at", String(64), nullable=False),
+        )
+        self._meta.create_all(self._engine)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        return conn
-
-    def _init_db(self) -> None:
-        with self._lock, self._connect() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS oo_attachments (
-                    attachment_id TEXT PRIMARY KEY,
-                    world_uri TEXT NOT NULL,
-                    filename TEXT NOT NULL,
-                    content_type TEXT NOT NULL,
-                    size_bytes INTEGER NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    uploaded_by TEXT NOT NULL,
-                    rls_tags_json TEXT NOT NULL DEFAULT '{}',
-                    created_at TEXT NOT NULL
-                )
-                """
-            )
-
-    def _blob_path(self, sha256_hex: str) -> Path:
-        if not re.match(r"^[0-9a-f]{64}$", sha256_hex):
-            raise GovernanceViolationError("无效附件摘要", code="INVALID_ATTACHMENT_HASH")
-        return self.store_dir / "blobs" / sha256_hex[:2] / sha256_hex
+    def close(self) -> None:
+        self._engine.dispose()
 
     def save(
         self,
@@ -205,34 +249,24 @@ class AttachmentStore:
         safe_name = sanitize_filename(filename)
         verified_mime = sniff_verified_mime(safe_name, raw_bytes, declared_content_type)
         digest = hashlib.sha256(raw_bytes).hexdigest()
-        blob_path = self._blob_path(digest)
-        blob_path.parent.mkdir(parents=True, exist_ok=True)
-        if not blob_path.exists():
-            tmp = blob_path.with_suffix(f".{uuid.uuid4().hex[:6]}.tmp")
-            tmp.write_bytes(raw_bytes)
-            os.replace(tmp, blob_path)
+        self.blobs.put_blob(digest, raw_bytes)
 
         att_id = f"ATT-{uuid.uuid4().hex[:12].upper()}"
         now = datetime.now(timezone.utc).isoformat()
         rls_clean = {str(k): str(v) for k, v in (actor.rls_tags or {}).items() if v is not None and str(v) != ""}
-        with self._lock, self._connect() as conn:
+        with self._lock, self._engine.begin() as conn:
             conn.execute(
-                """
-                INSERT INTO oo_attachments
-                    (attachment_id, world_uri, filename, content_type, size_bytes, sha256, uploaded_by, rls_tags_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    att_id,
-                    str(world_uri),
-                    safe_name,
-                    verified_mime,
-                    len(raw_bytes),
-                    digest,
-                    str(actor.actor_id),
-                    json.dumps(rls_clean, ensure_ascii=False, sort_keys=True),
-                    now,
-                ),
+                self._tbl.insert().values(
+                    attachment_id=att_id,
+                    world_uri=str(world_uri),
+                    filename=safe_name,
+                    content_type=verified_mime,
+                    size_bytes=len(raw_bytes),
+                    sha256=digest,
+                    uploaded_by=str(actor.actor_id),
+                    rls_tags_json=json.dumps(rls_clean, ensure_ascii=False, sort_keys=True),
+                    created_at=now,
+                )
             )
         return StoredAttachment(
             attachment_id=att_id,
@@ -256,8 +290,8 @@ class AttachmentStore:
         aid = str(attachment_id or "").strip()
         if not aid:
             raise NotFoundError("附件编号不能为空", code="ATTACHMENT_NOT_FOUND")
-        with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT * FROM oo_attachments WHERE attachment_id = ?", (aid,)).fetchone()
+        with self._engine.connect() as conn:
+            row = conn.execute(select(self._tbl).where(self._tbl.c.attachment_id == aid)).mappings().first()
         if row is None:
             raise NotFoundError(f"附件 {aid!r} 不存在", code="ATTACHMENT_NOT_FOUND")
         if world_uri and str(row["world_uri"]) != str(world_uri):
@@ -276,7 +310,7 @@ class AttachmentStore:
             rls_tags=rls_tags if isinstance(rls_tags, dict) else {},
             created_at=str(row["created_at"]),
         )
-        blob = self._blob_path(rec.sha256)
-        if not blob.is_file():
+        raw = self.blobs.get_blob(rec.sha256)
+        if raw is None:
             raise NotFoundError(f"附件文件实体已丢失：{aid}", code="ATTACHMENT_BLOB_MISSING")
-        return rec, blob.read_bytes()
+        return rec, raw

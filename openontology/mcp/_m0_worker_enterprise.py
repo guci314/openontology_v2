@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
@@ -28,12 +29,21 @@ ENTERPRISE_WORLD_OPS = frozenset(
 
 
 def _resolve_attachment_store(w: "M0SessionWorker") -> AttachmentStore:
+    cached = getattr(w, "_attachment_store", None)
+    if cached is not None:
+        return cached
+    env_att_dir = str(os.environ.get("OO_ATTACHMENTS_DIR") or "").strip()
     db_file = resolve_sqlite_file_path(w.runtime.db_url)
-    if db_file is not None:
+    if env_att_dir:
+        base_dir = Path(env_att_dir).expanduser().resolve()
+    elif db_file is not None:
         base_dir = db_file.parent / ".attachments"
     else:
         base_dir = Path(w._adapter_dir).expanduser().resolve() / ".attachments"
-    return AttachmentStore(base_dir)
+    meta_url = None if db_file is not None or str(w.runtime.db_url).startswith("sqlite") else w.runtime.db_url
+    store = AttachmentStore(base_dir, metadata_db_url=meta_url)
+    setattr(w, "_attachment_store", store)
+    return store
 
 
 def handle_enterprise_ops(w: "M0SessionWorker", op: str, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -144,19 +154,37 @@ def handle_enterprise_ops(w: "M0SessionWorker", op: str, params: Mapping[str, An
         st_field = ecls.__oo_status_field__
         raw_st = str(safe_item.get(st_field) or "")
         status_label = str(state_labels.get(raw_st) or raw_st) if raw_st else ""
+        from decimal import Decimal as _Decimal
+
         fields_meta = [
             {
                 "name": fn,
                 "label": str(fm.description or "").strip() or w._COMMON_FIELD_ZH.get(fn, fn),
                 "choice_labels": dict(getattr(fm, "choice_labels", {}) or {}),
+                "is_numeric": getattr(fm, "base_type", None) in (_Decimal, float),
             }
             for fn, fm in ecls.__oo_fields__.items()
             if fn not in ("rls_scope", "_entity_type")
         ]
         related = w._build_related_tables(ecls, pk_val)
+        for rt_tbl in related:
+            rel_ecls = w.runtime.ontology.entities.get(str(rt_tbl.get("entity_type") or ""))
+            if rel_ecls is not None:
+                for c in rt_tbl.get("columns") or []:
+                    fm = rel_ecls.__oo_fields__.get(str(c.get("name") or ""))
+                    if fm is not None:
+                        c["is_numeric"] = getattr(fm, "base_type", None) in (_Decimal, float)
         ent_label = w._entity_display_label(ecls)
         org_title = w._world_display_name or w._ontology_display_label()
-        actor_label = w.actor_display_name or w.actor.actor_id
+        role_disp = ""
+        if w.actor.role in w.runtime.ontology.roles:
+            role_disp = w._display_label_from_doc(w.runtime.ontology.roles[w.actor.role].description, w.actor.role)
+        base_actor = w.actor_display_name or w.actor.actor_id
+        actor_label = (
+            f"{base_actor}（{role_disp}）"
+            if role_disp and base_actor and role_disp not in base_actor
+            else base_actor
+        )
         clk_dt = w.runtime.clock.now
         local_dt = clk_dt.astimezone() if clk_dt.tzinfo is not None else clk_dt
         html_doc = render_entity_print_html(

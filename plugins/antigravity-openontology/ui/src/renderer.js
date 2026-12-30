@@ -1547,8 +1547,11 @@ export function createM0CardController({ root, doc, bridge }) {
       body.appendChild(toolbar);
 
       const facets = Array.isArray(p.filter_facets) ? p.filter_facets : [];
+      const actorRls = card.actor && card.actor.rls_tags && typeof card.actor.rls_tags === "object" ? card.actor.rls_tags : {};
       for (const facet of facets) {
         if (!facet || !facet.field || !Array.isArray(facet.values) || facet.values.length === 0) continue;
+        // Hide single-value RLS locked facet rows (other tenants' values always return 0 rows)
+        if (Object.prototype.hasOwnProperty.call(actorRls, facet.field)) continue;
         const fRow = el("div", "oo-facet-row");
         fRow.appendChild(el("span", "oo-facet-label", `${formatFieldLabel(facet.field, facet.label)}：`));
         const curVal = appliedFilters[facet.field];
@@ -1845,8 +1848,13 @@ export function createM0CardController({ root, doc, bridge }) {
       const rlsLabels =
         (actor.rls_labels && typeof actor.rls_labels === "object" ? actor.rls_labels : null) ||
         (cardPayload.field_labels && typeof cardPayload.field_labels === "object" ? cardPayload.field_labels : null);
+      const rlsValLabels =
+        actor.rls_value_labels && typeof actor.rls_value_labels === "object" ? actor.rls_value_labels : {};
       const rlsText = Object.entries(actor.rls_tags)
-        .map(([k, v]) => `${formatFieldLabel(k, (rlsLabels && rlsLabels[k]) || "", rlsLabels)}：${formatStatus(v)}`)
+        .map(
+          ([k, v]) =>
+            `${formatFieldLabel(k, (rlsLabels && rlsLabels[k]) || "", rlsLabels)}：${rlsValLabels[k] || formatStatus(v)}`
+        )
         .join("，");
       sub.appendChild(el("span", "oo-badge", `数据范围：${rlsText}`));
     }

@@ -125,6 +125,10 @@ class OpenSessionParams(BaseModel):
         default=None,
         description="Audit identity for this Actor (defaults to 'm0:<role>')",
     )
+    actor_display_name: str | None = Field(
+        default=None,
+        description="Optional human-readable display name for the logged-in actor (e.g., from auth store)",
+    )
     rls_tags: dict[str, str] = Field(
         default_factory=dict,
         description="Row-Level Security tags scoped to this Actor (e.g. {'org': 'HQ'})",
@@ -136,6 +140,10 @@ class OpenSessionParams(BaseModel):
     db_path: str | None = Field(
         default=None,
         description="Optional explicit path to brain.sqlite3 (defaults to <ontology_dir>/data/brain.sqlite3)",
+    )
+    db_url: str | None = Field(
+        default=None,
+        description="Optional full SQLAlchemy database URL (e.g. 'postgresql+psycopg://user:pass@host:5432/db' or 'sqlite:///...')",
     )
     factory: str | None = Field(
         default=None,
@@ -726,6 +734,7 @@ class M0SessionManager:
                 "rls_tags": dict(params.rls_tags),
                 "mode": params.mode,
                 "db_path": params.db_path,
+                "db_url": params.db_url,
                 "factory": params.factory,
                 "unmasked": params.unmasked,
             }
@@ -791,6 +800,7 @@ class M0SessionManager:
             "rls_tags": l_rls,
             "mode": l_mode,
             "db_path": l_db or params.db_path,
+            "db_url": locked.get("db_url") or params.db_url,
             "factory": l_factory or params.factory,
             "unmasked": l_unmasked,
         }
@@ -1078,6 +1088,7 @@ class M0SessionManager:
                     update={
                         "runtime_module": str(ref_rec.init_cfg.get("runtime_module") or ""),
                         "db_path": params.db_path or (str(ref_rec.init_cfg.get("db_path") or "") or None),
+                        "db_url": params.db_url or (str(ref_rec.init_cfg.get("db_url") or "") or None),
                         "factory": params.factory or ref_rec.init_cfg.get("factory"),
                         "instance_id": params.instance_id or (str(ref_rec.init_cfg.get("instance_id") or "") or None),
                         "display_name": params.display_name or (str(ref_rec.init_cfg.get("display_name") or "") or None),
@@ -1103,7 +1114,16 @@ class M0SessionManager:
         src_path = _resolve_runtime_source_path(rt_module)
         project_root = infer_project_root(src_path) if src_path is not None else None
 
-        if resolved["db_path"]:
+        explicit_db_url = str(resolved.get("db_url") or "").strip()
+        is_remote_db_url = bool(explicit_db_url and "://" in explicit_db_url and not explicit_db_url.startswith("sqlite:"))
+        if is_remote_db_url:
+            live_adapter_dir = _default_data_dir(rt_module, society=self.society).resolve()
+            live_adapter_dir.mkdir(parents=True, exist_ok=True)
+            live_db_path = live_adapter_dir / "brain.sqlite3"
+        elif explicit_db_url.startswith("sqlite:///"):
+            live_db_path = Path(explicit_db_url[len("sqlite:///") :]).expanduser().resolve()
+            live_adapter_dir = live_db_path.parent
+        elif resolved["db_path"]:
             live_db_path = Path(resolved["db_path"]).expanduser().resolve()
             live_adapter_dir = live_db_path.parent
         else:
@@ -1114,6 +1134,11 @@ class M0SessionManager:
         owns_sandbox_dir = False
         world_id = f"live:{params.instance_id}" if (mode == "live" and params.instance_id and params.instance_id != "default") else "live"
         if mode == "sandbox":
+            if is_remote_db_url:
+                raise GovernanceViolationError(
+                    "Sandbox mode currently requires a local SQLite database; use a dedicated clone DB URL for PostgreSQL testing.",
+                    code="SANDBOX_REQUIRES_SQLITE",
+                )
             peer_rec: _SessionRecord | None = None
             if params.sandbox_peer_session_id:
                 try:
@@ -1207,8 +1232,11 @@ class M0SessionManager:
             sandbox_relay_db = ""
             sandbox_source_relay = ""
             target_db = live_db_path
-            live_db_path.parent.mkdir(parents=True, exist_ok=True)
-            effective_db_url = f"sqlite:///{live_db_path}"
+            if is_remote_db_url:
+                effective_db_url = explicit_db_url
+            else:
+                live_db_path.parent.mkdir(parents=True, exist_ok=True)
+                effective_db_url = f"sqlite:///{live_db_path}"
             effective_adapter_dir = str(live_adapter_dir)
 
         # Deduplicate & reuse existing session for the exact same (runtime, world, surface, role, actor, rls)
@@ -1271,7 +1299,7 @@ class M0SessionManager:
             "mode": mode,
             "world_id": world_id,
             "db_url": effective_db_url,
-            "db_path": str(live_db_path) if mode == "live" else "",
+            "db_path": "" if (mode != "live" or is_remote_db_url) else str(live_db_path),
             "sandbox_source_db": str(live_db_path) if mode == "sandbox" else "",
             "sandbox_target_db": str(target_db) if mode == "sandbox" else "",
             "sandbox_source_adapter_dir": str(live_adapter_dir) if mode == "sandbox" else "",
@@ -1290,6 +1318,8 @@ class M0SessionManager:
             init_cfg["instance_id"] = str(params.instance_id)
         if params.display_name:
             init_cfg["display_name"] = str(params.display_name)
+        if params.actor_display_name:
+            init_cfg["actor_display_name"] = str(params.actor_display_name)
         if params.world_uri:
             init_cfg["world_uri"] = str(params.world_uri)
 
@@ -1702,6 +1732,27 @@ class M0SessionManager:
                             result["role_dashboard_meta"] = rm
                     except Exception:
                         pass
+                elif (
+                    cmd == "query_objects"
+                    and rec.last_role_meta is not None
+                    and result["card"].get("card_type") != "role"
+                ):
+                    result["role_dashboard_meta"] = rec.last_role_meta
+            elif (
+                isinstance(result, dict)
+                and cmd == "world_ops"
+                and args.get("op") == "import_tabular"
+                and result.get("committed")
+                and rec.init_cfg.get("surface", "role") == "role"
+            ):
+                try:
+                    hb = self._rpc(rec.proc, rec.read_buf, "get_role_handbook", {})
+                    rm = _extract_role_dashboard_meta(hb.get("card") if isinstance(hb, dict) else None)
+                    if rm is not None:
+                        rec.last_role_meta = rm
+                        result["role_dashboard_meta"] = rm
+                except Exception:
+                    pass
             return result
 
     def reload_session(self, session_id: str) -> dict[str, Any]:

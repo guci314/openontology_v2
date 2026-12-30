@@ -353,7 +353,7 @@ export function _formatScaledDecimal(bigVal, scale = 4) {
 
 export function formatValue(val, fieldName = "", fieldLabel = "") {
   if (val === null || val === undefined) return "—";
-  if (val === "") return "（空）";
+  if (val === "") return "—";
   if (typeof val === "boolean") return val ? "是" : "否";
   const fnStr = String(fieldName || "");
   const flStr = String(fieldLabel || "");

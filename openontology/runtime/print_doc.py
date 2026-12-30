@@ -18,7 +18,36 @@ def _esc(val: Any) -> str:
     return html.escape(str(val if val is not None else ""), quote=True)
 
 
-def _fmt_cell(val: Any, *, state_labels: Mapping[str, str] | None = None, choice_labels: Mapping[str, str] | None = None) -> str:
+def _format_thousands(raw: Any) -> str | None:
+    from decimal import Decimal, InvalidOperation
+
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, (Decimal, float)):
+        s = str(raw)
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if not s or not any(ch.isdigit() for ch in s):
+            return None
+    else:
+        return None
+    try:
+        d = Decimal(s)
+    except InvalidOperation:
+        return None
+    if "." in s:
+        dec_places = len(s.split(".", 1)[1])
+        return f"{d:,.{dec_places}f}"
+    return f"{d:,.0f}"
+
+
+def _fmt_cell(
+    val: Any,
+    *,
+    state_labels: Mapping[str, str] | None = None,
+    choice_labels: Mapping[str, str] | None = None,
+    is_numeric: bool = False,
+) -> str:
     if val is None or val == "":
         return "—"
     if isinstance(val, bool):
@@ -35,6 +64,10 @@ def _fmt_cell(val: Any, *, state_labels: Mapping[str, str] | None = None, choice
         if all(isinstance(x, Mapping) for x in val):
             return f"共 {len(val)} 条明细"
         return "、".join(str(x) for x in val)
+    if is_numeric:
+        num_fmt = _format_thousands(val)
+        if num_fmt is not None:
+            return num_fmt
     s = str(val)
     if choice_labels and s in choice_labels:
         return str(choice_labels[s])
@@ -75,7 +108,12 @@ def render_entity_print_html(
             continue
         ch_lbls = f.get("choice_labels") if isinstance(f.get("choice_labels"), Mapping) else None
         st_lbls = state_labels if fname == "status" else None
-        formatted = _fmt_cell(raw_val, state_labels=st_lbls, choice_labels=ch_lbls)
+        formatted = _fmt_cell(
+            raw_val,
+            state_labels=st_lbls,
+            choice_labels=ch_lbls,
+            is_numeric=bool(f.get("is_numeric")),
+        )
         kv_cards.append(
             f'<div class="kv"><div class="kv-k">{_esc(flbl)}</div><div class="kv-v">{_esc(formatted)}</div></div>'
         )
@@ -108,7 +146,9 @@ def render_entity_print_html(
                 cn = str(c.get("name") or "")
                 c_ch = c.get("choice_labels") if isinstance(c.get("choice_labels"), Mapping) else None
                 c_st = r_state_labels if cn == "status" else None
-                tds.append(f"<td>{_esc(_fmt_cell(r.get(cn), state_labels=c_st, choice_labels=c_ch))}</td>")
+                tds.append(
+                    f"<td>{_esc(_fmt_cell(r.get(cn), state_labels=c_st, choice_labels=c_ch, is_numeric=bool(c.get('is_numeric'))))}</td>"
+                )
             trs.append(f"<tr>{''.join(tds)}</tr>")
         rel_sections.append(
             f'<section class="sec"><h2>{_esc(rt_tbl.get("label") or rt_tbl.get("entity_type"))}（{len(rows)} 条）</h2>'
