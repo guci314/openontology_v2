@@ -93,7 +93,11 @@ description: "OpenOntology v4 三阶段研发与实盘验收协作规程（Antig
      - **M1 接线层（`runtime/`）**：外部回执中继漏分支（如 `reject` 退单未联动）、幂等撞单、同步口径不一致、缺手动主数据刷新或外设对账差分 → 派回 `OpenOntology AI-FDE`（遵循 `oo-fde`）修复 `runtime/` + 补集成证伪测试；
      - **M2 平台底座层（内核 DSL / 运行态与 OSDK / MCP 与卡片编译器 / Antigravity 与 DSH 双端 UI）**：
        - **常规外部客户本体目录**：严禁越界修改平台源码，仅如实记录在交付报告的「平台底座建议」中；
-       - **平台内核仓自举模式 / 用户显式授权**：**严禁 Leader、Builder 或 AI-FDE 在 M1 上下文中顺手混改 M2 代码**，必须由 Leader 独立拉起认知隔离的 **M2 平台工程师**（遵循 `oo-m2` 技能，或按用户指定委派独立 M2 会话）专责通用化修复、重打双端 UI 产物并通过 `render.test.mjs`、`test_mcp_apps_and_plugin.py` 与 `test_architecture_boundaries.py`（Gate 1–6），严禁触碰目标业务本体目录；M2 平台工程师可与 M1 侧 Builder / AI-FDE 并行工作，收齐双方回执后再重启临时工作台进入下一轮复测。
+       - **平台内核仓自举模式 / 用户显式授权（零人工介入自动闭环 · A+B 自动寻址）**：**严禁 Leader、Builder 或 AI-FDE 在 M1 上下文中顺手混改 M2 代码**，且**禁止停下来问用户“要不要派给 M2”或要求用户手动切窗口传话**；Leader 启动时自动在 `.openontology/peer_sessions.json`（已 `.gitignore`）登记自身 `oo_team_session_id`，分诊出 M2 共性缺陷后按以下 A+B 策略自动派单：
+         - **策略 A（优先直连在线 M2 会话）**：读取 `.openontology/peer_sessions.json` 中的 `m2_session_id`，直接 `send_message` 派发结构化缺陷单（复现步骤 + 现象 + 截图路径 + 自身会话 ID），并可同步并行调度 M1 侧 Builder / AI-FDE 修复；
+         - **策略 B（无在线 M2 会话时自动兜底）**：若未登记 `m2_session_id` 或 `send_message` 不可达，自动通过 `invoke_subagent`（`TypeName: "self"`, `Role: "OpenOntology M2 Platform Engineer"`）拉起认知隔离的 M2 子代理遵循 `oo-m2` 技能完成通用修复、双端重打包与下限门禁；
+         - **自动唤醒重启复测**：收到 M2 修复回执后**自动唤醒并立即重启临时工作台进程**（新隔离库）拉起下一轮黑盒复测与独立盲点审查，全程无需用户介入（仅在全部目标场景达成 `SIGN_OFF`、涉及业务规则拍板或触及 3 轮硬上限未收敛时才主动打扰用户）；
+         - **多场景正交底座回归**：当收到 M2 会话经 `send_message` 委托执行底座多场景验收时，直接按 `docs/qa/m2_orthogonal_acceptance_matrix.md` 自动执行正交多场景黑盒客户验收直至全部 `SIGN_OFF`，再将最终结论经 `send_message` 回传 M2 并同步向用户交付。
    - 修复完成后重启临时工作台（新隔离库），把盲点审查员给出的 **1~3 条纯中文业务情境线索** 融进宽泛业务目标请黑盒客户复测；
    - **收敛退出条件**：黑盒客户确认 **P0 = 0、P1 = 0 且愿意上线**，**且**独立盲点审查员给出 **`SIGN_OFF`**（或达到 **3 轮硬上限**即停手收敛并如实汇报残余项）。
 4. **清理现场与纯中文交付**：

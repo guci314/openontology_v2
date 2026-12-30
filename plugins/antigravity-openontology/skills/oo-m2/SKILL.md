@@ -71,9 +71,12 @@ description: "OpenOntology v4 M2 平台底座工程师（内核元模型 DSL / �
      tests/test_mcp_apps_and_plugin.py \
      tests/test_architecture_boundaries.py
    ```
-   - 若改动涉及内核 DSL、运行态、联邦或蒸馏，追加运行对应的 `tests/test_*.py` 回归套件；
-   - 若改动涉及工作台布局、表单网格、表格或交互控件，**必须**用无头 Chromium 启动通用回归示例（如 `examples.facility.runtime.facility_runtime`）在 `1280×900` 宽屏下验收 HTTP 200、0 控制台错误，并**肉眼检查截图**确认无截断、无英文黑话泄漏。
+   - 若改动涉及内核 DSL、运行态、联邦或蒸馏，追加运行对应的 `tests/test_*.py` 回归套件与 `tests/test_m2_orthogonal_scenarios.py`（批量 `check_pim_gates` + 6 场景正交健康度与沙盘 SHA-256 指纹）；
+   - 若改动涉及工作台布局、表单网格、表格、配色或交互控件，**必须**运行 18 秒零 LLM 多场景真实 Chromium UI 硬预言机 `scripts/verify_m2_ui_oracles.py`（实测 1440px 行尾操作列 0px 裁切、1440px 嵌套 440px DSH `@container` 折叠、360px DSH 暗黑/浅色 WCAG 对比度与 `>= 11px` 字号、0 控制台错误）；**不再由 M2 自己重复扮演黑盒业务客户走剧情**（全部黑盒客户实盘验收统一交由 `oo-team` 执行）。
 4. **插件目录同步检查**：
    - 若修改了 `plugins/antigravity-openontology/` 下的 `plugin.json`、`rules/AGENTS.md` 或 `skills/*/SKILL.md`，务必同步至本地已安装插件目录 `/Users/guci/.gemini/config/plugins/openontology/`。
-5. **结构化回执**：
-   - 完成后向 `oo-team` Leader（或委派会话）返回：① 修复清单（逐项说明通用机制）；② 改动文件与双端打包状态；③ 前端单测、Python 平台单测、Gate 1–6 门禁及无头浏览器实测结果；④ 确认未触碰任何具体业务本体目录。对外向最终业务客户转述时，由 Leader 统一转换为自然中文业务语言。
+5. **与 `oo-team` 零人工介入双向自动闭环（A+B 自动寻址）**：
+   - 启动或接单时，将本会话 ID 自动登记到工作区未跟踪状态文件 `.openontology/peer_sessions.json` 的 `m2_session_id` 字段（该目录已在 `.gitignore` 中，严格遵守 Gate 6）；
+   - **自动响应派单**：收到 `oo-team` 经 `send_message` 派发的 M2 缺陷单后，**无需等待用户转发或确认**，立即自动完成根因修复 → 永久单测棘轮 → 双端重打包 → Gate 1–6 + `tests/test_m2_orthogonal_scenarios.py` + `scripts/verify_m2_ui_oracles.py` 全绿；
+   - **自动回执唤醒复测**：全绿后立即通过 `send_message` 回执 `oo-team`（优先发往来信方会话 ID 或 `.openontology/peer_sessions.json` 中的 `oo_team_session_id`），写明：① 通用机制修复清单；② 改动文件与双端打包状态；③ 单测、Gate 1–6 及 Chromium UI 硬预言机结果；④ 确认未触碰具体业务本体目录，并明确指示 `oo-team` **立刻自动重启工作台继续下一轮黑盒复测，无需让用户中转**；
+   - **M2 大改主动触发正交多场景验收**：当 M2 主动完成跨行业底座大改并通过本地下限门禁后，自动 `send_message` 委托 `oo-team` 按 `docs/qa/m2_orthogonal_acceptance_matrix.md` 开展正交多场景黑盒客户验收（若 `.openontology/peer_sessions.json` 中无在线 `oo_team_session_id`，再向用户汇报或按需拉起隔离验收代理）。对外向最终业务客户转述时，由 `oo-team` Leader 统一转换为自然中文业务语言。

@@ -104,8 +104,10 @@ def _write_tutorial_park_project(root: Path, *, include_public_readonly: bool = 
 
 
             @onto.service
-            class PublicParkPortalService(Service, PublicParkPortalApi):
-                """对外公开查询与回调服务实现。"""
+            class PublicParkPortalService(Service):
+                """对外公开自助查询、自助报修与回调服务实现（public Service）。"""
+
+                public = True
 
                 @op(readonly=True, description="查询当前可报修的在册商铺列表")
                 def list_active_shops(self, tx: ReadContext, building: str = "") -> list[PublicShopItem]:
@@ -113,6 +115,43 @@ def _write_tutorial_park_project(root: Path, *, include_public_readonly: bool = 
                     if building.strip():
                         rows = [r for r in rows if r.building == building.strip()]
                     return [PublicShopItem(unit_code=r.unit_code, building=r.building, tenant_name=r.tenant_name) for r in rows]
+
+                @op(roles=("ReceptionDeskRole", "DispatcherRole", "admin"), description="租户自助提交园区报修单")
+                def submit_ticket(
+                    self,
+                    tx: TxContext,
+                    unit_id: str,
+                    description: str,
+                    priority: str = "normal",
+                    ticket_id: str = "",
+                ) -> str:
+                    unit = tx.require(ShopUnit, unit_id)
+                    if unit.status != "active":
+                        raise InvariantError(f"单元 {unit.unit_code} 已停用", code="UNIT_INACTIVE")
+                    tid = ticket_id.strip() or tx.generate_id(RepairTicket)
+                    tx.add(
+                        RepairTicket(
+                            ticket_id=tid,
+                            building=unit.building,
+                            unit_id=unit.unit_code,
+                            description=description.strip(),
+                            priority=priority,
+                            created_at=tx.now,
+                            status="open",
+                        )
+                    )
+                    tx.add(
+                        WorkItem(
+                            item_id=f"WI-TRIAGE-{tid}",
+                            from_role="ReceptionDeskRole",
+                            to_target="DispatcherRole",
+                            operation="triage_ticket",
+                            summary=f"外部自助门户新提交报修 {tid}：{description.strip()}",
+                            payload={"ticket_id": tid, "unit_id": unit.unit_code},
+                            rls_scope={"building": unit.building},
+                        )
+                    )
+                    return tid
 
                 @op(readonly=True, description="按工单编号查询报修处理进度")
                 def check_ticket_status(self, tx: ReadContext, ticket_id: str) -> PublicTicketStatus:
@@ -566,6 +605,7 @@ def test_user_manual_completeness_and_zero_self_contradictions() -> None:
         "### 教程 7",
         "### 教程 8",
         "### 教程 9",
+        "### 教程 10",
     ):
         assert heading in biz_text, f"Missing {heading} in docs/user_manual.md"
         assert heading in eng_text, f"Missing {heading} in docs/agent_engineering_manual.md"
@@ -621,6 +661,12 @@ def test_user_manual_completeness_and_zero_self_contradictions() -> None:
     assert "沙盘模式" in biz_text
     assert "自动化客户验收" in biz_text
     assert "跨企业" in biz_text
+    assert "情景化业务工作台" in biz_text
+    assert "虚拟社会总控台" in biz_text
+    assert "多轮自然语言对话柜台" in biz_text
+    assert "主体间洽谈实录" in biz_text
+    assert "跨世界清算与协同流水" in biz_text
+    assert "重置沙盘" in biz_text
 
     # ---- 2. Agent Engineering Manual: Precision API & Gate Completeness ----
     for required_api in (
@@ -628,7 +674,18 @@ def test_user_manual_completeness_and_zero_self_contradictions() -> None:
         "compose_ontology",
         "extends=(",
         "openontology_stdlib",
+        "22 个",
+        "kpi=True",
+        "KPI_MUST_BE_READONLY",
         "@onto.role(public=True)",
+        "CounterChatManager",
+        "run_agent_to_counter_negotiation",
+        "delete_society_world",
+        "flow_direction",
+        "negotiation_threads",
+        "reset_sandbox",
+        "BINDING_REVOKED",
+        "verify_m2_ui_oracles.py",
         'actor_type="agent"',
         "rt.bind_role(",
         "rt.bind_human_role(",
@@ -656,6 +713,7 @@ def test_user_manual_completeness_and_zero_self_contradictions() -> None:
     assert '为总部岗位配置 `{"plant_code": "*"}`' not in eng_text
     assert "ProvidedPort" not in eng_text
     assert "RequiredPort" not in eng_text
+    assert "内置 17 个" not in eng_text
 
 
 def test_tutorials_1_through_7_end_to_end_executable_journey(tmp_path: Path) -> None:
@@ -779,7 +837,10 @@ def test_tutorials_1_through_7_end_to_end_executable_journey(tmp_path: Path) -> 
     )
     try:
         pub_sum = w_pub.summary()
-        assert "RepairService.create_ticket" in pub_sum["role_summary"]["allowed_actions"]
+        # RFC-0012 Decision 1: symbolic public Service ops on surface='public'; public Role exposed as conversational counter
+        assert "PublicParkPortalService.submit_ticket" in pub_sum["role_summary"]["allowed_actions"]
+        assert "RepairService.create_ticket" not in pub_sum["role_summary"]["allowed_actions"]
+        assert "ReceptionDeskRole" in pub_sum["role_summary"]["public_roles"]
         assert "PublicParkPortalService.list_active_shops" in pub_sum["role_summary"]["readonly_services"]
         assert pub_sum["card"]["card_type"] == "role"
         assert len(pub_sum["card"]["payload"]["shortcuts"]["write_ops"]) >= 1
@@ -792,21 +853,23 @@ def test_tutorials_1_through_7_end_to_end_executable_journey(tmp_path: Path) -> 
         shop_codes = {s["unit_code"] for s in shops_res["result"]}
         assert "A-101" in shop_codes and "B-201" not in shop_codes
 
-        # Step 3b: Dry-run & commit ticket creation via public role
+        # Step 3b: Dry-run & commit ticket creation via public self-service Service + open ReceptionDeskRole counter thread
         dry = w_pub.dry_run_action(
             {
-                "action": "RepairService.create_ticket",
+                "action": "PublicParkPortalService.submit_ticket",
                 "params": {"unit_id": "A-101", "description": "洗手间水龙头滴水", "priority": "urgent"},
             }
         )
         assert dry["dry_run"] is True
         inv = w_pub.invoke_action(
             {
-                "action": "RepairService.create_ticket",
+                "action": "PublicParkPortalService.submit_ticket",
                 "params": {"unit_id": "A-101", "description": "洗手间水龙头滴水", "priority": "urgent", "ticket_id": "RT-PUB-01"},
             }
         )
         assert inv["result"]["return_value"] == "RT-PUB-01"
+        ct = w_pub.world_ops({"op": "counter_open_thread", "public_role": "ReceptionDeskRole", "caller_display_name": "租户王先生"})
+        assert ct["thread"]["public_role"] == "ReceptionDeskRole"
 
         # Step 3c: Check progress via public readonly service
         st = w_pub.call_readonly_service(
@@ -814,11 +877,14 @@ def test_tutorials_1_through_7_end_to_end_executable_journey(tmp_path: Path) -> 
         )
         assert st["result"]["status"] == "open"
 
-        # Step 3d: Public surface MUST block internal query_objects, work_items, and private dispatch/close!
+        # Step 3d: Public surface MUST block internal query_objects, work_items, private Service & private dispatch/close!
         with pytest.raises(PermissionDeniedError):
             w_pub.query_objects({"entity": "ShopUnit"})
         with pytest.raises(PermissionDeniedError):
             w_pub.work_items({"op": "inbox"})
+        with pytest.raises(GovernanceViolationError) as exc_priv_svc:
+            w_pub.invoke_action({"action": "RepairService.create_ticket", "params": {"unit_id": "A-101", "description": "绕过公开服务直调内部服务"}})
+        assert exc_priv_svc.value.code == "PUBLIC_BOUNDARY_REQUIRED"
         with pytest.raises(GovernanceViolationError) as exc_priv:
             w_pub.invoke_action({"action": "RepairTicket.dispatch", "params": {"ticket_id": "RT-PUB-01", "technician_name": "张三"}})
         assert exc_priv.value.code == "PUBLIC_BOUNDARY_REQUIRED"
@@ -1175,12 +1241,21 @@ def test_m2_combinatorial_feature_matrix_projection_and_surface_invariants(tmp_p
             )
             try:
                 pub_sum = w.summary()
-                total_ops = len(pub_sum["role_summary"]["allowed_actions"]) + len(pub_sum["role_summary"]["readonly_services"])
-                assert total_ops >= 1, f"{case_name}: surface='public' opened an EMPTY workbench! {pub_sum}"
+                total_entries = (
+                    len(pub_sum["role_summary"]["allowed_actions"])
+                    + len(pub_sum["role_summary"]["readonly_services"])
+                    + len(pub_sum["role_summary"]["public_roles"])
+                )
+                assert total_entries >= 1, f"{case_name}: surface='public' opened an EMPTY workbench! {pub_sum}"
                 if has_pub_role:
-                    assert "submit_doc" in pub_sum["role_summary"]["allowed_actions"]
-                    res = w.invoke_action({"action": "submit_doc", "params": {"doc_id": "D-1", "note": "ok"}})
-                    assert res["result"]["return_value"] == "D-1"
+                    # RFC-0012 Decision 1: public Role is conversational counter (NOT flattened into anonymous action buttons!)
+                    assert "PublicCounter" in pub_sum["role_summary"]["public_roles"]
+                    assert "submit_doc" not in pub_sum["role_summary"]["allowed_actions"]
+                    with pytest.raises(GovernanceViolationError) as exc_pub_role:
+                        w.invoke_action({"action": "submit_doc", "params": {"doc_id": "D-1", "note": "ok"}})
+                    assert exc_pub_role.value.code == "PUBLIC_BOUNDARY_REQUIRED"
+                    ct = w.world_ops({"op": "counter_open_thread", "public_role": "PublicCounter"})
+                    assert ct["thread"]["public_role"] == "PublicCounter"
             finally:
                 w.close()
         finally:
