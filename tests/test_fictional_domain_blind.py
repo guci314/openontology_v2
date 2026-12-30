@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def test_gate1_pim_dsl_and_m1_domain_zero_sqlalchemy_or_io_imports() -> None:
     """Gate 1: Both openontology/dsl.py (PIM) and M1 domains must have ZERO sqlalchemy/DB/IO imports."""
     forbidden_roots = {"sqlalchemy", "sqlite3", "psycopg", "requests", "httpx", "urllib", "os"}
-    for target in (ROOT / "openontology" / "dsl.py", ROOT / "openontology" / "__init__.py", ROOT / "examples" / "o2c" / "domain" / "o2c_domain.py"):
+    for target in (ROOT / "openontology" / "dsl.py", ROOT / "openontology" / "__init__.py", ROOT / "examples" / "_archive" / "o2c" / "domain" / "o2c_domain.py"):
         tree = ast.parse(target.read_text(encoding="utf-8"))
         imported: set[str] = set()
         for node in ast.walk(tree):
@@ -45,7 +45,7 @@ def test_gate1_pim_dsl_and_m1_domain_zero_sqlalchemy_or_io_imports() -> None:
             sys.executable,
             "-c",
             (
-                "import sys, openontology, examples.o2c.domain.o2c_domain; "
+                "import sys, openontology, examples._archive.o2c.domain.o2c_domain; "
                 "assert 'sqlalchemy' not in sys.modules, 'sqlalchemy leaked into PIM'; "
                 "assert 'openontology.runtime' not in sys.modules, 'runtime leaked into PIM'; "
                 "print('CLEAN_PIM')"

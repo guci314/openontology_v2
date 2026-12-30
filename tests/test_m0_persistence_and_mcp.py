@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from examples.retail_o2c.runtime.retail_runtime import (
+from examples._archive.retail_o2c.runtime.retail_runtime import (
     LEGACY_CRM_SAMPLE_ROWS,
     build_runtime as build_retail_runtime,
 )
@@ -221,7 +221,7 @@ def test_m0_mcp_tool_listing_and_security_gates(tmp_path: Path) -> None:
         }
 
         db_path = str(tmp_path / "sec_brain.sqlite3")
-        rt_mod = "examples.retail_o2c.runtime.retail_runtime"
+        rt_mod = "examples._archive.retail_o2c.runtime.retail_runtime"
 
         # 1) admin role forbidden by default
         r_admin = _rpc_call(srv, "open_session", {"runtime_module": rt_mod, "role": "admin", "db_path": db_path})
@@ -288,7 +288,7 @@ def build_runtime() -> OntologyRuntime:
 def test_m0_mcp_end_to_end_persistent_flow_rls_masking_and_sandbox_isolation(tmp_path: Path) -> None:
     srv = create_m0_mcp_server()
     db_path = tmp_path / "data" / "brain.sqlite3"
-    rt_mod = "examples.retail_o2c.runtime.retail_runtime"
+    rt_mod = "examples._archive.retail_o2c.runtime.retail_runtime"
 
     try:
         # 1) Open live session as SalesManager (org=HQ)
@@ -691,7 +691,7 @@ def build_runtime(*, db_url: str | None = None, adapter_state_dir=None) -> Ontol
             srv,
             "open_session",
             {
-                "runtime_module": "examples.retail_o2c.runtime.retail_runtime",
+                "runtime_module": "examples._archive.retail_o2c.runtime.retail_runtime",
                 "role": "SalesManager",
                 "rls_tags": {"org": "HQ"},
                 "mode": "live",
@@ -778,7 +778,7 @@ def test_m0_mcp_stdio_entrypoint(tmp_path: Path) -> None:
             "params": {
                 "name": "open_session",
                 "arguments": {
-                    "runtime_module": "examples.retail_o2c.runtime.retail_runtime",
+                    "runtime_module": "examples._archive.retail_o2c.runtime.retail_runtime",
                     "role": "RetailStoreManager",
                     "rls_tags": {"org": "HQ"},
                     "mode": "live",

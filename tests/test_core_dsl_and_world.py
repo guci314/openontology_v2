@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from examples.o2c.domain.o2c_domain import (
+from examples._archive.o2c.domain.o2c_domain import (
     CustomerProfile,
     SalesOrder,
     complete_delivery,

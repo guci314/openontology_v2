@@ -5,7 +5,7 @@ Covers all four Phase 2 pillars:
    + ``HttpOpenApiServiceAdapter`` + ``HttpA2AAgentAdapter`` over real TCP/HTTP with HMAC-SHA256 anti-tamper,
    anti-replay, live ``/openapi.json`` contract check, ``@webhook`` idempotency, Gate-6 403, and A2A WorkItem push).
 2. Existing Real Repo Ontologies Federation via Monotonic ``extends`` + Thin Protocol Packs:
-   unmodified ``examples.retail_o2c`` x unmodified ``examples.freight`` x Clearing Bank on ``InProcessFederationBus``.
+   unmodified ``examples._archive.retail_o2c`` x unmodified ``examples._archive.freight`` x Clearing Bank on ``InProcessFederationBus``.
 3. Dual-Speed ``VirtualSocietyRunner`` Fast-Gate Short-Circuit (Stage 1 failure blocks Stage 2 -> 0 LLM calls!).
 4. Multi-Round Bilevel Coordinate-Descent Ratchet Loop (``run_bilevel_ratchet_loop``) with
    black-box ``LLMSelfishFirmPolicy`` + ``ExogenousShock`` + heterogeneous model-family audit +
@@ -272,15 +272,15 @@ CUSTOMS_PACK = ProtocolPackSpec(
 
 
 def test_real_existing_ontologies_retail_o2c_x_freight_federation_with_l0_physics_and_clocks() -> None:
-    """Connect ACTUAL unmodified examples/retail_o2c and examples/freight via monotonic extends + Protocol Packs."""
-    from examples.freight.domain.freight_domain import (
+    """Connect ACTUAL unmodified examples/_archive/retail_o2c and examples/_archive/freight via monotonic extends + Protocol Packs."""
+    from examples._archive.freight.domain.freight_domain import (
         BrokerCounterparty,
         CustomsDeclaration,
         freight as base_freight,
     )
-    from examples.freight.runtime.freight_runtime import BrokerReplyNegotiator
-    from examples.o2c.domain.o2c_domain import Delivery
-    from examples.retail_o2c.domain.retail_o2c_domain import (
+    from examples._archive.freight.runtime.freight_runtime import BrokerReplyNegotiator
+    from examples._archive.o2c.domain.o2c_domain import Delivery
+    from examples._archive.retail_o2c.domain.retail_o2c_domain import (
         Invoice,
         Payment,
         retail as base_retail,

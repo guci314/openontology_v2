@@ -15,7 +15,7 @@ from openontology.runtime.brain_sim import resolve_simulation_model
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = REPO_ROOT / "plugins" / "antigravity-openontology"
-RETAIL_RUNTIME = "examples.retail_o2c.runtime.retail_runtime"
+RETAIL_RUNTIME = "examples._archive.retail_o2c.runtime.retail_runtime"
 
 
 def test_m0_mcp_server_declares_resources_and_mcp_app_meta() -> None:
@@ -498,7 +498,7 @@ def test_m0_session_transparent_rehydration_across_server_restart(tmp_path: Path
 
 def test_r1_to_r10_general_m2_and_m0_card_enhancements(tmp_path: Path) -> None:
     """Ratchet GAN Round 1 Evaluator findings (R1-R10) as permanent M2+M0 regressions."""
-    from examples.retail_o2c.domain.retail_o2c_domain import retail
+    from examples._archive.retail_o2c.domain.retail_o2c_domain import retail
 
     # R1: M2 AST tracks `order = SalesOrder(...); tx.add(order)` & collapses ExportOrder PK inheritance
     hints = retail.infer_action_param_hints(retail.actions["create_order"])

@@ -72,7 +72,7 @@ def test_facility_repair_happy_path_is_linear_and_reports_exact_omitted_branches
 
 
 def test_o2c_happy_path_filters_negative_and_master_actions_while_preserving_completion() -> None:
-    from examples.o2c.domain.o2c_domain import o2c
+    from examples._archive.o2c.domain.o2c_domain import o2c
 
     mm = o2c.to_mermaid()
     hp = mm["happy_path"]

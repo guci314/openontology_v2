@@ -313,7 +313,7 @@ class MiniService(Service, MiniApi):
 
 
 def test_o2c_entity_action_workitem_surfaces_in_service_boundary() -> None:
-    from examples.o2c.domain.o2c_domain import o2c
+    from examples._archive.o2c.domain.o2c_domain import o2c
 
     mm = o2c.to_mermaid()
     assert "DOM_CORE -->|协作任务：patch_account| EXT_S_LegacyCrmService" in mm["service_boundary"]

@@ -156,7 +156,7 @@ def _extract_code_string_and_name_tokens(source: str) -> set[str]:
 
 
 def _discover_m1_domain_files() -> list[Path]:
-    return sorted(EXAMPLES_ROOT.glob("*/domain/*.py"))
+    return sorted(EXAMPLES_ROOT.rglob("domain/*.py"))
 
 
 def _discover_m1_entity_names() -> set[str]:

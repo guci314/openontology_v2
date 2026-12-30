@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from examples.o2c.domain.o2c_domain import (
+from examples._archive.o2c.domain.o2c_domain import (
     CustomerProfile,
     Delivery,
     ExportOrder,

@@ -70,7 +70,7 @@ def test_builder_mcp_happy_path_and_gate_falsification(tmp_path: Path) -> None:
     srv = create_builder_mcp_server()
 
     # 1. inspect_ontology on pure PIM O2C domain (including deterministic Mermaid projections)
-    insp = _rpc_call(srv, "inspect_ontology", {"module_path": "examples.o2c.domain.o2c_domain"})
+    insp = _rpc_call(srv, "inspect_ontology", {"module_path": "examples._archive.o2c.domain.o2c_domain"})
     assert insp["ok"] is True
     assert "SalesOrder" in insp["data"]["entities"]
     assert "SalesManager" in insp["data"]["roles"]
@@ -85,8 +85,8 @@ def test_builder_mcp_happy_path_and_gate_falsification(tmp_path: Path) -> None:
     assert "[*] --> draft" in mermaid["state_diagrams"]["SalesOrder"]
     assert "delivered --> [*]" in mermaid["state_diagrams"]["SalesOrder"]
 
-    # 2. check_pim_gates passes cleanly on examples.o2c.domain.o2c_domain (including clean subprocess check)
-    gate_ok = _rpc_call(srv, "check_pim_gates", {"module_path": "examples.o2c.domain.o2c_domain"})
+    # 2. check_pim_gates passes cleanly on examples._archive.o2c.domain.o2c_domain (including clean subprocess check)
+    gate_ok = _rpc_call(srv, "check_pim_gates", {"module_path": "examples._archive.o2c.domain.o2c_domain"})
     assert gate_ok["ok"] is True
     assert gate_ok["data"]["passed"] is True
     assert gate_ok["data"]["violations"] == []
@@ -133,7 +133,7 @@ class StuckDoc(Entity):
         srv,
         "simulate_scenario",
         {
-            "module_path": "examples.o2c.domain.o2c_domain",
+            "module_path": "examples._archive.o2c.domain.o2c_domain",
             "dry_run_last": True,
             "steps": [
                 {
@@ -174,13 +174,13 @@ class StuckDoc(Entity):
 def test_fde_mcp_full_verification_and_missing_binding_detection(tmp_path: Path) -> None:
     srv = create_fde_mcp_server()
 
-    # 1. list_unbound_targets & verify_wiring pass on complete examples.o2c.runtime.acme_runtime
-    unbound = _rpc_call(srv, "list_unbound_targets", {"runtime_module": "examples.o2c.runtime.acme_runtime"})
+    # 1. list_unbound_targets & verify_wiring pass on complete examples._archive.o2c.runtime.acme_runtime
+    unbound = _rpc_call(srv, "list_unbound_targets", {"runtime_module": "examples._archive.o2c.runtime.acme_runtime"})
     assert unbound["ok"] is True
     assert unbound["data"]["ready"] is True
     assert unbound["data"]["unbound_count"] == 0
 
-    wiring = _rpc_call(srv, "verify_wiring", {"runtime_module": "examples.o2c.runtime.acme_runtime"})
+    wiring = _rpc_call(srv, "verify_wiring", {"runtime_module": "examples._archive.o2c.runtime.acme_runtime"})
     assert wiring["ok"] is True
     assert wiring["data"]["ok"] is True
 
@@ -188,7 +188,7 @@ def test_fde_mcp_full_verification_and_missing_binding_detection(tmp_path: Path)
     half_rt = tmp_path / "half_runtime.py"
     half_rt.write_text(
         """
-from examples.o2c.domain.o2c_domain import o2c
+from examples._archive.o2c.domain.o2c_domain import o2c
 from openontology.runtime import OntologyRuntime
 def build_runtime():
     return OntologyRuntime(o2c)
@@ -208,7 +208,7 @@ def build_runtime():
         srv,
         "verify_sync_adapter",
         {
-            "runtime_module": "examples.o2c.runtime.acme_runtime",
+            "runtime_module": "examples._archive.o2c.runtime.acme_runtime",
             "service_name": "LegacyCrmService",
             "external_id_field": "acct_id",
             "sample_rows": [
@@ -227,7 +227,7 @@ def build_runtime():
         srv,
         "verify_push_flow",
         {
-            "runtime_module": "examples.o2c.runtime.acme_runtime",
+            "runtime_module": "examples._archive.o2c.runtime.acme_runtime",
             "steps": [
                 {
                     "role": "admin",
@@ -276,7 +276,7 @@ def build_runtime():
         srv,
         "inspect_ledger",
         {
-            "runtime_module": "examples.o2c.runtime.acme_runtime",
+            "runtime_module": "examples._archive.o2c.runtime.acme_runtime",
             "steps": [
                 {
                     "role": "admin",

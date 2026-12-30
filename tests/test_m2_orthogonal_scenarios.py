@@ -457,7 +457,7 @@ def test_batch_pim_gates_across_orthogonal_example_ontologies(domain_rel: str) -
         ("mini_cafe_service_ledger", "examples/person_clockin_demo/runtime/clockin_demo_runtime.py", "StoreManagerRole", "DrinkMenuItem", False),
         ("erp_procurement_multiline", "examples/erp_procurement/runtime/jsherp_runtime.py", "BuyerRole", "PurchaseOrder", False),
         ("erp_sd_multitenant_masked", "examples/erp_sd/runtime/erp_sd_runtime.py", "SdStewardRole", "SdSalesOrder", False),
-        ("clinical_rx_compliance", "examples/clinical_rx/runtime/clinical_rx_runtime.py", "PharmacistRole", "Prescription", False),
+        ("clinical_rx_compliance", "examples/_archive/clinical_rx/runtime/clinical_rx_runtime.py", "PharmacistRole", "Prescription", False),
         ("erp_s4_unified_multimodule", "examples/erp_s4_unified/runtime/erp_s4_unified_runtime.py", "S4IntegrationControllerRole", "S4OrderToMakeCase", False),
     ],
 )

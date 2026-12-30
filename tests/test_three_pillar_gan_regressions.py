@@ -262,7 +262,7 @@ def test_psm_04_fde_fail_fast_and_non_short_circuit_wiring(tmp_path: Path) -> No
     ff = fde.call_tool(
         "verify_push_flow",
         {
-            "runtime_module": "examples.retail_o2c.runtime.retail_runtime",
+            "runtime_module": "examples._archive.retail_o2c.runtime.retail_runtime",
             "steps": [{"actor_id": "u1", "role": "SalesManager", "action": "no_such_action", "params": {}}],
             "advance_clock_seconds": 86400 * 3,
         },

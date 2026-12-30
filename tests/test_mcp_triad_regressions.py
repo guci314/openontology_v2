@@ -52,7 +52,7 @@ def test_builder_find_ontology_resolves_extending_child_over_imported_parent(tmp
     child_mod = tmp_path / "child_o2c_domain.py"
     child_mod.write_text(
         """
-from examples.o2c.domain.o2c_domain import o2c
+from examples._archive.o2c.domain.o2c_domain import o2c
 from openontology import Entity, Ontology, field
 
 child = Ontology("child_o2c_ext", extends=(o2c,))
@@ -256,7 +256,7 @@ class Reviewer(Role):
 # ---------------------------------------------------------------------------
 def test_fde_mcp_reports_work_item_receipts_persistence_compat_and_step_outcomes(tmp_path: Path) -> None:
     fde = create_fde_mcp_server()
-    hw_rt = "examples.hello_world.runtime.hello_world_runtime"
+    hw_rt = "examples._archive.hello_world.runtime.hello_world_runtime"
 
     w = _rpc(fde, "verify_wiring", {"runtime_module": hw_rt})
     assert w["ok"] is True
@@ -538,7 +538,7 @@ def build_runtime(*, db_url: str | None = None, adapter_state_dir=None) -> Ontol
 def test_m0_query_objects_coerces_iso_date_strings(tmp_path: Path) -> None:
     srv = create_m0_mcp_server()
     db_path = str(tmp_path / "date_query.sqlite3")
-    rt_mod = "examples.retail_o2c.runtime.retail_runtime"
+    rt_mod = "examples._archive.retail_o2c.runtime.retail_runtime"
     try:
         s_mgr = _rpc(
             srv,
