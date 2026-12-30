@@ -192,7 +192,7 @@ function createFocusSyncManager({ state, bridge, extractToolPayload, onApplyRemo
     return true;
   }
   async function pollFocus() {
-    if (polling || !bridge || typeof bridge.callServerTool !== "function")
+    if (polling || state._inFlightRpc > 0 || state.loadingText || state._societyOpen || !bridge || typeof bridge.callServerTool !== "function")
       return null;
     polling = true;
     try {
@@ -506,13 +506,40 @@ function matchesQuery(entry, q) {
   ].join(" ").toLowerCase();
   return hay.includes(needle);
 }
-function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitchSession, onActivateIdentity, onLoadDirectory, onToggleBindings, onToggleSociety }) {
+function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitchSession, onActivateIdentity, onLoadDirectory, onToggleBindings, onToggleSociety, onToggleStaffQueue, onCloseCounterChat, onToggleSop, onRefreshActive }) {
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
   const active = sessions.find((s) => s.session_id === state.activeSessionId) || sessions[0] || null;
   const switcherMode = state.switcherMode === "production" ? "production" : "directory";
   const roster = switcherMode === "directory" && state.identityRoster ? state.identityRoster : null;
   const host = el("div", "oo-switcher-wrap");
   host.setAttribute("data-oo-switcher-mode", switcherMode);
+  if (state._counterChat && state._counterChat.open) {
+    const chat = state._counterChat;
+    const th = chat.thread || {};
+    const mode = th.handler_mode || "human";
+    const ctxBar = el("div", "oo-session-bar oo-switcher-bar oo-chat-topbar");
+    ctxBar.setAttribute("data-oo-chat-topbar", "1");
+    const targetName = chat.targetDisplayName || "对外柜台";
+    const ctxLabel = chat.isPrivateChat ? `\uD83D\uDCAC ${targetName} · 个人私聊` : `\uD83D\uDCAC ${targetName} · ${chat.publicRoleLabel || "对外柜台"}`;
+    ctxBar.appendChild(el("span", "oo-switcher-current", ctxLabel));
+    ctxBar.appendChild(el("span", mode === "ai" ? "oo-badge oo-badge-role" : "oo-badge oo-badge-sandbox", mode === "ai" ? "\uD83E\uDD16 AI 接待" : "\uD83D\uDC64 人工接管"));
+    if (switcherMode === "directory" && typeof onToggleSociety === "function") {
+      const socBtn = el("button", "oo-btn oo-switcher-society-btn", "\uD83C\uDF10 虚拟社会");
+      socBtn.type = "button";
+      socBtn.setAttribute("data-oo-society-toggle", "1");
+      socBtn.addEventListener("click", () => onToggleSociety());
+      ctxBar.appendChild(socBtn);
+    }
+    if (typeof onCloseCounterChat === "function") {
+      const exitBtn = el("button", "oo-btn", "← 退出对话");
+      exitBtn.type = "button";
+      exitBtn.setAttribute("data-oo-chat-topbar-exit", "1");
+      exitBtn.addEventListener("click", () => onCloseCounterChat());
+      ctxBar.appendChild(exitBtn);
+    }
+    host.appendChild(ctxBar);
+    return host;
+  }
   const activeOnto = active && active.ontology || roster && roster.ontology || "";
   const activeWorldId = active && active.world_id || (active && active.mode === "sandbox" ? "sandbox" : "live");
   const buildSandboxMap = (onto) => {
@@ -535,8 +562,11 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
   const curIcon = active && active.surface === "mailbox" ? "\uD83D\uDCEC" : active && active.surface === "public" ? "\uD83C\uDF10" : curIsAgent ? "\uD83E\uDD16" : "\uD83D\uDC64";
   const curRoleDisp = active ? active.role_label || formatActorRole(active.role) : "未选择岗位";
   const curWho = active && active.display_name && active.display_name !== curRoleDisp ? `${active.display_name} · ${curRoleDisp}` : curRoleDisp;
-  const curWorldText = active ? worldDisplayLabel(activeWorldId, active.mode, activeSbMap, active.instance_label || active.instance_id || "") : "";
-  const curSpan = el("span", "oo-switcher-current", `${curIcon} ${curWho}`);
+  const cachedDash = active && state._dashboardBySession ? state._dashboardBySession[active.session_id] : null;
+  const worldNameChip = cachedDash && cachedDash.worldDisplayName || active && (active.instance_label || active.ontology_label) || "";
+  const showWorldPrefix = Boolean(cachedDash && worldNameChip && !curWho.startsWith(worldNameChip) && !(active && (active.surface === "public" || active.surface === "mailbox")));
+  const curWorldText = active ? showWorldPrefix ? active.mode === "sandbox" ? "沙盘演练" : "正式库" : worldDisplayLabel(activeWorldId, active.mode, activeSbMap, active.instance_label || active.instance_id || "") : "";
+  const curSpan = el("span", "oo-switcher-current", showWorldPrefix ? `${curIcon} ${worldNameChip} · ${curWho}` : `${curIcon} ${curWho}`);
   bar.appendChild(curSpan);
   const curIsFederated = Boolean(active && (active.is_federated || active.external_identity && String(active.external_identity).startsWith("world://")) || state.currentCard && state.currentCard.actor && state.currentCard.actor.external_identity && String(state.currentCard.actor.external_identity).startsWith("world://"));
   if (curIsFederated && !(active && (active.surface === "mailbox" || active.surface === "public"))) {
@@ -545,9 +575,48 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
   if (curIsAgent && !(active && (active.surface === "mailbox" || active.surface === "public"))) {
     bar.appendChild(el("span", "oo-badge oo-badge-role", "数字员工"));
   }
-  if (curWorldText) {
+  const activeSurface = active && active.surface || (state.currentCard && state.currentCard.card_type === "mailbox" ? "mailbox" : "role");
+  if (curWorldText && !(activeSurface === "public" && (!active || active.mode !== "sandbox"))) {
     const wCls = active && active.mode === "sandbox" ? "oo-badge oo-badge-sandbox" : "oo-badge oo-badge-live";
     bar.appendChild(el("span", wCls, curWorldText));
+  }
+  const managedPubRoles = state.currentCard && state.currentCard.payload && state.currentCard.payload.role && Array.isArray(state.currentCard.payload.role.managed_public_roles) ? state.currentCard.payload.role.managed_public_roles : cachedDash && Array.isArray(cachedDash.managedPublicRoles) ? cachedDash.managedPublicRoles : [];
+  if (activeSurface === "role" && managedPubRoles.length > 0 && typeof onToggleStaffQueue === "function") {
+    const waitingTotal = managedPubRoles.reduce((acc, m) => acc + (Number(m.waiting_count) || 0), 0);
+    const qOpen = Boolean(state._staffQueue && state._staffQueue.open);
+    const qLbl = qOpen ? "收起接待" : waitingTotal > 0 ? `\uD83D\uDCAC 接待队列 (${waitingTotal})` : "\uD83D\uDCAC 接待队列";
+    const qBtn = el("button", "oo-btn oo-switcher-queue-btn" + (waitingTotal > 0 ? " oo-btn-primary" : ""), qLbl);
+    qBtn.type = "button";
+    qBtn.setAttribute("data-oo-staff-queue-toggle", "1");
+    qBtn.addEventListener("click", () => onToggleStaffQueue());
+    bar.appendChild(qBtn);
+  }
+  const activeSops = Array.isArray(state._activeRoleSops) ? state._activeRoleSops : [];
+  const hasSituationDash = Boolean(cachedDash && activeSurface === "role");
+  if (hasSituationDash && activeSops.length > 0 && typeof onToggleSop === "function") {
+    const sopBtn = el("button", "oo-btn oo-switcher-sop-btn" + (state._sopDrawerOpen ? " oo-btn-on" : ""), "? 岗位指引");
+    sopBtn.type = "button";
+    sopBtn.setAttribute("data-oo-sop-toggle", "1");
+    sopBtn.addEventListener("click", () => onToggleSop());
+    bar.appendChild(sopBtn);
+  }
+  if (hasSituationDash && typeof onRefreshActive === "function") {
+    const refTopBtn = el("button", "oo-btn oo-switcher-refresh-btn", "↻ 刷新");
+    refTopBtn.type = "button";
+    refTopBtn.setAttribute("data-oo-topbar-refresh", "1");
+    refTopBtn.addEventListener("click", () => onRefreshActive());
+    bar.appendChild(refTopBtn);
+  }
+  if (activeSurface === "public" || activeSurface === "mailbox") {
+    if (activeSurface === "public" && switcherMode === "directory" && Boolean(state.societyOverview) && typeof onToggleSociety === "function") {
+      const socBtn = el("button", "oo-btn oo-switcher-society-btn", state._societyOpen ? "返回服务台" : "\uD83C\uDF10 虚拟社会");
+      socBtn.type = "button";
+      socBtn.setAttribute("data-oo-society-toggle", "1");
+      socBtn.addEventListener("click", () => onToggleSociety());
+      bar.appendChild(socBtn);
+    }
+    host.appendChild(bar);
+    return host;
   }
   const canSwitch = switcherMode === "directory" || sessions.length > 1;
   if (!canSwitch) {
@@ -558,15 +627,14 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
   toggleBtn.type = "button";
   toggleBtn.setAttribute("data-oo-switcher-toggle", "1");
   bar.appendChild(toggleBtn);
-  const activeSurface = active && active.surface || (state.currentCard && state.currentCard.card_type === "mailbox" ? "mailbox" : "role");
-  if (switcherMode === "directory" && activeSurface !== "mailbox" && activeSurface !== "public" && typeof onToggleBindings === "function") {
+  if (switcherMode === "directory" && typeof onToggleBindings === "function") {
     const bindBtn = el("button", "oo-btn oo-switcher-bindings-btn", state._bindingsOpen ? "收起绑定" : "\uD83D\uDD17 槽位绑定");
     bindBtn.type = "button";
     bindBtn.setAttribute("data-oo-bindings-toggle", "1");
     bindBtn.addEventListener("click", () => onToggleBindings());
     bar.appendChild(bindBtn);
   }
-  if (switcherMode === "directory" && activeSurface !== "mailbox" && activeSurface !== "public" && typeof onToggleSociety === "function") {
+  if (switcherMode === "directory" && typeof onToggleSociety === "function") {
     const socBtn = el("button", "oo-btn oo-switcher-society-btn", state._societyOpen ? "返回岗位" : "\uD83C\uDF10 虚拟社会");
     socBtn.type = "button";
     socBtn.setAttribute("data-oo-society-toggle", "1");
@@ -1198,6 +1266,55 @@ var STATUS_LABELS = {
   suspended: { text: "已暂停", cls: "oo-pill oo-pill-warn" },
   revoked: { text: "已解除", cls: "oo-pill oo-pill-err" }
 };
+function createBindingsCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render }) {
+  const loadBindings = async () => {
+    if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function")
+      return;
+    state._bindingsLoading = true;
+    state._bindingsError = "";
+    render();
+    try {
+      const res = extractToolPayload(await bridge.callServerTool({
+        name: "world_ops",
+        arguments: { session_id: state.activeSessionId, op: "list_bindings", include_disabled: true, ui_initiated: true }
+      }));
+      state._bindingsLoading = false;
+      if (res.error)
+        state._bindingsError = res.error.message || "无法读取绑定清单";
+      else
+        state._bindingsData = res.data || { bindings: [] };
+    } catch (err) {
+      state._bindingsLoading = false;
+      state._bindingsError = err && err.message || "无法读取绑定清单";
+    }
+    render();
+  };
+  const mutateBinding = async (opName, b) => {
+    if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function")
+      return;
+    const res = extractToolPayload(await bridge.callServerTool({
+      name: "world_ops",
+      arguments: { session_id: state.activeSessionId, op: opName, binding_id: b.binding_id, ui_initiated: true }
+    }));
+    if (res.error) {
+      state._bindingsError = res.error.message || "绑定操作未通过";
+      render();
+      return;
+    }
+    state.writeGeneration = (state.writeGeneration || 0) + 1;
+    state._bindingsDirty = true;
+    await loadBindings();
+  };
+  const closeBindings = () => {
+    state._bindingsOpen = false;
+    if (state._bindingsDirty && state.activeSessionId && state.currentCard && state.currentCard.card_type === "role") {
+      state._bindingsDirty = false;
+      return invokeServerTool("get_role_handbook", { session_id: state.activeSessionId }, "正在刷新岗位工作台...", { replaceTop: true });
+    }
+    render();
+  };
+  return { loadBindings, mutateBinding, closeBindings };
+}
 function renderBindingsPanel(el, state, { onRefresh, onSuspend, onRevoke, onAccept, onClose }) {
   const wrap = el("div", "oo-bindings-drawer");
   wrap.setAttribute("data-oo-bindings-panel", "1");
@@ -1321,6 +1438,127 @@ var SKILL_ZH = {
   engineer: "工程师",
   executive: "高管"
 };
+var CLEARING_STATUS_ZH = {
+  delivered: { text: "已清算", cls: "oo-pill oo-pill-ok" },
+  pending: { text: "在途待清算", cls: "oo-pill oo-pill-warn" },
+  unknown_outcome: { text: "在途待清算", cls: "oo-pill oo-pill-warn" },
+  definite_reject: { text: "拒收已退回", cls: "oo-pill oo-pill-err" },
+  compensated: { text: "已冲正退回", cls: "oo-pill oo-pill-warn" }
+};
+function formatClearingAmount(raw) {
+  const s = String(raw || "").trim();
+  if (!s)
+    return "";
+  const num = Number(s);
+  if (!Number.isFinite(num))
+    return `¥${s}`;
+  return `¥${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+function formatFlowTime(iso) {
+  const s = String(iso || "").trim();
+  if (!s)
+    return "";
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})/);
+  return m ? `${m[1]} ${m[2]}` : s;
+}
+var NEGOTIATION_STATUS_ZH = {
+  OPEN: { text: "洽谈中", cls: "oo-pill oo-pill-info" },
+  WAITING_STAFF: { text: "待人工接管", cls: "oo-pill oo-pill-warn" },
+  AGREED: { text: "已达成", cls: "oo-pill oo-pill-ok" },
+  COMPLETED: { text: "已达成", cls: "oo-pill oo-pill-ok" },
+  REJECTED: { text: "已终止", cls: "oo-pill oo-pill-err" },
+  CLOSED: { text: "已完结", cls: "oo-pill" }
+};
+function cleanNegotiationPreview(raw) {
+  const s = String(raw || "");
+  if (!s)
+    return "";
+  return s.replace(/\r\n/g, `
+`).split(`
+`).map((ln) => ln.trim()).filter((ln) => ln && !/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(ln)).map((ln) => ln.replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "").replace(/^[-*+]\s+/, "")).join(" ").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[`*_~]+/g, "").replace(/\|/g, " ").replace(/\s+/g, " ").trim();
+}
+function renderNegotiationThreadsSection(el, threads, onInspectThread) {
+  const list = Array.isArray(threads) ? threads : [];
+  if (list.length === 0)
+    return null;
+  const sec = el("div", "oo-soc-negotiation-sec");
+  sec.setAttribute("data-oo-society-negotiations", "1");
+  sec.appendChild(el("div", "oo-sec-title", `\uD83D\uDCAC 主体间洽谈实录（${list.length}）`));
+  const rowsWrap = el("div", "oo-soc-flow-list");
+  for (const t of list) {
+    const row = el("div", "oo-soc-flow-row oo-soc-neg-row");
+    row.setAttribute("data-oo-negotiation-thread", t.thread_id || "");
+    const main = el("div", "oo-soc-flow-main");
+    const targetLabel = t.public_role_label ? `${t.target_display_name || t.target_world_uri || "-"} · ${t.public_role_label}` : t.target_display_name || t.target_world_uri || "-";
+    const titleLine = el("div", "oo-soc-neg-title-line");
+    titleLine.appendChild(el("span", "oo-soc-flow-route", `${t.caller_display_name || t.caller_world_uri || "-"} ↔ ${targetLabel}`));
+    if (t.thread_id) {
+      const tidTag = el("span", "oo-thread-id-tag", t.thread_id);
+      tidTag.setAttribute("data-oo-thread-id-badge", t.thread_id);
+      titleLine.appendChild(tidTag);
+    }
+    main.appendChild(titleLine);
+    const cleanPrev = cleanNegotiationPreview(t.last_text_preview);
+    if (cleanPrev) {
+      main.appendChild(el("div", "oo-kv oo-soc-neg-preview", cleanPrev));
+    }
+    const meta = el("div", "oo-soc-flow-meta");
+    meta.appendChild(el("span", "oo-pill", `${Number(t.turn_count || 0)} 轮`));
+    if (Number(t.receipts_count || 0) > 0) {
+      meta.appendChild(el("span", "oo-pill oo-pill-info", `${Number(t.receipts_count)} 份回执`));
+    }
+    const stKey = String(t.status || "OPEN").toUpperCase();
+    const st = NEGOTIATION_STATUS_ZH[stKey] || { text: t.status || "进行中", cls: "oo-pill" };
+    meta.appendChild(el("span", st.cls, st.text));
+    const ts = formatFlowTime(t.updated_at);
+    if (ts)
+      meta.appendChild(el("span", "oo-soc-flow-time", ts));
+    if (typeof onInspectThread === "function") {
+      const btn = el("button", "oo-btn oo-btn-sm", "查看/接管对话");
+      btn.type = "button";
+      btn.setAttribute("data-oo-inspect-negotiation", t.thread_id || "");
+      btn.addEventListener("click", () => onInspectThread(t));
+      meta.appendChild(btn);
+    }
+    row.append(main, meta);
+    rowsWrap.appendChild(row);
+  }
+  sec.appendChild(rowsWrap);
+  return sec;
+}
+function renderClearingFlowsSection(el, flows) {
+  const sec = el("div", "oo-soc-clearing-sec");
+  sec.setAttribute("data-oo-society-clearing-flows", "1");
+  const list = Array.isArray(flows) ? flows : [];
+  sec.appendChild(el("div", "oo-sec-title", `\uD83D\uDCB1 跨世界清算与协同流水（${list.length}）`));
+  if (list.length === 0) {
+    sec.appendChild(el("div", "oo-kv", "暂无跨世界清算流水"));
+    return sec;
+  }
+  const rowsWrap = el("div", "oo-soc-flow-list");
+  for (const f of list) {
+    const row = el("div", "oo-soc-flow-row");
+    row.setAttribute("data-oo-clearing-flow", f.message_id || "");
+    const main = el("div", "oo-soc-flow-main");
+    const isMonetary = Boolean(f && f.amount);
+    const leftDisp = isMonetary ? f.payer_display_name || f.from_display_name || f.payer_world_uri || f.from_world_uri || "-" : f.from_display_name || f.from_world_uri || "-";
+    const rightDisp = isMonetary ? f.payee_display_name || f.to_display_name || f.payee_world_uri || f.to_world_uri || "-" : f.to_display_name || f.to_world_uri || "-";
+    main.appendChild(el("span", "oo-soc-flow-route", `${leftDisp} → ${rightDisp}`));
+    const meta = el("div", "oo-soc-flow-meta");
+    if (f.amount) {
+      meta.appendChild(el("span", "oo-soc-flow-amt", formatClearingAmount(f.amount)));
+    }
+    const st = CLEARING_STATUS_ZH[f.status] || { text: f.status || "处理中", cls: "oo-pill" };
+    meta.appendChild(el("span", st.cls, st.text));
+    const ts = formatFlowTime(f.updated_at || f.created_at);
+    if (ts)
+      meta.appendChild(el("span", "oo-soc-flow-time", ts));
+    row.append(main, meta);
+    rowsWrap.appendChild(row);
+  }
+  sec.appendChild(rowsWrap);
+  return sec;
+}
 function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolResult, render }) {
   const ensureUi = () => {
     if (!state._societyUi) {
@@ -1332,7 +1570,9 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
         displayName: "",
         instanceId: "",
         targetCategory: "",
-        lastCreated: null
+        lastCreated: null,
+        confirmDeleteId: "",
+        deletingId: ""
       };
     }
     return state._societyUi;
@@ -1428,6 +1668,7 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
         ui.lastCreated = d.world || null;
         ui.displayName = "";
         ui.instanceId = "";
+        ui.targetCategory = "";
         ui.selectedIds = [];
       }
     } catch (err) {
@@ -1436,7 +1677,7 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
     }
     render();
   };
-  const openWorld = async ({ instance_id = "", world_uri = "", role = "", actor_id = "" } = {}) => {
+  const openWorld = async ({ instance_id = "", world_uri = "", role = "", actor_id = "", surface = "" } = {}) => {
     if (!bridge || typeof bridge.callServerTool !== "function")
       return;
     state._societyLoading = true;
@@ -1452,6 +1693,8 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
         args.role = role;
       if (actor_id)
         args.actor_id = actor_id;
+      if (surface)
+        args.surface = surface;
       const rawRes = await bridge.callServerTool({ name: "world_ops", arguments: args });
       const parsed = extractToolPayload(rawRes);
       state._societyLoading = false;
@@ -1462,6 +1705,10 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
       }
       state._societyOpen = false;
       state._bindingsOpen = false;
+      if (state._counterChat)
+        state._counterChat.open = false;
+      if (state._staffQueue)
+        state._staffQueue.open = false;
       state.history = [];
       applyToolResult(rawRes);
     } catch (err) {
@@ -1470,9 +1717,54 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
       render();
     }
   };
-  return { ensureUi, loadSociety, loadRegistry, instantiateWorld, openWorld };
+  const deleteWorld = async (w) => {
+    if (!bridge || typeof bridge.callServerTool !== "function" || !w || !w.instance_id)
+      return;
+    const ui = ensureUi();
+    ui.deletingId = w.instance_id;
+    state._societyError = "";
+    state._societyNotice = "";
+    render();
+    try {
+      const res = extractToolPayload(await bridge.callServerTool({
+        name: "world_ops",
+        arguments: {
+          op: "delete_society_world",
+          instance_id: w.instance_id,
+          reason: "在虚拟社会总控台主动注销世界实例",
+          ui_initiated: true
+        }
+      }));
+      ui.deletingId = "";
+      if (res.error) {
+        state._societyError = res.error.message || "删除世界实例失败";
+      } else {
+        const d = res.data || {};
+        ui.confirmDeleteId = "";
+        if (d.society)
+          state.societyOverview = d.society;
+        if (Array.isArray(d.sessions)) {
+          state.sessions = d.sessions;
+          const activeGone = state.activeSessionId && !d.sessions.some((s) => s && s.session_id === state.activeSessionId);
+          if (activeGone) {
+            state.activeSessionId = d.sessions[0] ? d.sessions[0].session_id : null;
+            state.currentCard = null;
+          }
+        }
+        const delInfo = d.deleted || {};
+        const revCnt = Number(delInfo.revoked_count || 0);
+        const revNote = revCnt > 0 ? `，已自动吊销 ${revCnt} 条跨世界绑定` : "";
+        state._societyNotice = `✓ 已永久删除「${delInfo.display_name || w.display_name || w.instance_id}」（编号：${w.instance_id}${revNote}）`;
+      }
+    } catch (err) {
+      ui.deletingId = "";
+      state._societyError = err && err.message || "删除世界实例失败";
+    }
+    render();
+  };
+  return { ensureUi, loadSociety, loadRegistry, instantiateWorld, openWorld, deleteWorld };
 }
-function renderWorldCard(el, w, { icon, openLabel, onOpen }) {
+function renderWorldCard(el, w, { icon, openLabel, onOpen, onOpenPublic, onOpenChat, onRequestDelete, onConfirmDelete, onCancelDelete, isConfirmingDelete = false, isDeleting = false }) {
   const card = el("div", "oo-soc-item");
   card.setAttribute("data-oo-society-world", w.instance_id || w.world_uri || "");
   const top = el("div", "oo-soc-item-top");
@@ -1504,7 +1796,50 @@ function renderWorldCard(el, w, { icon, openLabel, onOpen }) {
   btn.setAttribute("data-oo-open-world", w.instance_id || w.world_uri || "");
   btn.addEventListener("click", () => onOpen && onOpen(w));
   acts.appendChild(btn);
+  if (typeof onOpenChat === "function" && Array.isArray(w.public_roles) && w.public_roles.length > 0) {
+    const firstPr = w.public_roles[0];
+    const chatBtn = el("button", "oo-btn", "\uD83D\uDCAC 联系柜台");
+    chatBtn.type = "button";
+    chatBtn.setAttribute("data-oo-chat-world", w.instance_id || w.world_uri || "");
+    chatBtn.addEventListener("click", () => onOpenChat(w, firstPr));
+    acts.appendChild(chatBtn);
+  }
+  if (typeof onOpenPublic === "function" && Array.isArray(w.public_services) && w.public_services.length > 0) {
+    const pubBtn = el("button", "oo-btn", "\uD83E\uDDFE 自助服务");
+    pubBtn.type = "button";
+    pubBtn.setAttribute("data-oo-public-world", w.instance_id || w.world_uri || "");
+    pubBtn.addEventListener("click", () => onOpenPublic(w));
+    acts.appendChild(pubBtn);
+  }
+  if (typeof onRequestDelete === "function" && w.instance_id) {
+    const delBtn = el("button", "oo-btn oo-btn-subtle oo-btn-danger-subtle", "\uD83D\uDDD1 删除");
+    delBtn.type = "button";
+    delBtn.setAttribute("data-oo-delete-world", w.instance_id);
+    delBtn.title = `注销并永久删除「${w.display_name || w.instance_id}」`;
+    delBtn.disabled = Boolean(isDeleting);
+    delBtn.addEventListener("click", () => onRequestDelete(w));
+    acts.appendChild(delBtn);
+  }
   card.appendChild(acts);
+  if (isConfirmingDelete && w.instance_id) {
+    const cBox = el("div", "oo-soc-delete-confirm");
+    cBox.setAttribute("data-oo-delete-confirm-box", w.instance_id);
+    cBox.appendChild(el("div", "oo-soc-delete-msg", `⚠ 确认永久删除「${w.display_name || w.instance_id}」（${w.instance_id}）？将自动吊销该世界的全部跨世界绑定并清空其独立账本，不影响社会中其他世界。`));
+    const cActs = el("div", "oo-actions oo-actions-inline");
+    const cancelBtn = el("button", "oo-btn oo-btn-sm", "取消");
+    cancelBtn.type = "button";
+    cancelBtn.setAttribute("data-oo-delete-cancel", w.instance_id);
+    cancelBtn.disabled = Boolean(isDeleting);
+    cancelBtn.addEventListener("click", () => onCancelDelete && onCancelDelete(w));
+    const okBtn = el("button", "oo-btn oo-btn-sm oo-btn-danger", isDeleting ? "正在删除..." : "确认永久删除");
+    okBtn.type = "button";
+    okBtn.setAttribute("data-oo-delete-confirm", w.instance_id);
+    okBtn.disabled = Boolean(isDeleting);
+    okBtn.addEventListener("click", () => onConfirmDelete && onConfirmDelete(w));
+    cActs.append(cancelBtn, okBtn);
+    cBox.appendChild(cActs);
+    card.appendChild(cBox);
+  }
   return card;
 }
 function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
@@ -1546,6 +1881,22 @@ function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
   sub.appendChild(el("span", "oo-pill", `\uD83C\uDFDB 制度机构 ${counts.institutions || 0}`));
   sub.appendChild(el("span", "oo-pill oo-pill-info", `\uD83D\uDD17 生效跨世界绑定 ${counts.active_bindings || 0}`));
   wrap.appendChild(sub);
+  const macroKpis = Array.isArray(soc.macro_kpis) ? soc.macro_kpis : [];
+  if (macroKpis.length > 0) {
+    const strip = el("div", "oo-wb-kpi-strip oo-soc-macro-strip");
+    strip.setAttribute("data-oo-society-macro-kpis", "1");
+    for (const k of macroKpis) {
+      const isAlert = Boolean(k && k.alert);
+      const kCard = el("div", "oo-wb-kpi-card oo-wb-kpi-static oo-soc-kpi-card" + (isAlert ? " oo-soc-kpi-alert" : ""), "");
+      kCard.setAttribute("data-oo-society-kpi", k.label || "");
+      kCard.appendChild(el("div", "oo-wb-kpi-label", k.label || ""));
+      kCard.appendChild(el("div", "oo-wb-kpi-val" + (isAlert ? " oo-soc-kpi-val-alert" : ""), k.formatted_value || k.value || "0"));
+      if (k.subtitle)
+        kCard.appendChild(el("div", "oo-wb-kpi-sub", k.subtitle));
+      strip.appendChild(kCard);
+    }
+    wrap.appendChild(strip);
+  }
   const tabBar = el("div", "oo-soc-tabs");
   const tabs = [
     { key: "directory", label: "\uD83C\uDFDB 已注册主体名录" },
@@ -1574,6 +1925,26 @@ function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
   if (state._societyError) {
     body.appendChild(el("div", "oo-status-banner oo-status-err", `⚠ ${state._societyError}`));
   }
+  if (state._societyNotice) {
+    body.appendChild(el("div", "oo-status-banner oo-status-ok", state._societyNotice));
+  }
+  const deleteCardProps = (w) => ({
+    onRequestDelete: (target) => {
+      ui.confirmDeleteId = ui.confirmDeleteId === target.instance_id ? "" : target.instance_id;
+      state._societyError = "";
+      state._societyNotice = "";
+      if (typeof cbs.onLocalRender === "function")
+        cbs.onLocalRender();
+    },
+    onCancelDelete: () => {
+      ui.confirmDeleteId = "";
+      if (typeof cbs.onLocalRender === "function")
+        cbs.onLocalRender();
+    },
+    onConfirmDelete: (target) => cbs.deleteWorld(target),
+    isConfirmingDelete: Boolean(w.instance_id && ui.confirmDeleteId === w.instance_id),
+    isDeleting: Boolean(w.instance_id && ui.deletingId === w.instance_id)
+  });
   if (ui.tab === "directory") {
     const indHosts = Array.isArray(soc.individual_hosts) ? soc.individual_hosts : [];
     const individuals = Array.isArray(soc.individuals) ? soc.individuals : [];
@@ -1603,7 +1974,8 @@ function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
         indGrid.appendChild(renderWorldCard(el, host, {
           icon: "\uD83E\uDEAA",
           openLabel: "进入自然人登记台 →",
-          onOpen: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri })
+          onOpen: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri }),
+          ...deleteCardProps(host)
         }));
       }
       for (const p of individuals) {
@@ -1635,6 +2007,20 @@ function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
           actor_id: p.subject_actor_id || ""
         }));
         acts.appendChild(enterBtn);
+        if (typeof cbs.onOpenCounterChat === "function" && Array.isArray(p.public_roles) && p.public_roles.length > 0) {
+          const pr = p.public_roles[0];
+          const chatBtn = el("button", "oo-btn", "\uD83D\uDCAC 发私聊");
+          chatBtn.type = "button";
+          chatBtn.setAttribute("data-oo-chat-person", p.instance_id || p.world_uri || "");
+          chatBtn.addEventListener("click", () => cbs.onOpenCounterChat({
+            world_uri: p.world_uri,
+            target_display_name: p.display_name || p.instance_id,
+            public_role: pr.name,
+            public_role_label: pr.label || pr.name,
+            is_private_chat: true
+          }));
+          acts.appendChild(chatBtn);
+        }
         card.appendChild(acts);
         indGrid.appendChild(card);
       }
@@ -1652,7 +2038,17 @@ function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
           entGrid.appendChild(renderWorldCard(el, e, {
             icon: "\uD83C\uDFE2",
             openLabel: "进入工作台 →",
-            onOpen: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri })
+            onOpen: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri }),
+            onOpenPublic: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri, surface: "public" }),
+            onOpenChat: typeof cbs.onOpenCounterChat === "function" ? (w, pr) => cbs.onOpenCounterChat({
+              instance_id: w.instance_id,
+              world_uri: w.world_uri,
+              target_display_name: w.display_name || w.ontology_name || w.instance_id,
+              public_role: pr.name,
+              public_role_label: pr.label || pr.name,
+              is_private_chat: false
+            }) : null,
+            ...deleteCardProps(e)
           }));
         }
         body.appendChild(entGrid);
@@ -1664,11 +2060,34 @@ function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
           instGrid.appendChild(renderWorldCard(el, ins, {
             icon: "\uD83C\uDFDB",
             openLabel: "进入机构工作台 →",
-            onOpen: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri })
+            onOpen: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri }),
+            onOpenPublic: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri, surface: "public" }),
+            onOpenChat: typeof cbs.onOpenCounterChat === "function" ? (w, pr) => cbs.onOpenCounterChat({
+              instance_id: w.instance_id,
+              world_uri: w.world_uri,
+              target_display_name: w.display_name || w.ontology_name || w.instance_id,
+              public_role: pr.name,
+              public_role_label: pr.label || pr.name,
+              is_private_chat: false
+            }) : null,
+            ...deleteCardProps(ins)
           }));
         }
         body.appendChild(instGrid);
       }
+      const negSec = renderNegotiationThreadsSection(el, soc.negotiation_threads, typeof cbs.onOpenCounterChat === "function" ? (t) => cbs.onOpenCounterChat({
+        world_uri: t.target_world_uri,
+        target_display_name: t.target_display_name || t.target_world_uri,
+        public_role: t.public_role,
+        public_role_label: t.public_role_label || t.public_role,
+        caller_world_uri: t.caller_world_uri,
+        caller_display_name: t.caller_display_name || t.caller_world_uri,
+        thread_id: t.thread_id,
+        is_private_chat: false
+      }) : null);
+      if (negSec)
+        body.appendChild(negSec);
+      body.appendChild(renderClearingFlowsSection(el, soc.clearing_flows));
     }
   } else if (ui.tab === "instantiate") {
     if (ui.lastCreated) {
@@ -1851,10 +2270,752 @@ function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
         body.appendChild(row);
       }
     }
+    const negAuditSec = renderNegotiationThreadsSection(el, soc.negotiation_threads, typeof cbs.onOpenCounterChat === "function" ? (t) => cbs.onOpenCounterChat({
+      world_uri: t.target_world_uri,
+      target_display_name: t.target_display_name || t.target_world_uri,
+      public_role: t.public_role,
+      public_role_label: t.public_role_label || t.public_role,
+      caller_world_uri: t.caller_world_uri,
+      caller_display_name: t.caller_display_name || t.caller_world_uri,
+      thread_id: t.thread_id,
+      is_private_chat: false
+    }) : null);
+    if (negAuditSec)
+      body.appendChild(negAuditSec);
+    body.appendChild(renderClearingFlowsSection(el, soc.clearing_flows));
   }
   function renderNow() {
     if (typeof cbs.onLocalRender === "function")
       cbs.onLocalRender();
+  }
+  wrap.appendChild(body);
+  return wrap;
+}
+
+// ../antigravity-openontology/ui/src/counter_chat.js
+var MODE_META = {
+  ai: { badge: "\uD83E\uDD16 AI 接待", cls: "oo-pill oo-pill-info" },
+  human: { badge: "\uD83D\uDC64 人工接管", cls: "oo-pill oo-pill-warn" }
+};
+var THREAD_STATUS_ZH = {
+  OPEN: { text: "进行中", cls: "oo-pill oo-pill-info" },
+  WAITING_STAFF: { text: "待人工回复", cls: "oo-pill oo-pill-warn" },
+  AGREED: { text: "已达成", cls: "oo-pill oo-pill-ok" },
+  COMPLETED: { text: "已达成", cls: "oo-pill oo-pill-ok" },
+  REJECTED: { text: "已终止", cls: "oo-pill oo-pill-err" },
+  CLOSED: { text: "已完结", cls: "oo-pill" }
+};
+function createCounterChatCallbacks({ state, bridge, extractToolPayload, render }) {
+  const ensureChat = () => {
+    if (!state._counterChat) {
+      state._counterChat = {
+        open: false,
+        loading: false,
+        sending: false,
+        error: "",
+        worldUri: "",
+        instanceId: "",
+        sessionId: "",
+        targetDisplayName: "",
+        publicRole: "",
+        publicRoleLabel: "",
+        callerWorldUri: "ext:visitor",
+        callerDisplayName: "访客",
+        isPrivateChat: false,
+        thread: null,
+        turns: [],
+        draft: ""
+      };
+    }
+    return state._counterChat;
+  };
+  const ensureQueue = () => {
+    if (!state._staffQueue) {
+      state._staffQueue = {
+        open: false,
+        loading: false,
+        sending: false,
+        error: "",
+        managedRoles: [],
+        threads: [],
+        selectedThreadId: "",
+        replyDrafts: {}
+      };
+    }
+    return state._staffQueue;
+  };
+  const buildCallerRouteArgs = (chat) => {
+    const args = { ui_initiated: true };
+    if (chat.worldUri)
+      args.world_uri = chat.worldUri;
+    else if (chat.instanceId)
+      args.instance_id = chat.instanceId;
+    else if (chat.sessionId)
+      args.session_id = chat.sessionId;
+    else if (state.activeSessionId)
+      args.session_id = state.activeSessionId;
+    if (chat.publicRole)
+      args.public_role = chat.publicRole;
+    if (chat.callerWorldUri)
+      args.caller_world_uri = chat.callerWorldUri;
+    if (chat.callerDisplayName)
+      args.caller_display_name = chat.callerDisplayName;
+    return args;
+  };
+  const openCounterChat = async ({
+    world_uri = "",
+    instance_id = "",
+    session_id = "",
+    target_display_name = "",
+    public_role = "",
+    public_role_label = "",
+    caller_world_uri = "ext:visitor",
+    caller_display_name = "访客",
+    thread_id = "",
+    is_private_chat = false
+  } = {}) => {
+    if (!bridge || typeof bridge.callServerTool !== "function")
+      return;
+    const chat = ensureChat();
+    const queue = ensureQueue();
+    queue.open = false;
+    state._bindingsOpen = false;
+    chat.open = true;
+    chat.loading = true;
+    chat.sending = false;
+    chat.error = "";
+    chat.worldUri = world_uri || "";
+    chat.instanceId = instance_id || "";
+    chat.sessionId = session_id || "";
+    chat.targetDisplayName = target_display_name || instance_id || world_uri || "对外柜台";
+    chat.publicRole = public_role || "";
+    chat.publicRoleLabel = public_role_label || public_role || "对外接待";
+    chat.callerWorldUri = caller_world_uri || "ext:visitor";
+    chat.callerDisplayName = caller_display_name || "访客";
+    chat.isPrivateChat = Boolean(is_private_chat);
+    chat.thread = null;
+    chat.turns = [];
+    chat.draft = "";
+    render();
+    try {
+      let loaded = false;
+      if (thread_id) {
+        const listArgs = { ...buildCallerRouteArgs(chat), op: "counter_list_threads", thread_id };
+        const lres = extractToolPayload(await bridge.callServerTool({ name: "world_ops", arguments: listArgs }));
+        if (!lres.error) {
+          const ld = lres.data || {};
+          const match = Array.isArray(ld.threads) && ld.threads.find((t) => t && t.thread_id === thread_id);
+          if (match) {
+            chat.thread = match;
+            chat.turns = Array.isArray(match.turns) ? match.turns : [];
+            if (ld.target_display_name)
+              chat.targetDisplayName = ld.target_display_name;
+            if (match.public_role)
+              chat.publicRole = match.public_role;
+            if (match.public_role_label)
+              chat.publicRoleLabel = match.public_role_label;
+            loaded = true;
+          }
+        }
+      }
+      if (!loaded) {
+        const args = { ...buildCallerRouteArgs(chat), op: "counter_open_thread" };
+        const res = extractToolPayload(await bridge.callServerTool({ name: "world_ops", arguments: args }));
+        if (res.error) {
+          chat.error = res.error.message || "无法开启对话会话";
+        } else {
+          const d = res.data || {};
+          chat.thread = d.thread || null;
+          chat.turns = Array.isArray(d.turns) ? d.turns : [];
+          if (d.target_display_name)
+            chat.targetDisplayName = d.target_display_name;
+          if (chat.thread && chat.thread.public_role)
+            chat.publicRole = chat.thread.public_role;
+          if (chat.thread && chat.thread.public_role_label)
+            chat.publicRoleLabel = chat.thread.public_role_label;
+        }
+      }
+      chat.loading = false;
+    } catch (err) {
+      chat.loading = false;
+      chat.error = err && err.message || "无法开启对话会话";
+    }
+    render();
+  };
+  const sendCounterMessage = async (rawText) => {
+    if (!bridge || typeof bridge.callServerTool !== "function")
+      return;
+    const chat = ensureChat();
+    const text = String(rawText !== undefined ? rawText : chat.draft || "").trim();
+    if (!text)
+      return;
+    if (!chat.thread || !chat.thread.thread_id) {
+      chat.error = "对话线程尚未就绪，请先刷新重试";
+      render();
+      return;
+    }
+    chat.sending = true;
+    chat.error = "";
+    chat.draft = "";
+    render();
+    try {
+      const args = {
+        ...buildCallerRouteArgs(chat),
+        op: "counter_send_message",
+        thread_id: chat.thread.thread_id,
+        message: text
+      };
+      const res = extractToolPayload(await bridge.callServerTool({ name: "world_ops", arguments: args }));
+      chat.sending = false;
+      if (res.error) {
+        chat.error = res.error.message || "消息发送失败";
+        chat.draft = text;
+      } else {
+        const d = res.data || {};
+        if (d.thread)
+          chat.thread = d.thread;
+        if (Array.isArray(d.turns))
+          chat.turns = d.turns;
+      }
+    } catch (err) {
+      chat.sending = false;
+      chat.error = err && err.message || "消息发送失败";
+      chat.draft = text;
+    }
+    render();
+  };
+  const refreshCounterThread = async () => {
+    if (!bridge || typeof bridge.callServerTool !== "function")
+      return;
+    const chat = ensureChat();
+    if (!chat.thread || !chat.thread.thread_id)
+      return;
+    chat.loading = true;
+    chat.error = "";
+    render();
+    try {
+      const args = {
+        ...buildCallerRouteArgs(chat),
+        op: "counter_list_threads",
+        thread_id: chat.thread.thread_id
+      };
+      const res = extractToolPayload(await bridge.callServerTool({ name: "world_ops", arguments: args }));
+      chat.loading = false;
+      if (res.error) {
+        chat.error = res.error.message || "无法刷新对话记录";
+      } else {
+        const d = res.data || {};
+        const match = Array.isArray(d.threads) && d.threads[0];
+        if (match) {
+          chat.thread = match;
+          chat.turns = Array.isArray(match.turns) ? match.turns : [];
+        }
+      }
+    } catch (err) {
+      chat.loading = false;
+      chat.error = err && err.message || "无法刷新对话记录";
+    }
+    render();
+  };
+  const closeCounterChat = () => {
+    const chat = ensureChat();
+    chat.open = false;
+    chat.error = "";
+    render();
+  };
+  const loadStaffQueue = async () => {
+    if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function")
+      return;
+    const q = ensureQueue();
+    q.loading = true;
+    q.error = "";
+    render();
+    try {
+      const res = extractToolPayload(await bridge.callServerTool({
+        name: "world_ops",
+        arguments: { session_id: state.activeSessionId, op: "counter_list_threads", ui_initiated: true }
+      }));
+      q.loading = false;
+      if (res.error) {
+        q.error = res.error.message || "无法读取对外接待队列";
+      } else {
+        const d = res.data || {};
+        q.managedRoles = Array.isArray(d.managed_public_roles) ? d.managed_public_roles : [];
+        q.threads = Array.isArray(d.threads) ? d.threads : [];
+        if (!q.selectedThreadId || !q.threads.some((t) => t.thread_id === q.selectedThreadId)) {
+          const waiting = q.threads.find((t) => t.status === "WAITING_STAFF");
+          q.selectedThreadId = waiting ? waiting.thread_id : q.threads[0] ? q.threads[0].thread_id : "";
+        }
+      }
+    } catch (err) {
+      q.loading = false;
+      q.error = err && err.message || "无法读取对外接待队列";
+    }
+    render();
+  };
+  const toggleStaffQueue = () => {
+    const q = ensureQueue();
+    q.open = !q.open;
+    if (q.open) {
+      state._bindingsOpen = false;
+      state._societyOpen = false;
+      ensureChat().open = false;
+      loadStaffQueue();
+    } else {
+      render();
+    }
+  };
+  const setHandlerMode = async (publicRole, handlerMode) => {
+    if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function")
+      return;
+    const q = ensureQueue();
+    q.error = "";
+    q.loading = true;
+    render();
+    try {
+      const res = extractToolPayload(await bridge.callServerTool({
+        name: "world_ops",
+        arguments: {
+          session_id: state.activeSessionId,
+          op: "counter_set_mode",
+          public_role: publicRole,
+          handler_mode: handlerMode,
+          ui_initiated: true
+        }
+      }));
+      if (res.error) {
+        q.loading = false;
+        q.error = res.error.message || "切换接待模式未通过";
+        render();
+        return;
+      }
+      await loadStaffQueue();
+    } catch (err) {
+      q.loading = false;
+      q.error = err && err.message || "切换接待模式未通过";
+      render();
+    }
+  };
+  const replyAsStaff = async (threadId, rawText) => {
+    if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function")
+      return;
+    const q = ensureQueue();
+    const text = String(rawText !== undefined ? rawText : q.replyDrafts[threadId] || "").trim();
+    if (!text)
+      return;
+    q.sending = true;
+    q.error = "";
+    q.replyDrafts[threadId] = "";
+    render();
+    try {
+      const res = extractToolPayload(await bridge.callServerTool({
+        name: "world_ops",
+        arguments: {
+          session_id: state.activeSessionId,
+          op: "counter_reply",
+          thread_id: threadId,
+          message: text,
+          ui_initiated: true
+        }
+      }));
+      q.sending = false;
+      if (res.error) {
+        q.error = res.error.message || "回复消息未通过";
+        q.replyDrafts[threadId] = text;
+        render();
+        return;
+      }
+      await loadStaffQueue();
+    } catch (err) {
+      q.sending = false;
+      q.error = err && err.message || "回复消息未通过";
+      q.replyDrafts[threadId] = text;
+      render();
+    }
+  };
+  const toggleCounterChatMode = async () => {
+    if (!bridge || typeof bridge.callServerTool !== "function")
+      return;
+    const chat = ensureChat();
+    const th = chat.thread || {};
+    const pr = chat.publicRole || th.public_role || "";
+    if (!pr)
+      return;
+    const nextMode = (th.handler_mode || "human") === "ai" ? "human" : "ai";
+    chat.togglingMode = true;
+    chat.error = "";
+    render();
+    try {
+      const args = {
+        ui_initiated: true,
+        op: "counter_set_mode",
+        public_role: pr,
+        handler_mode: nextMode
+      };
+      if (chat.worldUri)
+        args.world_uri = chat.worldUri;
+      else if (chat.instanceId)
+        args.instance_id = chat.instanceId;
+      else if (chat.sessionId)
+        args.session_id = chat.sessionId;
+      else if (state.activeSessionId)
+        args.session_id = state.activeSessionId;
+      if (th.thread_id)
+        args.thread_id = th.thread_id;
+      const res = extractToolPayload(await bridge.callServerTool({ name: "world_ops", arguments: args }));
+      chat.togglingMode = false;
+      if (res.error) {
+        chat.error = res.error.message || "切换接待模式未通过";
+      } else {
+        const d = res.data || {};
+        if (d.thread)
+          chat.thread = d.thread;
+        else if (chat.thread)
+          chat.thread = { ...chat.thread, handler_mode: d.handler_mode || nextMode };
+        if (Array.isArray(d.turns))
+          chat.turns = d.turns;
+      }
+    } catch (err) {
+      chat.togglingMode = false;
+      chat.error = err && err.message || "切换接待模式未通过";
+    }
+    render();
+  };
+  return {
+    ensureChat,
+    ensureQueue,
+    openCounterChat,
+    sendCounterMessage,
+    refreshCounterThread,
+    toggleCounterChatMode,
+    closeCounterChat,
+    loadStaffQueue,
+    toggleStaffQueue,
+    setHandlerMode,
+    replyAsStaff
+  };
+}
+function scrollLogToBottom(log) {
+  if (!log)
+    return;
+  const apply = () => {
+    try {
+      if (typeof log.scrollHeight === "number")
+        log.scrollTop = log.scrollHeight;
+    } catch {}
+  };
+  apply();
+  if (typeof globalThis.requestAnimationFrame === "function") {
+    globalThis.requestAnimationFrame(() => apply());
+  } else if (typeof globalThis.setTimeout === "function") {
+    globalThis.setTimeout(() => apply(), 0);
+  }
+}
+function appendInlineMarkdown(el, parent, line) {
+  const str = String(line ?? "");
+  const re = /(\*\*[^*\n]+?\*\*|`[^`\n]+?`)/g;
+  let lastIdx = 0;
+  let m;
+  while ((m = re.exec(str)) !== null) {
+    if (m.index > lastIdx) {
+      parent.appendChild(el("span", "", str.slice(lastIdx, m.index)));
+    }
+    const tok = m[0];
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      parent.appendChild(el("strong", "", tok.slice(2, -2)));
+    } else if (tok.startsWith("`") && tok.endsWith("`")) {
+      parent.appendChild(el("code", "oo-chat-code", tok.slice(1, -1)));
+    }
+    lastIdx = re.lastIndex;
+  }
+  if (lastIdx < str.length || lastIdx === 0) {
+    parent.appendChild(el("span", "", str.slice(lastIdx)));
+  }
+}
+function splitMdTableRow(line) {
+  let s = String(line || "").trim();
+  if (s.startsWith("|"))
+    s = s.slice(1);
+  if (s.endsWith("|"))
+    s = s.slice(0, -1);
+  return s.split("|").map((c) => c.trim());
+}
+function isMdTableSep(line) {
+  const s = String(line || "").trim();
+  return /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(s);
+}
+function renderSafeChatMarkdown(el, bubble, rawText) {
+  const text = String(rawText ?? "");
+  if (!text)
+    return;
+  const lines = text.replace(/\r\n/g, `
+`).split(`
+`);
+  let i = 0;
+  while (i < lines.length) {
+    const cur = lines[i];
+    if (cur.includes("|") && i + 1 < lines.length && isMdTableSep(lines[i + 1]) && splitMdTableRow(cur).length >= 2) {
+      const headers = splitMdTableRow(cur);
+      const tblWrap = el("div", "oo-table-wrap oo-chat-table-wrap");
+      const tbl = el("table", "oo-table oo-chat-table");
+      const thead = el("thead", "");
+      const htr = el("tr", "");
+      for (const h of headers) {
+        const th = el("th", "");
+        appendInlineMarkdown(el, th, h);
+        htr.appendChild(th);
+      }
+      thead.appendChild(htr);
+      tbl.appendChild(thead);
+      const tbody = el("tbody", "");
+      i += 2;
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|") && !isMdTableSep(lines[i])) {
+        const cells = splitMdTableRow(lines[i]);
+        const tr = el("tr", "");
+        for (let ci = 0;ci < headers.length; ci += 1) {
+          const td = el("td", "");
+          appendInlineMarkdown(el, td, cells[ci] ?? "");
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+        i += 1;
+      }
+      tbl.appendChild(tbody);
+      tblWrap.appendChild(tbl);
+      bubble.appendChild(tblWrap);
+      continue;
+    }
+    if (!cur.trim()) {
+      bubble.appendChild(el("div", "oo-chat-gap"));
+      i += 1;
+      continue;
+    }
+    const lineEl = el("div", "oo-chat-line");
+    appendInlineMarkdown(el, lineEl, cur);
+    bubble.appendChild(lineEl);
+    i += 1;
+  }
+}
+function renderTurnList(el, turns, { perspective = "caller" } = {}) {
+  const log = el("div", "oo-chat-log");
+  log.setAttribute("data-oo-counter-turns", "1");
+  log.setAttribute("data-oo-chat-perspective", perspective);
+  if (!Array.isArray(turns) || turns.length === 0) {
+    log.appendChild(el("div", "oo-chat-empty", "对话已建立，请在下方直接用自然语言说明您的需求。"));
+    return log;
+  }
+  for (const t of turns) {
+    const side = t.sender_side || "system";
+    const alignCls = side === "system" ? "oo-chat-system" : perspective === "staff" ? side === "counter" ? "oo-chat-self" : "oo-chat-other" : side === "caller" ? "oo-chat-self" : "oo-chat-other";
+    const row = el("div", `oo-chat-msg oo-chat-${side} ${alignCls}`);
+    row.setAttribute("data-oo-chat-side", side);
+    const meta = el("div", "oo-chat-meta", t.sender_display_name || (side === "caller" ? "我" : "柜台"));
+    row.appendChild(meta);
+    const bubble = el("div", "oo-chat-bubble");
+    renderSafeChatMarkdown(el, bubble, t.text || "");
+    row.appendChild(bubble);
+    if (Array.isArray(t.receipts) && t.receipts.length > 0) {
+      for (const r of t.receipts) {
+        const rc = el("div", "oo-chat-receipt");
+        rc.appendChild(el("div", "oo-chat-receipt-title", `✓ ${r.summary || r.label || r.action}`));
+        if (r.details && typeof r.details === "object") {
+          const kvParts = Object.entries(r.details).slice(0, 6).map(([k, v]) => `${k}：${typeof v === "object" ? JSON.stringify(v) : String(v)}`);
+          if (kvParts.length > 0)
+            rc.appendChild(el("div", "oo-kv", kvParts.join(" · ")));
+        }
+        row.appendChild(rc);
+      }
+    }
+    log.appendChild(row);
+  }
+  scrollLogToBottom(log);
+  return log;
+}
+function renderCounterChatPanel(el, state, cbs) {
+  const chat = cbs.ensureChat();
+  const th = chat.thread || {};
+  const mode = th.handler_mode || "human";
+  const mInfo = MODE_META[mode] || MODE_META.human;
+  const stKey = String(th.status || "").toUpperCase();
+  const stInfo = stKey ? THREAD_STATUS_ZH[stKey] || { text: th.status, cls: "oo-pill" } : null;
+  const isStandalonePublicVisitor = Boolean(state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__" && !chat.worldUri && !chat.instanceId);
+  const canToggleMode = Boolean(state.switcherMode !== "production" && !isStandalonePublicVisitor && (chat.publicRole || th.public_role) && typeof cbs.toggleCounterChatMode === "function");
+  const wrap = el("div", "oo-card-wrap oo-chat-wrap");
+  wrap.setAttribute("data-oo-counter-chat", "1");
+  if (th.target_world_uri || chat.worldUri) {
+    wrap.setAttribute("data-oo-counter-context", th.target_world_uri || chat.worldUri);
+  }
+  const head = el("div", "oo-head oo-chat-head");
+  head.appendChild(el("span", "oo-badge oo-badge-federated", chat.isPrivateChat ? "\uD83D\uDCAC 自然人私聊" : "\uD83D\uDCAC 对外柜台"));
+  head.appendChild(el("span", "oo-title", `当前对话上下文：${chat.targetDisplayName} · ${chat.publicRoleLabel}`));
+  if (canToggleMode) {
+    const nextMode = mode === "ai" ? "human" : "ai";
+    const modeBtn = el("button", "oo-btn oo-btn-sm" + (mode === "ai" ? "" : " oo-btn-primary"), chat.togglingMode ? "切换中..." : mode === "ai" ? "\uD83D\uDC64 切换人工接管" : "\uD83E\uDD16 切回 AI 值守");
+    modeBtn.type = "button";
+    modeBtn.disabled = Boolean(chat.loading || chat.togglingMode);
+    modeBtn.setAttribute("data-oo-counter-mode-toggle", nextMode);
+    modeBtn.addEventListener("click", () => cbs.toggleCounterChatMode());
+    head.appendChild(modeBtn);
+  }
+  const refBtn = el("button", "oo-btn", "↻ 刷新");
+  refBtn.type = "button";
+  refBtn.setAttribute("data-oo-counter-refresh", "1");
+  refBtn.addEventListener("click", () => cbs.refreshCounterThread());
+  const closeBtn = el("button", "oo-btn", "← 返回");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("data-oo-counter-close", "1");
+  closeBtn.addEventListener("click", () => cbs.closeCounterChat());
+  head.append(refBtn, closeBtn);
+  wrap.appendChild(head);
+  const sub = el("div", "oo-subbar oo-chat-context-bar");
+  sub.appendChild(el("span", mInfo.cls, mInfo.badge));
+  if (stInfo)
+    sub.appendChild(el("span", stInfo.cls, stInfo.text));
+  if (th.thread_id) {
+    const tidTag = el("span", "oo-thread-id-tag", th.thread_id);
+    tidTag.setAttribute("data-oo-chat-thread-id", th.thread_id);
+    sub.appendChild(tidTag);
+  }
+  sub.appendChild(el("span", "oo-kv", chat.isPrivateChat ? `\uD83D\uDD12 独立私聊上下文：仅限「${chat.targetDisplayName}」个人视角` : `\uD83D\uDD12 独立柜台上下文：仅限「${chat.targetDisplayName}」对外业务`));
+  wrap.appendChild(sub);
+  const body = el("div", "oo-body");
+  if (chat.loading) {
+    body.appendChild(el("div", "oo-status-banner", "正在连接对话上下文并加载历史消息..."));
+  }
+  if (chat.error) {
+    body.appendChild(el("div", "oo-status-banner oo-status-err", `⚠ ${chat.error}`));
+  }
+  body.appendChild(renderTurnList(el, chat.turns, { perspective: "caller" }));
+  const compose = el("div", "oo-chat-compose");
+  const inp = el("input", "oo-input oo-chat-input");
+  inp.type = "text";
+  inp.placeholder = chat.isPrivateChat ? `向「${chat.targetDisplayName}」发私聊消息...` : `向「${chat.targetDisplayName} · ${chat.publicRoleLabel}」发送消息...`;
+  inp.value = chat.draft || "";
+  inp.disabled = Boolean(chat.loading || chat.sending || th.status === "CLOSED");
+  inp.setAttribute("data-oo-counter-input", "1");
+  inp.addEventListener("input", () => {
+    chat.draft = inp.value;
+  });
+  inp.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey) {
+      ev.preventDefault();
+      cbs.sendCounterMessage(inp.value);
+    }
+  });
+  const sendBtn = el("button", "oo-btn oo-btn-primary", chat.sending ? "发送中..." : "发送");
+  sendBtn.type = "button";
+  sendBtn.disabled = Boolean(chat.loading || chat.sending || th.status === "CLOSED");
+  sendBtn.setAttribute("data-oo-counter-send", "1");
+  sendBtn.addEventListener("click", () => cbs.sendCounterMessage(inp.value));
+  compose.append(inp, sendBtn);
+  body.appendChild(compose);
+  wrap.appendChild(body);
+  return wrap;
+}
+function renderPublicRoleCounterSection(el, role, sid, counterCbs) {
+  const pubRoles = Array.isArray(role && role.public_roles) ? role.public_roles : [];
+  if (pubRoles.length === 0)
+    return null;
+  const box = el("div", "oo-chat-portal-bar");
+  box.appendChild(el("div", "oo-sec-title", "\uD83D\uDCAC 对外对话柜台（自然语言交互）"));
+  const acts = el("div", "oo-actions oo-actions-inline");
+  for (const pr of pubRoles) {
+    const modeLabel = pr.handler_mode === "ai" ? "AI 接待" : "人工接待";
+    const btn = el("button", "oo-btn oo-btn-primary", `\uD83D\uDCAC 联系「${pr.label || pr.name}」（${modeLabel}）`);
+    btn.type = "button";
+    btn.setAttribute("data-oo-portal-chat", pr.name || "");
+    btn.addEventListener("click", () => counterCbs.openCounterChat({
+      session_id: sid,
+      target_display_name: role.world_display_name || role.name || "对外柜台",
+      public_role: pr.name,
+      public_role_label: pr.label || pr.name
+    }));
+    acts.appendChild(btn);
+  }
+  box.appendChild(acts);
+  return box;
+}
+function renderStaffReceptionDrawer(el, state, cbs) {
+  const q = cbs.ensureQueue();
+  const wrap = el("div", "oo-card-wrap oo-staff-queue-wrap");
+  wrap.setAttribute("data-oo-staff-queue", "1");
+  const head = el("div", "oo-head");
+  head.appendChild(el("span", "oo-badge oo-badge-role", "\uD83D\uDCAC 接待队列"));
+  head.appendChild(el("span", "oo-title", "对外柜台 / 私聊接待与模式切换"));
+  const refBtn = el("button", "oo-btn", "↻ 刷新");
+  refBtn.type = "button";
+  refBtn.addEventListener("click", () => cbs.loadStaffQueue());
+  const closeBtn = el("button", "oo-btn", "收起");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("data-oo-staff-queue-close", "1");
+  closeBtn.addEventListener("click", () => cbs.toggleStaffQueue());
+  head.append(refBtn, closeBtn);
+  wrap.appendChild(head);
+  const body = el("div", "oo-body");
+  if (q.loading)
+    body.appendChild(el("div", "oo-status-banner", "正在加载对外接待会话..."));
+  if (q.error)
+    body.appendChild(el("div", "oo-status-banner oo-status-err", `⚠ ${q.error}`));
+  if (q.managedRoles.length > 0) {
+    const modeRow = el("div", "oo-staff-modes");
+    for (const mr of q.managedRoles) {
+      const isAi = mr.handler_mode === "ai";
+      const pill = el("div", "oo-staff-mode-item");
+      pill.appendChild(el("strong", "", `${mr.label || mr.name}`));
+      pill.appendChild(el("span", isAi ? "oo-pill oo-pill-info" : "oo-pill oo-pill-warn", isAi ? "\uD83E\uDD16 AI 自动接待" : "\uD83D\uDC64 人工接待"));
+      const nextMode = isAi ? "human" : "ai";
+      const swBtn = el("button", "oo-btn", isAi ? "切换为人工接管" : "切换为 AI 自动接待");
+      swBtn.type = "button";
+      swBtn.setAttribute("data-oo-counter-mode-toggle", mr.name || "");
+      swBtn.setAttribute("data-oo-counter-next-mode", nextMode);
+      swBtn.addEventListener("click", () => cbs.setHandlerMode(mr.name, nextMode));
+      pill.appendChild(swBtn);
+      modeRow.appendChild(pill);
+    }
+    body.appendChild(modeRow);
+  }
+  if (q.threads.length === 0) {
+    body.appendChild(el("div", "oo-kv", "当前暂无对外访客或朋友发来的对话会话。"));
+  } else {
+    const list = el("div", "oo-staff-thread-list");
+    list.setAttribute("data-oo-staff-threads", "1");
+    for (const th of q.threads) {
+      const card = el("div", "oo-soc-item oo-staff-thread-card");
+      card.setAttribute("data-oo-staff-thread", th.thread_id || "");
+      const top = el("div", "oo-soc-item-top");
+      top.appendChild(el("span", "oo-soc-item-name", `\uD83D\uDC64 ${th.caller_display_name || th.caller_world_uri}`));
+      const st = THREAD_STATUS_ZH[th.status] || { text: th.status, cls: "oo-pill" };
+      top.appendChild(el("span", st.cls, st.text));
+      top.appendChild(el("span", "oo-kv", th.public_role_label || th.public_role || ""));
+      card.appendChild(top);
+      card.appendChild(renderTurnList(el, th.turns || [], { perspective: "staff" }));
+      if (th.status !== "CLOSED") {
+        const comp = el("div", "oo-chat-compose");
+        const rInp = el("input", "oo-input oo-chat-input");
+        rInp.type = "text";
+        rInp.placeholder = `回复「${th.caller_display_name || "访客"}」...`;
+        rInp.value = q.replyDrafts[th.thread_id] || "";
+        rInp.setAttribute("data-oo-staff-reply-input", th.thread_id || "");
+        rInp.addEventListener("input", () => {
+          q.replyDrafts[th.thread_id] = rInp.value;
+        });
+        rInp.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" && !ev.shiftKey) {
+            ev.preventDefault();
+            cbs.replyAsStaff(th.thread_id, rInp.value);
+          }
+        });
+        const rBtn = el("button", "oo-btn oo-btn-primary", q.sending ? "发送中..." : "回复");
+        rBtn.type = "button";
+        rBtn.disabled = Boolean(q.sending);
+        rBtn.setAttribute("data-oo-staff-reply-send", th.thread_id || "");
+        rBtn.addEventListener("click", () => cbs.replyAsStaff(th.thread_id, rInp.value));
+        comp.append(rInp, rBtn);
+        card.appendChild(comp);
+      }
+      list.appendChild(card);
+    }
+    body.appendChild(list);
   }
   wrap.appendChild(body);
   return wrap;
@@ -1879,7 +3040,7 @@ var STATUS_LABELS2 = {
   OPEN: "待处理",
   IN_PROGRESS: "处理中",
   COMPLETED: "已完成",
-  REJECTED: "已驳回",
+  REJECTED: "已退回",
   CANCELLED: "已取消",
   open: "待处理",
   in_progress: "处理中",
@@ -2547,6 +3708,656 @@ function groupEntitiesForRoleNav(entities, entityKinds, entityModules, moduleLab
   return { grouped: false, groups: [], flat: sorted };
 }
 
+// ../antigravity-openontology/ui/src/workbench_dashboard.js
+function resolveOutboxStatusPill(ob, isSandboxCommitted = false) {
+  if (!ob || typeof ob !== "object")
+    return null;
+  const rawSt = String(ob.outbox_status || ob.status || ob.outbox_result && ob.outbox_result.status || "").toUpperCase();
+  const isSandboxOb = Boolean(isSandboxCommitted || rawSt === "SANDBOX_INTERCEPTED" || ob.outbox_result && (ob.outbox_result.sandbox_intercepted || ob.outbox_result.intercepted));
+  if (isSandboxOb)
+    return { cls: "oo-pill oo-pill-warn", text: "沙盘已熔断" };
+  if (ob.outbox_result && typeof ob.outbox_result === "object") {
+    const isRejOb = Boolean(ob.outbox_result.rejected || String(ob.outbox_result.outcome || "").startsWith("rejected"));
+    return {
+      cls: isRejOb ? "oo-pill oo-pill-err" : "oo-pill oo-pill-ok",
+      text: isRejOb ? "对端拒收已处理" : "已同步完成"
+    };
+  }
+  return null;
+}
+function clearStaleReadonlyResult(state, err = null, submittedParams = null) {
+  if (!state || !state.currentCard || state.currentCard.card_type !== "service")
+    return false;
+  const p = state.currentCard.payload || {};
+  if (p.phase !== "readonly_result" && !(p.target && p.target.readonly))
+    return false;
+  const nextPayload = {
+    ...p,
+    return_value: null,
+    diffs: [],
+    ...submittedParams && typeof submittedParams === "object" ? { params: { ...submittedParams } } : {},
+    ...err ? {
+      phase: "rejected",
+      error: {
+        code: String(err.code || "QUERY_FAILED"),
+        message: String(err.message || err)
+      }
+    } : {}
+  };
+  state.currentCard = {
+    ...state.currentCard,
+    ...err ? { subtitle: "查询校验未通过，请修正参数后重试" } : {},
+    payload: nextPayload
+  };
+  return true;
+}
+function attachTableScrollCue(el, wrapEl) {
+  if (!wrapEl || typeof requestAnimationFrame !== "function")
+    return;
+  requestAnimationFrame(() => {
+    if (!wrapEl.isConnected)
+      return;
+    if (wrapEl.scrollWidth > wrapEl.clientWidth + 6 && !wrapEl.querySelector(".oo-table-scroll-cue")) {
+      const cue = el("div", "oo-table-scroll-cue", "↔ 表格列较多，可左右滑动查看全部字段");
+      wrapEl.parentNode && wrapEl.parentNode.insertBefore(cue, wrapEl);
+    }
+  });
+}
+function ingestRoleDashboardMeta(state, parsed) {
+  if (!parsed || !parsed.data || !parsed.data.role_dashboard_meta)
+    return;
+  const rm = parsed.data.role_dashboard_meta;
+  const sid = parsed.card && parsed.card.session_id || parsed.data.active_session_id || state.activeSessionId;
+  if (!sid || !rm || !rm.dashboard)
+    return;
+  if (!state._dashboardBySession)
+    state._dashboardBySession = {};
+  state._dashboardBySession[sid] = {
+    dashboard: rm.dashboard,
+    worldDisplayName: rm.dashboard.world_display_name || "",
+    sops: Array.isArray(rm.sops) ? rm.sops : [],
+    managedPublicRoles: Array.isArray(rm.managed_public_roles) ? rm.managed_public_roles : []
+  };
+}
+function syncDashboardCache(state, isPublicActive) {
+  if (state.currentCard && state.currentCard.card_type === "role" && !isPublicActive && state.currentCard.payload && state.currentCard.payload.dashboard) {
+    if (!state._dashboardBySession)
+      state._dashboardBySession = {};
+    const cSid = state.currentCard.session_id || state.activeSessionId;
+    const sops = Array.isArray(state.currentCard.payload.role && state.currentCard.payload.role.sops) ? state.currentCard.payload.role.sops : [];
+    const managedPublicRoles = Array.isArray(state.currentCard.payload.role && state.currentCard.payload.role.managed_public_roles) ? state.currentCard.payload.role.managed_public_roles : [];
+    const roleTitle = String(state.currentCard.payload && state.currentCard.payload.role && state.currentCard.payload.role.display_name || state.currentCard.title || "").replace(/\s*·\s*上岗工作台$/, "");
+    if (cSid) {
+      state._dashboardBySession[cSid] = {
+        dashboard: state.currentCard.payload.dashboard,
+        worldDisplayName: state.currentCard.payload.dashboard.world_display_name || "",
+        roleDisplayName: roleTitle,
+        sops,
+        managedPublicRoles
+      };
+    }
+    state._activeRoleSops = sops;
+  }
+  const activeSid = state.currentCard && state.currentCard.session_id || state.activeSessionId;
+  const entry = !isPublicActive && activeSid && state._dashboardBySession ? state._dashboardBySession[activeSid] : null;
+  if (entry)
+    state._activeRoleSops = entry.sops || [];
+  return { activeSid, entry };
+}
+function mountSituationLayout(el, state, { activeSid, dashEntry, cardEl, invokeServerTool, render }) {
+  if (!dashEntry || !dashEntry.dashboard || !state.currentCard || state.currentCard.card_type === "mailbox") {
+    return cardEl;
+  }
+  const wbLayout = el("div", "oo-wb-layout");
+  wbLayout.setAttribute("data-oo-wb-layout", "1");
+  const curView = state.currentCard.card_type === "role" ? state._wbSubView === "inbox" ? "inbox" : "home" : state.currentCard.card_type === "entity" ? "entity" : "other";
+  const curEnt = state.currentCard.card_type === "entity" ? state.currentCard.payload && state.currentCard.payload.entity_type : "";
+  let liveInboxCount = Number(dashEntry.dashboard.inbox_count || 0);
+  if (state.currentCard.card_type === "role" && Array.isArray(state.currentCard.payload && state.currentCard.payload.replies) && state.dismissedReplies && state.dismissedReplies.size > 0) {
+    const dismissedNow = state.currentCard.payload.replies.filter((r) => r && r.item_id && state.dismissedReplies.has(r.item_id)).length;
+    liveInboxCount = Math.max(0, liveInboxCount - dismissedNow);
+  }
+  const navDash = { ...dashEntry.dashboard, inbox_count: liveInboxCount };
+  wbLayout.appendChild(renderSituationSidebar(el, navDash, {
+    activeView: curView,
+    activeEntity: curEnt,
+    onSelectHome: () => {
+      state._wbSubView = "home";
+      state.history = [];
+      invokeServerTool("get_role_handbook", { session_id: activeSid }, "正在加载今日工作台...", { replaceTop: true });
+    },
+    onSelectEntity: (ename, elbl) => {
+      state._wbSubView = "home";
+      const curRoleCode = state.currentCard && state.currentCard.actor && state.currentCard.actor.role;
+      const curRoleMap = state.currentCard && state.currentCard.payload && state.currentCard.payload.role_labels;
+      const fallbackRoleTitle = dashEntry.roleDisplayName || curRoleCode && curRoleMap && curRoleMap[curRoleCode] || state.currentCard && state.currentCard.actor && state.currentCard.actor.role_label || "工作台";
+      const rootHome = state.history.length > 0 && state.history[0] && state.history[0].card_type === "role" && state.history[0] || state.currentCard && state.currentCard.card_type === "role" && state.currentCard || {
+        card_type: "role",
+        session_id: activeSid,
+        title: fallbackRoleTitle,
+        _ooWriteGen: -1
+      };
+      state.history = [rootHome];
+      invokeServerTool("query_objects", { session_id: activeSid, entity: ename, limit: 20, view_mode: "table" }, `正在加载 ${elbl}...`, { replaceTop: true });
+    },
+    onSelectInbox: () => {
+      state._wbSubView = "inbox";
+      state.history = [];
+      if (state.currentCard && state.currentCard.card_type === "role")
+        render();
+      else
+        invokeServerTool("get_role_handbook", { session_id: activeSid }, "正在加载协作待办...", { replaceTop: true });
+    }
+  }));
+  const mainHost = el("div", "oo-wb-main");
+  mainHost.setAttribute("data-oo-wb-main", "1");
+  mainHost.appendChild(cardEl);
+  wbLayout.appendChild(mainHost);
+  return wbLayout;
+}
+function renderRoleRepliesSection(el, host, card, state, { renderWorkItemAction, render }) {
+  const p = card.payload || {};
+  const roleLabels = p.role_labels && typeof p.role_labels === "object" ? p.role_labels : {};
+  const fieldLabels = p.field_labels && typeof p.field_labels === "object" ? p.field_labels : {};
+  const allReplies = Array.isArray(p.replies) ? p.replies : [];
+  const replies = allReplies.filter((rwi) => !state.dismissedReplies || !state.dismissedReplies.has(rwi.item_id));
+  if (replies.length === 0)
+    return;
+  host.appendChild(el("div", "oo-sec-title", `收到协作回执（${replies.length}）`));
+  for (const rwi of replies) {
+    const box = el("div", "oo-item");
+    const top = el("div", "oo-item-top");
+    top.appendChild(el("span", "oo-badge oo-badge-role", rwi.item_id || "回执"));
+    const stCls = rwi.status === "REJECTED" ? "oo-badge oo-badge-danger" : "oo-badge oo-badge-ok";
+    top.appendChild(el("span", stCls, formatStatus(rwi.status || "COMPLETED")));
+    const tgtLabel = rwi.to_target_label || formatRoleLabel(rwi.to_target, roleLabels);
+    if (tgtLabel)
+      top.appendChild(el("span", "", `回报方：${tgtLabel}`));
+    if (rwi.claimed_by)
+      top.appendChild(el("span", "oo-badge", `经办人：${rwi.claimed_by_label || rwi.claimed_by}`));
+    box.appendChild(top);
+    if (rwi.summary)
+      box.appendChild(el("div", "", rwi.summary));
+    const rpVals = rwi.result_payload && typeof rwi.result_payload === "object" ? Object.values(rwi.result_payload).map((v) => String(v ?? "").trim()) : [];
+    const dupRes = rwi.resolution && rpVals.includes(String(rwi.resolution).trim());
+    if (rwi.resolution && !dupRes)
+      box.appendChild(el("div", "oo-kv", `回执结论：${rwi.resolution}`));
+    if (rwi.result_payload && Object.keys(rwi.result_payload).length > 0) {
+      const rfLabels = rwi.result_field_labels && typeof rwi.result_field_labels === "object" ? rwi.result_field_labels : {};
+      const rpKv = el("div", "oo-kv");
+      for (const [k, v] of Object.entries(rwi.result_payload)) {
+        if (v === null || v === undefined || v === "")
+          continue;
+        const kLbl = formatFieldLabel(k, rfLabels[k] || "", fieldLabels);
+        const vStr = typeof v === "object" ? JSON.stringify(v) : formatValue(v, k);
+        rpKv.appendChild(el("span", "oo-badge", `${kLbl}：${vStr}`));
+      }
+      if (rpKv.children.length > 0)
+        box.appendChild(rpKv);
+    }
+    const bar = el("div", "oo-actions");
+    if (Array.isArray(rwi.actions)) {
+      for (const act of rwi.actions)
+        bar.appendChild(renderWorkItemAction(act, box));
+    }
+    const ackBtn = el("button", "oo-btn", "✓ 已知悉");
+    ackBtn.type = "button";
+    ackBtn.addEventListener("click", () => {
+      if (rwi.item_id && state.dismissedReplies)
+        state.dismissedReplies.add(rwi.item_id);
+      render();
+    });
+    bar.appendChild(ackBtn);
+    box.appendChild(bar);
+    host.appendChild(box);
+  }
+}
+function renderRoleInboxSection(el, host, card, { renderWorkItemAction, showEmpty = true }) {
+  const p = card.payload || {};
+  const inbox = p.inbox || {};
+  const roleLabels = p.role_labels && typeof p.role_labels === "object" ? p.role_labels : {};
+  const items = Array.isArray(inbox.items) ? inbox.items : [];
+  if (items.length > 0) {
+    host.appendChild(el("div", "oo-sec-title", `协作待办收件箱（待处理 ${inbox.open_count ?? 0} · 处理中 ${inbox.in_progress_count ?? 0}）`));
+    for (const wi of items) {
+      const box = el("div", "oo-item");
+      const top = el("div", "oo-item-top");
+      top.appendChild(el("span", "oo-badge oo-badge-role", wi.item_id || "协作待办"));
+      const stCls = wi.status === "IN_PROGRESS" ? "oo-badge oo-badge-warn" : "oo-badge";
+      top.appendChild(el("span", stCls, formatStatus(wi.status || "OPEN")));
+      const fromDisp = wi.from_role_label || formatRoleLabel(wi.from_role, roleLabels);
+      if (fromDisp)
+        top.appendChild(el("span", "", `发起方：${fromDisp}`));
+      if (wi.assignee_actor_id)
+        top.appendChild(el("span", "oo-badge", `指定：${wi.assignee_label || wi.assignee_actor_id}`));
+      if (wi.claimed_by)
+        top.appendChild(el("span", "oo-badge oo-badge-warn", `经办人：${wi.claimed_by_label || wi.claimed_by}`));
+      if (wi.operation)
+        top.appendChild(el("span", "oo-badge", wi.operation_label || formatStatus(wi.operation)));
+      box.appendChild(top);
+      if (wi.summary)
+        box.appendChild(el("div", "", wi.summary));
+      if (Array.isArray(wi.actions) && wi.actions.length > 0) {
+        const bar = el("div", "oo-actions");
+        for (const act of wi.actions)
+          bar.appendChild(renderWorkItemAction(act, box, wi.result_schema || null));
+        box.appendChild(bar);
+      }
+      host.appendChild(box);
+    }
+  } else if (showEmpty) {
+    host.appendChild(el("div", "oo-sec-title", "协作待办收件箱"));
+    host.appendChild(el("div", "oo-kv", "暂无跨岗位指派待办"));
+  }
+}
+function dispatchInlineAction(act, sid, { invokeServerTool, executeWriteAction }) {
+  if (!act || !act.action)
+    return;
+  const label = act.label || formatActionLabel(act.action, act.description);
+  const prefill = act.prefill && typeof act.prefill === "object" ? { ...act.prefill } : {};
+  const needsForm = Boolean(act.has_extra_required || act.has_editable_params);
+  const reqConfirm = Boolean(act.requires_confirm);
+  if (needsForm) {
+    return invokeServerTool("dry_run_action", { session_id: sid, action: act.action, params: prefill, form_only: true }, `正在打开「${label}」表单...`);
+  }
+  if (reqConfirm) {
+    return invokeServerTool("dry_run_action", { session_id: sid, action: act.action, params: prefill, form_only: false }, `正在试算「${label}」变更影响...`);
+  }
+  return executeWriteAction({
+    sessionId: sid,
+    action: act.action,
+    params: prefill,
+    niceLabel: label,
+    directCommit: true
+  });
+}
+function dispatchGlobalAction(op, sid, { invokeServerTool, executeWriteAction }) {
+  if (!op)
+    return;
+  const actionName = op.name || op.action;
+  const label = op.label || formatActionLabel(actionName, op.description);
+  const reqConfirm = Boolean(op.requires_confirm);
+  const schema = op.input_schema;
+  const propCount = schema && schema.properties ? Object.keys(schema.properties).length : 0;
+  const needsForm = Boolean(op.is_creation || op.has_extra_required || op.has_editable_params || propCount > 0 || op.has_extra_required === undefined && op.has_editable_params === undefined && !schema);
+  if (!needsForm) {
+    if (reqConfirm) {
+      return invokeServerTool("dry_run_action", { session_id: sid, action: actionName, params: {}, form_only: false }, `正在试算「${label}」变更影响...`);
+    }
+    return executeWriteAction({
+      sessionId: sid,
+      action: actionName,
+      params: {},
+      niceLabel: label,
+      directCommit: true
+    });
+  }
+  return invokeServerTool("dry_run_action", { session_id: sid, action: actionName, params: {}, form_only: true }, `正在打开「${label}」表单...`);
+}
+function renderSopDrawer(el, state, { onClose }) {
+  const sops = Array.isArray(state._activeRoleSops) ? state._activeRoleSops : [];
+  const wrap = el("div", "oo-card-wrap oo-sop-drawer");
+  wrap.setAttribute("data-oo-sop-drawer", "1");
+  const head = el("div", "oo-head");
+  head.appendChild(el("span", "oo-badge oo-badge-role", "\uD83D\uDCD6 岗位操作指引"));
+  head.appendChild(el("span", "oo-title", `本岗位操作规程（${sops.length} 项）`));
+  const closeBtn = el("button", "oo-btn", "收起");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("data-oo-sop-drawer-close", "1");
+  closeBtn.addEventListener("click", () => onClose && onClose());
+  head.appendChild(closeBtn);
+  wrap.appendChild(head);
+  const body = el("div", "oo-body");
+  if (sops.length === 0) {
+    body.appendChild(el("div", "oo-kv", "当前岗位暂无额外操作指引。"));
+  } else {
+    for (const s of sops) {
+      const box = el("div", "oo-item");
+      const top = el("div", "oo-item-top");
+      top.appendChild(el("strong", "", s.trigger || s.name || "操作指引"));
+      box.appendChild(top);
+      if (s.instructions)
+        box.appendChild(el("div", "", s.instructions));
+      body.appendChild(box);
+    }
+  }
+  wrap.appendChild(body);
+  return wrap;
+}
+function renderSituationSidebar(el, dashboard, { activeView, activeEntity, onSelectHome, onSelectEntity, onSelectInbox }) {
+  const aside = el("aside", "oo-wb-sidebar");
+  aside.setAttribute("data-oo-wb-sidebar", "1");
+  const homeBtn = el("button", "oo-wb-nav-item" + (activeView === "home" ? " oo-wb-nav-active" : ""), "");
+  homeBtn.type = "button";
+  homeBtn.setAttribute("data-oo-wb-nav", "home");
+  homeBtn.appendChild(el("span", "oo-wb-nav-label", "\uD83D\uDCCC 今日工作台"));
+  if (dashboard.total_live_docs > 0) {
+    homeBtn.appendChild(el("span", "oo-wb-nav-badge oo-wb-nav-badge-warn", String(dashboard.total_live_docs)));
+  }
+  homeBtn.addEventListener("click", () => onSelectHome && onSelectHome());
+  aside.appendChild(homeBtn);
+  const groups = Array.isArray(dashboard.nav_groups) ? dashboard.nav_groups : [];
+  for (const grp of groups) {
+    const gWrap = el("div", "oo-wb-nav-group");
+    gWrap.setAttribute("data-oo-wb-nav-group", grp.key || "");
+    gWrap.appendChild(el("div", "oo-wb-nav-group-title", `${grp.icon || ""} ${grp.label || ""}`.trim()));
+    const items = Array.isArray(grp.items) ? grp.items : [];
+    for (const it of items) {
+      const isCur = activeView === "entity" && activeEntity === it.entity;
+      const btn = el("button", "oo-wb-nav-item" + (isCur ? " oo-wb-nav-active" : ""), "");
+      btn.type = "button";
+      btn.setAttribute("data-oo-wb-nav-entity", it.entity);
+      btn.appendChild(el("span", "oo-wb-nav-label", it.label || it.entity));
+      const cntText = typeof it.count === "number" ? String(it.count) : "";
+      if (cntText !== "") {
+        const badgeCls = it.active_count > 0 ? "oo-wb-nav-badge oo-wb-nav-badge-warn" : "oo-wb-nav-badge";
+        btn.appendChild(el("span", badgeCls, cntText));
+      }
+      btn.addEventListener("click", () => onSelectEntity && onSelectEntity(it.entity, it.label || it.entity));
+      gWrap.appendChild(btn);
+    }
+    aside.appendChild(gWrap);
+  }
+  if (dashboard.has_inbox_nav) {
+    const ibGroup = el("div", "oo-wb-nav-group");
+    ibGroup.setAttribute("data-oo-wb-nav-group", "inbox");
+    const ibBtn = el("button", "oo-wb-nav-item" + (activeView === "inbox" ? " oo-wb-nav-active" : ""), "");
+    ibBtn.type = "button";
+    ibBtn.setAttribute("data-oo-wb-nav", "inbox");
+    ibBtn.appendChild(el("span", "oo-wb-nav-label", "\uD83D\uDCE5 协作待办"));
+    if (dashboard.inbox_count > 0) {
+      ibBtn.appendChild(el("span", "oo-wb-nav-badge oo-wb-nav-badge-warn", String(dashboard.inbox_count)));
+    }
+    ibBtn.addEventListener("click", () => onSelectInbox && onSelectInbox());
+    ibGroup.appendChild(ibBtn);
+    aside.appendChild(ibGroup);
+  }
+  return aside;
+}
+function renderEntityTableCreateButtons(el, createActions, sid, { invokeServerTool, executeWriteAction }) {
+  if (!Array.isArray(createActions) || createActions.length === 0)
+    return null;
+  const bar = el("div", "oo-actions oo-actions-inline oo-wb-table-creates");
+  for (const act of createActions) {
+    const isDanger = act.style === "danger";
+    const btn = el("button", isDanger ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", `${isDanger ? "⚠" : "+"} ${act.label || formatActionLabel(act.action, act.description)}`);
+    btn.type = "button";
+    btn.setAttribute("data-oo-table-create", act.action || "");
+    btn.title = act.description || act.action || "";
+    btn.addEventListener("click", () => dispatchGlobalAction(act, sid, { invokeServerTool, executeWriteAction }));
+    bar.appendChild(btn);
+  }
+  return bar;
+}
+function renderRowActionButtons(el, actions, pkStr, sid, { invokeServerTool, executeWriteAction }) {
+  const host = el("div", "oo-wb-row-actions");
+  host.setAttribute("data-oo-row-actions", String(pkStr || ""));
+  for (const act of actions || []) {
+    const isDanger = act.style === "danger";
+    const btn = el("button", "oo-btn oo-btn-sm " + (isDanger ? "oo-btn-danger" : "oo-btn-primary"), act.label || formatActionLabel(act.action, act.description));
+    btn.type = "button";
+    btn.setAttribute("data-oo-row-action", act.action || "");
+    btn.title = act.description || act.action || "";
+    btn.addEventListener("click", (ev) => {
+      if (ev && typeof ev.stopPropagation === "function")
+        ev.stopPropagation();
+      dispatchInlineAction(act, sid, { invokeServerTool, executeWriteAction });
+    });
+    host.appendChild(btn);
+  }
+  return host;
+}
+function renderSituationHome(el, card, state, { invokeServerTool, executeWriteAction, renderInboxSection, renderRepliesSection, render }) {
+  const p = card.payload || {};
+  const d = p.dashboard || {};
+  const sid = card.session_id || state.activeSessionId;
+  const wrap = el("div", "oo-wb-home");
+  wrap.setAttribute("data-oo-wb-home", "1");
+  if (state._wbSubView === "inbox") {
+    const ibHead = el("div", "oo-wb-section-head");
+    ibHead.appendChild(el("div", "oo-wb-section-title", "\uD83D\uDCE5 协作待办与协作者回执"));
+    const backHome = el("button", "oo-btn oo-btn-sm", "← 返回今日工作台");
+    backHome.type = "button";
+    backHome.addEventListener("click", () => {
+      state._wbSubView = "home";
+      render();
+    });
+    ibHead.appendChild(backHome);
+    wrap.appendChild(ibHead);
+    if (typeof renderRepliesSection === "function")
+      renderRepliesSection(wrap, card);
+    if (typeof renderInboxSection === "function")
+      renderInboxSection(wrap, card);
+    return wrap;
+  }
+  if (state.hideSessionBar || !Array.isArray(state.sessions) || state.sessions.length === 0) {
+    const miniHead = el("div", "oo-wb-mini-head");
+    miniHead.appendChild(el("strong", "", `${d.world_display_name || p.ontology_label || card.ontology} · ${p.role && p.role.display_name || card.title}`));
+    const mActs = el("div", "oo-actions oo-actions-inline");
+    if (Array.isArray(p.role && p.role.sops) && p.role.sops.length > 0) {
+      const sopBtn = el("button", "oo-btn oo-btn-sm", state._sopDrawerOpen ? "收起指引" : "? 岗位指引");
+      sopBtn.type = "button";
+      sopBtn.setAttribute("data-oo-sop-toggle", "1");
+      sopBtn.addEventListener("click", () => {
+        state._sopDrawerOpen = !state._sopDrawerOpen;
+        render();
+      });
+      mActs.appendChild(sopBtn);
+    }
+    const refBtn = el("button", "oo-btn oo-btn-sm", "↻ 刷新");
+    refBtn.type = "button";
+    refBtn.addEventListener("click", () => invokeServerTool("get_role_handbook", { session_id: sid }, "正在刷新工作台...", { replaceTop: true }));
+    mActs.appendChild(refBtn);
+    miniHead.appendChild(mActs);
+    wrap.appendChild(miniHead);
+  }
+  if (d.onboarding) {
+    const ob = el("div", "oo-wb-onboarding");
+    ob.setAttribute("data-oo-wb-onboarding", "1");
+    ob.appendChild(el("div", "oo-wb-onboarding-title", `\uD83D\uDE80 ${d.onboarding.title || "首次启用引导"}`));
+    if (d.onboarding.subtitle)
+      ob.appendChild(el("div", "oo-wb-onboarding-sub", d.onboarding.subtitle));
+    const obActs = el("div", "oo-actions oo-actions-inline");
+    for (const act of d.onboarding.actions || []) {
+      const isDanger = act.style === "danger";
+      const btn = el("button", isDanger ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", `${isDanger ? "⚠" : "⚡"} ${act.label || formatActionLabel(act.name, act.description)}`);
+      btn.type = "button";
+      btn.setAttribute("data-oo-onboarding-action", act.name || "");
+      btn.addEventListener("click", () => dispatchGlobalAction(act, sid, { invokeServerTool, executeWriteAction }));
+      obActs.appendChild(btn);
+    }
+    ob.appendChild(obActs);
+    wrap.appendChild(ob);
+  } else if (Array.isArray(d.kpi_strip) && d.kpi_strip.length > 0) {
+    const strip = el("div", "oo-wb-kpi-strip");
+    strip.setAttribute("data-oo-wb-kpi-strip", "1");
+    for (const k of d.kpi_strip) {
+      const hasTarget = Boolean(k && k.entity);
+      const kCard = el(hasTarget ? "button" : "div", hasTarget ? "oo-wb-kpi-card oo-wb-kpi-clickable" : "oo-wb-kpi-card oo-wb-kpi-static", "");
+      if (hasTarget) {
+        kCard.type = "button";
+        kCard.setAttribute("data-oo-wb-kpi-entity", k.entity);
+        kCard.title = `点击查看「${k.entity_label || k.entity}」`;
+      }
+      kCard.setAttribute("data-oo-wb-kpi", k.label || "");
+      kCard.appendChild(el("div", "oo-wb-kpi-label", k.label || ""));
+      kCard.appendChild(el("div", "oo-wb-kpi-val", k.formatted_value || k.value || "0"));
+      if (k.subtitle)
+        kCard.appendChild(el("div", "oo-wb-kpi-sub", k.subtitle));
+      if (hasTarget) {
+        kCard.addEventListener("click", () => {
+          const hasWhere = k.where && typeof k.where === "object" && Object.keys(k.where).length > 0;
+          invokeServerTool("query_objects", {
+            session_id: sid,
+            entity: k.entity,
+            ...hasWhere ? { where: k.where, limit: 1 } : { limit: 20, view_mode: "table" }
+          }, `正在查看「${k.entity_label || k.entity}」...`);
+        });
+      }
+      strip.appendChild(kCard);
+    }
+    wrap.appendChild(strip);
+  }
+  const queues = Array.isArray(d.active_queues) ? d.active_queues : [];
+  const primaryActions = Array.isArray(d.primary_actions) ? d.primary_actions : [];
+  const otherWrites = Array.isArray(d.other_write_actions) ? d.other_write_actions : [];
+  const secReadonly = Array.isArray(d.secondary_readonly) ? d.secondary_readonly : [];
+  const qHead = el("div", "oo-wb-section-head");
+  const qTitleWrap = el("div", "oo-wb-section-title-wrap");
+  qTitleWrap.appendChild(el("span", "oo-wb-section-title", "⚡ 此刻待处理"));
+  qTitleWrap.appendChild(el("span", d.total_live_docs > 0 ? "oo-pill oo-pill-warn" : "oo-pill oo-pill-ok", d.total_live_docs > 0 ? `${d.total_live_docs} 笔活态单据` : "已全部清零"));
+  qHead.appendChild(qTitleWrap);
+  const globalBar = el("div", "oo-actions oo-actions-inline oo-wb-global-actions");
+  globalBar.setAttribute("data-oo-wb-primary-actions", "1");
+  const onboardingNames = new Set((d.onboarding && d.onboarding.actions || []).map((a) => a.name));
+  const visiblePrimary = primaryActions.filter((a) => !onboardingNames.has(a.name));
+  for (const act of visiblePrimary.slice(0, 4)) {
+    const isDanger = act.style === "danger";
+    const btn = el("button", "oo-btn oo-btn-sm " + (isDanger ? "oo-btn-danger" : "oo-btn-primary"), `${isDanger ? "⚠" : "+"} ${act.label || formatActionLabel(act.name, act.description)}`);
+    btn.type = "button";
+    btn.setAttribute("data-oo-primary-action", act.name || "");
+    btn.title = act.description || act.name || "";
+    btn.addEventListener("click", () => dispatchGlobalAction(act, sid, { invokeServerTool, executeWriteAction }));
+    globalBar.appendChild(btn);
+  }
+  const extraToolsCount = Math.max(0, visiblePrimary.length - 4) + otherWrites.length + secReadonly.length;
+  if (extraToolsCount > 0) {
+    const moreBtn = el("button", "oo-btn oo-btn-sm", state._wbToolsOpen ? "收起更多 ▴" : `\uD83D\uDD0D 更多查询/工具 (${extraToolsCount}) ▾`);
+    moreBtn.type = "button";
+    moreBtn.setAttribute("data-oo-wb-more-tools", "1");
+    moreBtn.addEventListener("click", () => {
+      state._wbToolsOpen = !state._wbToolsOpen;
+      render();
+    });
+    globalBar.appendChild(moreBtn);
+  }
+  qHead.appendChild(globalBar);
+  wrap.appendChild(qHead);
+  if (state._wbToolsOpen && extraToolsCount > 0) {
+    const toolsDrawer = el("div", "oo-wb-tools-drawer");
+    toolsDrawer.setAttribute("data-oo-wb-tools-drawer", "1");
+    for (const act of [...visiblePrimary.slice(4), ...otherWrites]) {
+      const isDanger = act.style === "danger";
+      const btn = el("button", "oo-btn oo-btn-sm " + (isDanger ? "oo-btn-danger" : ""), `${isDanger ? "⚠" : "⚡"} ${act.label || formatActionLabel(act.name, act.description)}`);
+      btn.type = "button";
+      btn.addEventListener("click", () => dispatchGlobalAction(act, sid, { invokeServerTool, executeWriteAction }));
+      toolsDrawer.appendChild(btn);
+    }
+    for (const ro of secReadonly) {
+      const tName = `${ro.service}.${ro.operation}`;
+      const lbl = ro.display_label || formatActionLabel(tName, ro.description);
+      const btn = el("button", "oo-btn oo-btn-sm", `\uD83D\uDD0D ${lbl}`);
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        const schema = ro.input_schema;
+        const propCount = schema && schema.properties ? Object.keys(schema.properties).length : 0;
+        const { service, operation } = splitServiceTarget(tName);
+        invokeServerTool("call_readonly_service", { session_id: sid, service, operation, params: {}, form_only: propCount > 0 }, propCount > 0 ? `正在打开「${lbl}」查询表单...` : `正在查询「${lbl}」...`);
+      });
+      toolsDrawer.appendChild(btn);
+    }
+    wrap.appendChild(toolsDrawer);
+  }
+  const qBox = el("div", "oo-wb-queues");
+  qBox.setAttribute("data-oo-wb-queues", "1");
+  if (queues.length === 0) {
+    const emptyQ = el("div", "oo-wb-empty-queue");
+    emptyQ.appendChild(el("div", "oo-kv", d.onboarding ? "完成上方首次初始化后，进行中的日常单据将自动汇总在此，并可直接行尾一键推进。" : "✨ 此刻暂无进行中的待处理单据；可通过右上角发起新业务，或从左侧导航查看全部台账与配置。"));
+    qBox.appendChild(emptyQ);
+  } else {
+    if (state._wbActiveQueueSessionId !== sid || !state._wbActiveQueueEntity || !queues.some((q) => q.entity === state._wbActiveQueueEntity)) {
+      state._wbActiveQueueSessionId = sid;
+      state._wbActiveQueueEntity = queues[0].entity;
+    }
+    if (queues.length > 1) {
+      const tabBar = el("div", "oo-tabs oo-wb-queue-tabs");
+      for (const q of queues) {
+        const isAct = q.entity === state._wbActiveQueueEntity;
+        const tBtn = el("button", "oo-btn oo-btn-sm" + (isAct ? " oo-btn-primary oo-tab-active" : ""), `${q.entity_label}（${q.total_live}）`);
+        tBtn.type = "button";
+        tBtn.setAttribute("data-oo-queue-tab", q.entity);
+        tBtn.addEventListener("click", () => {
+          state._wbActiveQueueEntity = q.entity;
+          render();
+        });
+        tabBar.appendChild(tBtn);
+      }
+      qBox.appendChild(tabBar);
+    }
+    const activeQ = queues.find((q) => q.entity === state._wbActiveQueueEntity) || queues[0];
+    const pkField = activeQ.primary_key_field;
+    const cols = Array.isArray(activeQ.columns) ? activeQ.columns : [];
+    const refLabels = activeQ.ref_labels || {};
+    const stateLabels = activeQ.state_labels || {};
+    const rowActionsMap = activeQ.row_actions || {};
+    const tblWrap = el("div", "oo-table-wrap");
+    const tbl = el("table", "oo-table oo-wb-queue-table");
+    const thead = el("thead", "");
+    const trH = el("tr", "");
+    for (const c of cols)
+      trH.appendChild(el("th", "", c.label || c.name));
+    trH.appendChild(el("th", "oo-wb-act-col", "操作"));
+    thead.appendChild(trH);
+    tbl.appendChild(thead);
+    const tbody = el("tbody", "");
+    for (const row of activeQ.rows || []) {
+      const pkVal = row[pkField];
+      const pkStr = pkVal !== undefined && pkVal !== null ? String(pkVal) : "";
+      const tr = el("tr", "oo-row-clickable");
+      tr.setAttribute("data-oo-queue-row", pkStr);
+      tr.addEventListener("click", () => {
+        if (!pkStr)
+          return;
+        invokeServerTool("query_objects", { session_id: sid, entity: activeQ.entity, where: { [pkField]: pkVal }, limit: 1 }, `正在查看 ${pkStr} 详情...`);
+      });
+      for (const c of cols) {
+        const rawV = row[c.name];
+        const mappedRef = refLabels[c.name] && rawV !== null && rawV !== undefined ? refLabels[c.name][String(rawV)] : null;
+        const txt = mappedRef ? mappedRef : c.choice_labels && rawV !== null && rawV !== undefined && c.choice_labels[String(rawV)] ? String(c.choice_labels[String(rawV)]) : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string" ? formatStatus(rawV, stateLabels) : formatValue(rawV, c.name, c.label || "");
+        const td = el("td", txt.length > 12 ? "oo-cell-wrap" : "");
+        const pillCls = !mappedRef ? semanticPillClass(c.name, rawV) : "";
+        if (pillCls)
+          td.appendChild(el("span", pillCls, txt));
+        else
+          td.textContent = txt;
+        tr.appendChild(td);
+      }
+      const actTd = el("td", "oo-wb-act-cell");
+      const rActs = rowActionsMap[pkStr] || [];
+      if (rActs.length > 0) {
+        actTd.appendChild(renderRowActionButtons(el, rActs, pkStr, sid, { invokeServerTool, executeWriteAction }));
+      } else {
+        const viewBtn = el("button", "oo-btn oo-btn-sm", "查看");
+        viewBtn.type = "button";
+        actTd.appendChild(viewBtn);
+      }
+      tr.appendChild(actTd);
+      tbody.appendChild(tr);
+    }
+    tbl.appendChild(tbody);
+    tblWrap.appendChild(tbl);
+    qBox.appendChild(tblWrap);
+    if (activeQ.total_live > (activeQ.rows || []).length) {
+      const foot = el("div", "oo-actions oo-actions-inline");
+      const allBtn = el("button", "oo-btn oo-btn-sm", `查看全部 ${activeQ.entity_label}（${activeQ.total_live} 条）→`);
+      allBtn.type = "button";
+      allBtn.addEventListener("click", () => invokeServerTool("query_objects", { session_id: sid, entity: activeQ.entity, limit: 20, view_mode: "table" }, `正在加载全部 ${activeQ.entity_label}...`));
+      foot.appendChild(allBtn);
+      qBox.appendChild(foot);
+    }
+  }
+  wrap.appendChild(qBox);
+  const hasReplies = Array.isArray(p.replies) && p.replies.some((r) => !state.dismissedReplies || !state.dismissedReplies.has(r.item_id));
+  const hasInbox = p.inbox && Array.isArray(p.inbox.items) && p.inbox.items.length > 0;
+  if (hasReplies && typeof renderRepliesSection === "function") {
+    renderRepliesSection(wrap, card);
+  }
+  if (hasInbox && typeof renderInboxSection === "function") {
+    renderInboxSection(wrap, card);
+  }
+  return wrap;
+}
+
 // ../antigravity-openontology/ui/src/renderer.js
 function createM0CardController({ root, doc, bridge }) {
   const documentRef = doc || root.ownerDocument || globalThis.document;
@@ -2750,6 +4561,7 @@ function createM0CardController({ root, doc, bridge }) {
       setBanner("当前环境不支持直接执行卡片操作", true);
       return null;
     }
+    state._inFlightRpc = (state._inFlightRpc || 0) + 1;
     state.loadingText = label || "正在处理，请稍候...";
     if (!opts.keepBanner)
       state.banner = null;
@@ -2763,6 +4575,7 @@ function createM0CardController({ root, doc, bridge }) {
       state.loadingText = "";
       if (parsed.sessions)
         state.sessions = parsed.sessions;
+      ingestRoleDashboardMeta(state, parsed);
       const seq = parsed.data && parsed.data.focus_seq || res && res.structuredContent && res.structuredContent.focus_seq;
       if (typeof seq === "number" && seq > 0) {
         const resSid = parsed.card && parsed.card.session_id || args && args.session_id || state.activeSessionId || "__default__";
@@ -2783,6 +4596,9 @@ function createM0CardController({ root, doc, bridge }) {
         return parsed;
       }
       if (parsed.error) {
+        if (name === "call_readonly_service" && clearStaleReadonlyResult(state, parsed.error, args && args.params)) {
+          render();
+        }
         if (isSessionExpiredError(parsed.error)) {
           setBanner("当前业务会话已过期或已关闭（可能是服务重启所致），请重新打开该岗位工作台。", true, {
             sessionExpired: true
@@ -2798,6 +4614,8 @@ function createM0CardController({ root, doc, bridge }) {
       state.loadingText = "";
       setBanner(`操作失败：${err && err.message ? err.message : String(err)}`, true);
       return null;
+    } finally {
+      state._inFlightRpc = Math.max(0, (state._inFlightRpc || 1) - 1);
     }
   }
   async function executeWriteAction({ sessionId, action, params, niceLabel, directCommit = true }) {
@@ -2835,6 +4653,7 @@ function createM0CardController({ root, doc, bridge }) {
         setBanner(`操作未通过：${commitParsed.error.message}`, true);
       return commitParsed;
     }
+    state.writeGeneration = (state.writeGeneration || 0) + 1;
     const committedCard = commitParsed.card;
     if (committedCard && committedCard.payload && committedCard.payload.phase === "committed") {
       state.lastCommittedCard = committedCard;
@@ -2892,6 +4711,7 @@ function createM0CardController({ root, doc, bridge }) {
     lockedFields,
     description,
     requiresConfirm = false,
+    actionStyle = null,
     mode = "live",
     onClose
   }) {
@@ -3334,8 +5154,9 @@ function createM0CardController({ root, doc, bridge }) {
     }
     form.appendChild(errBox);
     const bar = el("div", "oo-actions");
-    const submitLabel = readonly ? "执行查询" : requiresConfirm ? "⚠ 预演并确认" : mode === "sandbox" ? "✓ 沙盘提交" : "✓ 提交";
-    const submitBtn = el("button", requiresConfirm ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", submitLabel);
+    const isDangerStyle = actionStyle ? actionStyle === "danger" : Boolean(requiresConfirm);
+    const submitLabel = readonly ? "执行查询" : requiresConfirm ? isDangerStyle ? "⚠ 预演并确认" : "✓ 预演并确认" : mode === "sandbox" ? "✓ 沙盘提交" : "✓ 提交";
+    const submitBtn = el("button", isDangerStyle ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", submitLabel);
     submitBtn.type = "submit";
     bar.appendChild(submitBtn);
     let wantPreviewOnly = Boolean(requiresConfirm);
@@ -3362,6 +5183,10 @@ function createM0CardController({ root, doc, bridge }) {
     form.addEventListener("submit", async (ev) => {
       if (ev && typeof ev.preventDefault === "function")
         ev.preventDefault();
+      if (readonly) {
+        for (const n of root.querySelectorAll('[data-oo-readonly-result="1"]'))
+          n.remove();
+      }
       const doPreviewOnly = wantPreviewOnly || Boolean(requiresConfirm);
       wantPreviewOnly = Boolean(requiresConfirm);
       errBox.style.display = "none";
@@ -3489,6 +5314,7 @@ function createM0CardController({ root, doc, bridge }) {
       }
       const sid = sessionId || state.activeSessionId;
       if (readonly) {
+        clearStaleReadonlyResult(state, null, values);
         const { service, operation } = splitServiceTarget(targetName);
         await invokeServerTool("call_readonly_service", { session_id: sid, service, operation, params: values, form_only: false }, `正在查询「${niceLabel}」...`);
       } else {
@@ -3507,6 +5333,8 @@ function createM0CardController({ root, doc, bridge }) {
     const cls = intent.style === "primary" ? "oo-btn oo-btn-primary" : intent.style === "danger" ? "oo-btn oo-btn-danger" : "oo-btn";
     const btn = el("button", cls, intent.label || "执行");
     btn.type = "button";
+    if (intent.id)
+      btn.setAttribute("data-oo-interaction-id", String(intent.id));
     btn.addEventListener("click", async () => {
       if (!intent.execution) {
         if (String(intent.id || "").startsWith("cancel_")) {
@@ -3525,6 +5353,9 @@ function createM0CardController({ root, doc, bridge }) {
       }
       const execTool = intent.execution.tool;
       const execParams = { ...intent.execution.params || {} };
+      if (execTool === "query_objects" && !execParams.session_id && state.activeSessionId) {
+        execParams.session_id = state.activeSessionId;
+      }
       const isCompleteOp = execTool === "work_items" && (execParams.op === "complete" || execParams.op === "sandbox_simulate_complete");
       const isRejectOp = execTool === "work_items" && (execParams.op === "reject" || execParams.op === "sandbox_simulate_reject");
       if (isCompleteOp || isRejectOp) {
@@ -3536,7 +5367,7 @@ function createM0CardController({ root, doc, bridge }) {
         promptBox = el("form", "oo-form oo-inline-confirm");
         const rProps = isCompleteOp && resultSchema && resultSchema.properties && typeof resultSchema.properties === "object" ? Object.entries(resultSchema.properties) : [];
         const rReq = new Set(Array.isArray(resultSchema?.required) ? resultSchema.required : []);
-        promptBox.appendChild(el("div", "oo-form-head", isRejectOp ? "填写驳回/拒单原因" : rProps.length > 0 ? "填写处理回执表单" : "填写完成说明（可选）"));
+        promptBox.appendChild(el("div", "oo-form-head", isRejectOp ? "填写退单原因" : rProps.length > 0 ? "填写处理回执表单" : "填写完成说明（可选）"));
         const structCtrls = new Map;
         if (rProps.length > 0) {
           const rGrid = el("div", "oo-form-grid");
@@ -3627,11 +5458,11 @@ function createM0CardController({ root, doc, bridge }) {
         }
         const noteField = el("div", "oo-field oo-field-wide");
         noteField.style.marginTop = "6px";
-        noteField.appendChild(el("label", "oo-label", isRejectOp ? "驳回 / 拒单原因 *" : rProps.length > 0 ? "补充备注（可选）" : "处理说明"));
+        noteField.appendChild(el("label", "oo-label", isRejectOp ? "退单原因 *" : rProps.length > 0 ? "补充备注（可选）" : "处理说明"));
         const inp = el("input", "oo-input");
         inp.type = "text";
         inp.style.width = "100%";
-        inp.placeholder = isRejectOp ? "请输入驳回或拒单原因（必填）" : rProps.length > 0 ? "如有其他补充情况可在此填写（可选）" : "请输入处理结论或完成说明";
+        inp.placeholder = isRejectOp ? "请输入退单原因（必填）" : rProps.length > 0 ? "如有其他补充情况可在此填写（可选）" : "请输入处理结论或完成说明";
         inp.setAttribute("data-oo-reason", "true");
         noteField.appendChild(inp);
         promptBox.appendChild(noteField);
@@ -3639,7 +5470,7 @@ function createM0CardController({ root, doc, bridge }) {
         errLine.style.display = "none";
         promptBox.appendChild(errLine);
         const bar = el("div", "oo-actions");
-        const okBtn = el("button", isRejectOp ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", isRejectOp ? "确认驳回" : "确认完成");
+        const okBtn = el("button", isRejectOp ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", isRejectOp ? "确认退回" : "确认完成");
         okBtn.type = "submit";
         const cancelBtn = el("button", "oo-btn", "取消");
         cancelBtn.type = "button";
@@ -3651,7 +5482,7 @@ function createM0CardController({ root, doc, bridge }) {
           errLine.style.display = "none";
           const note = String(inp.value || "").trim();
           if (isRejectOp && !note) {
-            errLine.textContent = "请填写驳回原因";
+            errLine.textContent = "请填写退单原因";
             errLine.style.display = "";
             return;
           }
@@ -3760,7 +5591,7 @@ function createM0CardController({ root, doc, bridge }) {
     const fieldLabels = p.field_labels && typeof p.field_labels === "object" ? p.field_labels : {};
     const isPublicPortal = Boolean(card.actor && card.actor.role === "__public__" || role.public);
     const sops = Array.isArray(role.sops) ? role.sops : [];
-    if (sops.length > 0) {
+    if (!isPublicPortal && sops.length > 0) {
       const sopWrap = el("div", "oo-sop-banner");
       const sopHead = el("div", "oo-sop-head");
       const firstSop = sops[0] || {};
@@ -3793,6 +5624,11 @@ function createM0CardController({ root, doc, bridge }) {
       });
       sopWrap.append(sopHead, sopBody);
       body.appendChild(sopWrap);
+    }
+    if (isPublicPortal) {
+      const portalChatSec = renderPublicRoleCounterSection(el, role, sid, counterChatCbs);
+      if (portalChatSec)
+        body.appendChild(portalChatSec);
     }
     const wOps = Array.isArray(shortcuts.write_ops) ? shortcuts.write_ops : [];
     const rOps = Array.isArray(shortcuts.readonly_ops) ? shortcuts.readonly_ops : [];
@@ -3845,7 +5681,8 @@ function createM0CardController({ root, doc, bridge }) {
       for (const op of wOps) {
         const label = formatActionLabel(op.name, op.description);
         const reqConf = Boolean(op.requires_confirm);
-        const btn = el("button", reqConf ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", reqConf ? `⚠ ${label}` : `⚡ ${label}`);
+        const isDanger = op.style !== undefined ? op.style === "danger" : reqConf;
+        const btn = el("button", isDanger ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", isDanger ? `⚠ ${label}` : `⚡ ${label}`);
         btn.type = "button";
         btn.title = op.description ? `${op.description}（${op.name}）` : op.name;
         btn.addEventListener("click", () => openShortcutForm(op.name, label, false, op.input_schema, op.description, reqConf));
@@ -3954,91 +5791,8 @@ function createM0CardController({ root, doc, bridge }) {
       }
     }
     if (!isPublicPortal) {
-      const allReplies = Array.isArray(p.replies) ? p.replies : [];
-      const replies = allReplies.filter((rwi) => !state.dismissedReplies.has(rwi.item_id));
-      if (replies.length > 0) {
-        body.appendChild(el("div", "oo-sec-title", `收到协作回执（${replies.length}）`));
-        for (const rwi of replies) {
-          const box = el("div", "oo-item");
-          const top = el("div", "oo-item-top");
-          top.appendChild(el("span", "oo-badge oo-badge-role", rwi.item_id || "回执"));
-          const stCls = rwi.status === "REJECTED" ? "oo-badge oo-badge-danger" : "oo-badge oo-badge-ok";
-          top.appendChild(el("span", stCls, formatStatus(rwi.status || "COMPLETED")));
-          const tgtLabel = rwi.to_target_label || formatRoleLabel(rwi.to_target, roleLabels);
-          if (tgtLabel)
-            top.appendChild(el("span", "", `回报方：${tgtLabel}`));
-          if (rwi.claimed_by)
-            top.appendChild(el("span", "oo-badge", `经办人：${rwi.claimed_by_label || rwi.claimed_by}`));
-          box.appendChild(top);
-          if (rwi.summary)
-            box.appendChild(el("div", "", rwi.summary));
-          const rpVals = rwi.result_payload && typeof rwi.result_payload === "object" ? Object.values(rwi.result_payload).map((v) => String(v ?? "").trim()) : [];
-          const dupRes = rwi.resolution && rpVals.includes(String(rwi.resolution).trim());
-          if (rwi.resolution && !dupRes)
-            box.appendChild(el("div", "oo-kv", `回执结论：${rwi.resolution}`));
-          if (rwi.result_payload && Object.keys(rwi.result_payload).length > 0) {
-            const rfLabels = rwi.result_field_labels && typeof rwi.result_field_labels === "object" ? rwi.result_field_labels : {};
-            const rpKv = el("div", "oo-kv");
-            for (const [k, v] of Object.entries(rwi.result_payload)) {
-              if (v === null || v === undefined || v === "")
-                continue;
-              const kLbl = formatFieldLabel(k, rfLabels[k] || "", fieldLabels);
-              const vStr = typeof v === "object" ? JSON.stringify(v) : formatValue(v, k);
-              rpKv.appendChild(el("span", "oo-badge", `${kLbl}：${vStr}`));
-            }
-            if (rpKv.children.length > 0)
-              box.appendChild(rpKv);
-          }
-          const bar = el("div", "oo-actions");
-          if (Array.isArray(rwi.actions)) {
-            for (const act of rwi.actions)
-              bar.appendChild(renderWorkItemAction(act, box));
-          }
-          const ackBtn = el("button", "oo-btn", "✓ 已知悉");
-          ackBtn.type = "button";
-          ackBtn.addEventListener("click", () => {
-            if (rwi.item_id)
-              state.dismissedReplies.add(rwi.item_id);
-            render();
-          });
-          bar.appendChild(ackBtn);
-          box.appendChild(bar);
-          body.appendChild(box);
-        }
-      }
-      const items = Array.isArray(inbox.items) ? inbox.items : [];
-      if (items.length > 0) {
-        body.appendChild(el("div", "oo-sec-title", `协作待办收件箱（待处理 ${inbox.open_count ?? 0} · 处理中 ${inbox.in_progress_count ?? 0}）`));
-        for (const wi of items) {
-          const box = el("div", "oo-item");
-          const top = el("div", "oo-item-top");
-          top.appendChild(el("span", "oo-badge oo-badge-role", wi.item_id || "协作待办"));
-          const stCls = wi.status === "IN_PROGRESS" ? "oo-badge oo-badge-warn" : "oo-badge";
-          top.appendChild(el("span", stCls, formatStatus(wi.status || "OPEN")));
-          const fromDisp = wi.from_role_label || formatRoleLabel(wi.from_role, roleLabels);
-          if (fromDisp)
-            top.appendChild(el("span", "", `发起方：${fromDisp}`));
-          if (wi.assignee_actor_id)
-            top.appendChild(el("span", "oo-badge", `指定：${wi.assignee_label || wi.assignee_actor_id}`));
-          if (wi.claimed_by)
-            top.appendChild(el("span", "oo-badge oo-badge-warn", `经办人：${wi.claimed_by_label || wi.claimed_by}`));
-          if (wi.operation)
-            top.appendChild(el("span", "oo-badge", formatStatus(wi.operation)));
-          box.appendChild(top);
-          if (wi.summary)
-            box.appendChild(el("div", "", wi.summary));
-          if (Array.isArray(wi.actions) && wi.actions.length > 0) {
-            const bar = el("div", "oo-actions");
-            for (const act of wi.actions)
-              bar.appendChild(renderWorkItemAction(act, box, wi.result_schema || null));
-            box.appendChild(bar);
-          }
-          body.appendChild(box);
-        }
-      } else {
-        body.appendChild(el("div", "oo-sec-title", "协作待办收件箱"));
-        body.appendChild(el("div", "oo-kv", "暂无跨岗位指派待办"));
-      }
+      renderRoleRepliesSection(el, body, card, state, { renderWorkItemAction, render });
+      renderRoleInboxSection(el, body, card, { renderWorkItemAction, showEmpty: true });
     }
   }
   function renderMailboxPayload(body, card) {
@@ -4143,7 +5897,7 @@ function createM0CardController({ root, doc, bridge }) {
         const box = el("div", "oo-item");
         const top = el("div", "oo-item-top");
         top.appendChild(el("span", "oo-badge oo-badge-mailbox", h.item_id || "历史任务"));
-        const stCls = h.status === "REJECTED" ? "oo-badge oo-badge-danger" : "oo-badge oo-badge-ok";
+        const stCls = h.status === "REJECTED" ? "oo-badge oo-badge-danger" : h.status === "CANCELLED" ? "oo-badge" : "oo-badge oo-badge-ok";
         top.appendChild(el("span", stCls, formatStatus(h.status || "COMPLETED")));
         const fromDisp = h.from_role_label || formatRoleLabel(h.from_role, roleLabels);
         if (fromDisp)
@@ -4153,8 +5907,9 @@ function createM0CardController({ root, doc, bridge }) {
           box.appendChild(el("div", "", h.summary));
         const hRpVals = h.result_payload && typeof h.result_payload === "object" ? Object.values(h.result_payload).map((v) => String(v ?? "").trim()) : [];
         const dupHRes = h.resolution && hRpVals.includes(String(h.resolution).trim());
-        if (h.resolution && !dupHRes)
-          box.appendChild(el("div", "oo-kv", `我的回执：${h.resolution}`));
+        if (h.resolution && !dupHRes) {
+          box.appendChild(el("div", "oo-kv", `${h.status === "CANCELLED" ? "取消原因" : "我的回执"}：${h.resolution}`));
+        }
         renderPayloadKv(box, h.result_payload, h.result_field_labels);
         histPane.appendChild(box);
       }
@@ -4185,12 +5940,15 @@ function createM0CardController({ root, doc, bridge }) {
         const rail = el("div", "oo-fsm");
         const nextSet = new Set(p.fsm.legal_next || []);
         for (const st of Object.keys(p.fsm.transitions)) {
+          const outEdges = Array.isArray(p.fsm.transitions[st]) ? p.fsm.transitions[st] : [];
+          const isTerm = outEdges.length === 0;
+          const isNegTerm = isTerm && /^(cancelled|canceled|rejected|revoked|terminated|resigned|laid_off|void|voided|refunded|deleted|disabled|aborted|failed)$/i.test(st);
           let cls = "oo-fsm-st";
           if (st === p.fsm.current)
             cls += " oo-fsm-cur";
-          else if (nextSet.has(st))
+          else if (nextSet.has(st) && !isNegTerm)
             cls += " oo-fsm-next";
-          const suffix = st === p.fsm.current ? " ●" : nextSet.has(st) ? " →" : "";
+          const suffix = st === p.fsm.current ? " ●" : nextSet.has(st) && !isTerm ? " →" : "";
           const badge = el("span", cls, formatStatus(st, p.state_labels) + suffix);
           badge.title = st;
           rail.appendChild(badge);
@@ -4271,7 +6029,15 @@ function createM0CardController({ root, doc, bridge }) {
           kRow.appendChild(el("span", "oo-badge", "数据范围"));
         if (f.ref_target) {
           const refDisp = f.ref_target_label || formatEntityLabel(f.ref_target, entLabels);
-          kRow.appendChild(el("span", "oo-badge", `关联 ${refDisp}`));
+          const followIntent = !f.masked && f.value !== null && f.value !== undefined && String(f.value) !== "" ? (Array.isArray(card.interactions) ? card.interactions : []).find((it) => it && it.id === `follow_${f.name}_${f.value}`) : null;
+          if (followIntent && followIntent.execution) {
+            const refBtn = el("button", "oo-badge oo-ref-link", `关联 ${refDisp} ↗`);
+            refBtn.type = "button";
+            refBtn.addEventListener("click", () => invokeServerTool(followIntent.execution.tool, followIntent.execution.params || {}, `正在打开关联 ${refDisp}...`));
+            kRow.appendChild(refBtn);
+          } else {
+            kRow.appendChild(el("span", "oo-badge", `关联 ${refDisp}`));
+          }
         }
         kv.appendChild(kRow);
         const entStatusVal = p.fsm && p.fsm.current || (Array.isArray(p.fields) && p.fields.find((x) => x && x.name === "status")?.value || "");
@@ -4320,6 +6086,7 @@ function createM0CardController({ root, doc, bridge }) {
                 lockedFields: { ...rlsLocks, ...prefill },
                 description: a.description,
                 requiresConfirm: needsConfirm,
+                actionStyle: a.style || null,
                 mode: card.mode || "live",
                 onClose: () => clearNode(entFormHost)
               });
@@ -4359,7 +6126,7 @@ function createM0CardController({ root, doc, bridge }) {
             tabPanel.appendChild(el("div", "oo-kv", `暂无关联的 ${tDispName} 记录`));
             return;
           }
-          const tbl2 = el("table", "oo-table");
+          const tbl2 = el("table", "oo-table oo-table-related");
           const thead2 = documentRef.createElement("thead");
           const trH2 = documentRef.createElement("tr");
           for (const c of tCols) {
@@ -4388,13 +6155,13 @@ function createM0CardController({ root, doc, bridge }) {
               const mappedChildAR = !c.masked ? mapActorOrRole(c.name, rawV) : null;
               const tStateLabels = t.state_labels && typeof t.state_labels === "object" ? t.state_labels : p.state_labels;
               const txt = mappedRef ? mappedRef : mappedChildAR ? mappedChildAR : c.choice_labels && rawV !== null && rawV !== undefined && c.choice_labels[String(rawV)] ? String(c.choice_labels[String(rawV)]) : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string" ? formatStatus(rawV, tStateLabels) : formatValue(rawV, c.name, c.label || "");
-              const td = el("td", txt.length > 16 ? "oo-cell-wrap" : "");
+              const td = el("td", txt.length > 12 ? "oo-cell-wrap" : "");
               const pillCls = !mappedRef ? semanticPillClass(c.name, rawV) : "";
               if (pillCls)
                 td.appendChild(el("span", pillCls, txt));
               else
                 td.textContent = txt;
-              if (txt.length > 16)
+              if (txt.length > 12)
                 td.title = txt;
               tr.appendChild(td);
             }
@@ -4527,11 +6294,16 @@ function createM0CardController({ root, doc, bridge }) {
     const rows = Array.isArray(p.rows) ? p.rows : [];
     const pkFieldInit = p.primary_key_field || (Array.isArray(p.columns) && p.columns[0] ? p.columns[0].name : "");
     const cols = filterRedundantAliasColumns((Array.isArray(p.columns) ? p.columns : []).filter((c) => !isHiddenNoiseField(c.name, null)), rows, pkFieldInit);
+    const createBar = renderEntityTableCreateButtons(el, p.create_actions, sid, { invokeServerTool, executeWriteAction });
+    if (createBar)
+      body.appendChild(createBar);
+    const rowActionsMap = p.row_actions && typeof p.row_actions === "object" ? p.row_actions : {};
+    const hasRowActions = Object.values(rowActionsMap).some((arr) => Array.isArray(arr) && arr.length > 0);
     if (rows.length === 0) {
       body.appendChild(el("div", "oo-kv", "暂无匹配记录"));
       return;
     }
-    const tbl = el("table", "oo-table");
+    const tbl = el("table", cols.length <= 10 ? "oo-table oo-table-entity oo-table-compact" : "oo-table oo-table-entity");
     const thead = documentRef.createElement("thead");
     const trH = documentRef.createElement("tr");
     const activeSort = curOrderBy[0] || "";
@@ -4552,6 +6324,8 @@ function createM0CardController({ root, doc, bridge }) {
       }
       trH.appendChild(th);
     }
+    if (hasRowActions)
+      trH.appendChild(el("th", "oo-wb-act-col", "操作"));
     thead.appendChild(trH);
     tbl.appendChild(thead);
     const tbody = documentRef.createElement("tbody");
@@ -4582,12 +6356,21 @@ function createM0CardController({ root, doc, bridge }) {
           td.title = txt;
         tr.appendChild(td);
       }
+      if (hasRowActions) {
+        const pkStr = pkField && r[pkField] !== undefined && r[pkField] !== null ? String(r[pkField]) : "";
+        const actTd = el("td", "oo-wb-act-cell");
+        if (pkStr && Array.isArray(rowActionsMap[pkStr]) && rowActionsMap[pkStr].length > 0) {
+          actTd.appendChild(renderRowActionButtons(el, rowActionsMap[pkStr], pkStr, sid, { invokeServerTool, executeWriteAction }));
+        }
+        tr.appendChild(actTd);
+      }
       tbody.appendChild(tr);
     }
     tbl.appendChild(tbody);
     const tblWrap = el("div", "oo-table-wrap");
     tblWrap.appendChild(tbl);
     body.appendChild(tblWrap);
+    attachTableScrollCue(el, tblWrap);
     if (entityName && (curOffset > 0 || p.has_more)) {
       const pager = el("div", "oo-actions");
       const pageNum = Math.floor(curOffset / curLimit) + 1;
@@ -4626,6 +6409,7 @@ function createM0CardController({ root, doc, bridge }) {
     const displayLabel = formatActionLabel(targetName, targetInfo.description);
     const isReadonly = Boolean(targetInfo.readonly || phase === "readonly_result");
     const reqConfirm = Boolean(p.requires_confirm || targetInfo.requires_confirm);
+    const actStyle = targetInfo.style === "primary" || targetInfo.style === "danger" ? targetInfo.style : null;
     const svcStateLabels = p.state_labels && typeof p.state_labels === "object" ? p.state_labels : null;
     const rlsLocks = card.actor && card.actor.rls_tags && typeof card.actor.rls_tags === "object" ? card.actor.rls_tags : {};
     if (phase === "form") {
@@ -4639,6 +6423,7 @@ function createM0CardController({ root, doc, bridge }) {
         lockedFields: rlsLocks,
         description: targetInfo.description || "",
         requiresConfirm: reqConfirm,
+        actionStyle: actStyle,
         mode: card.mode || "live"
       }));
       return;
@@ -4656,6 +6441,7 @@ function createM0CardController({ root, doc, bridge }) {
         lockedFields: rlsLocks,
         description: targetInfo.description || "",
         requiresConfirm: reqConfirm,
+        actionStyle: actStyle,
         mode: card.mode || "live"
       }));
       return;
@@ -4747,6 +6533,7 @@ function createM0CardController({ root, doc, bridge }) {
       }
     }
     if (p.return_value !== null && p.return_value !== undefined) {
+      const retStart = body.children.length;
       body.appendChild(el("div", "oo-sec-title", syncRejectOutcomes.length > 0 ? "初始提交快照（已由上方同步联动结果冲正/更新）" : "执行结果"));
       if (Array.isArray(p.return_value) && p.return_value.length > 0 && p.return_value.every((it) => it && typeof it === "object" && !Array.isArray(it))) {
         const keys = Array.from(new Set(p.return_value.flatMap((it) => Object.keys(it))));
@@ -4823,7 +6610,7 @@ function createM0CardController({ root, doc, bridge }) {
           const secLbl = retFieldLabels[tk] || formatFieldLabel(tk);
           body.appendChild(el("div", "oo-sec-title", `${secLbl}（${rows.length} 条）`));
           const cols = Array.from(new Set(rows.flatMap((it) => Object.keys(it))));
-          const tbl = el("table", "oo-table");
+          const tbl = el("table", "oo-table oo-table-related");
           const thead = documentRef.createElement("thead");
           const trH = documentRef.createElement("tr");
           for (const ck of cols) {
@@ -4853,13 +6640,19 @@ function createM0CardController({ root, doc, bridge }) {
       } else {
         body.appendChild(el("div", "oo-kv", formatValue(p.return_value)));
       }
+      for (let i = retStart;i < body.children.length; i += 1) {
+        body.children[i].setAttribute("data-oo-readonly-result", "1");
+      }
     }
     if (stagedOutbox.length > 0 && !isPublicSvcCard) {
       const isSandboxCommitted = card.mode === "sandbox" && phase === "committed";
+      const isSandboxPreview = card.mode === "sandbox" && phase === "dry_run_preview";
       if (isSandboxCommitted) {
         body.appendChild(el("div", "oo-banner", `\uD83E\uDDEA 沙盘演练模式：已自动熔断 ${stagedOutbox.length} 条外部系统写指令，未向真实外部系统写入任何单据。`));
+      } else if (isSandboxPreview) {
+        body.appendChild(el("div", "oo-banner", `\uD83E\uDDEA 沙盘演练模式：确认提交后不会向真实外部系统写入，以下 ${stagedOutbox.length} 条外发指令将被自动熔断。`));
       }
-      const obTitle = phase === "dry_run_preview" ? `⚠ 即将外发的外部系统指令（${stagedOutbox.length} 条）` : isSandboxCommitted ? `\uD83E\uDDEA 已熔断的外部系统指令（${stagedOutbox.length} 条 · 仅沙盘记录）` : `外部系统指令队列（${stagedOutbox.length} 条）`;
+      const obTitle = isSandboxPreview ? `\uD83E\uDDEA 沙盘预演 · 即将自动熔断的外部指令（${stagedOutbox.length} 条 · 不会外写）` : phase === "dry_run_preview" ? `⚠ 即将外发的外部系统指令（${stagedOutbox.length} 条）` : isSandboxCommitted ? `\uD83E\uDDEA 已熔断的外部系统指令（${stagedOutbox.length} 条 · 仅沙盘记录）` : `外部系统指令队列（${stagedOutbox.length} 条）`;
       body.appendChild(el("div", "oo-sec-title", obTitle));
       for (const ob of stagedOutbox) {
         const obBox = el("div", "oo-outbox-card");
@@ -4872,10 +6665,9 @@ function createM0CardController({ root, doc, bridge }) {
         const hasIdemHead = Boolean(ob.idempotency_key || ob.call_id);
         if (hasIdemHead)
           obHead.appendChild(el("span", "oo-badge", `防重编号：${ob.idempotency_key || ob.call_id}`));
-        if (ob.outbox_result && typeof ob.outbox_result === "object") {
-          const isRejOb = Boolean(ob.outbox_result.rejected || String(ob.outbox_result.outcome || "").startsWith("rejected"));
-          obHead.appendChild(el("span", isRejOb ? "oo-pill oo-pill-err" : "oo-pill oo-pill-ok", isRejOb ? "对端拒收已处理" : "已同步完成"));
-        }
+        const obPill = resolveOutboxStatusPill(ob, isSandboxCommitted);
+        if (obPill)
+          obHead.appendChild(el("span", obPill.cls, obPill.text));
         obBox.appendChild(obHead);
         if (ob.params && typeof ob.params === "object" && Object.keys(ob.params).length > 0) {
           const obParamLabels = ob.param_labels && typeof ob.param_labels === "object" ? ob.param_labels : {};
@@ -4999,9 +6791,10 @@ function createM0CardController({ root, doc, bridge }) {
       if (!target)
         return;
       const isStale = (target._ooWriteGen ?? 0) < (state.writeGeneration || 0);
+      const mustRefreshHome = target.card_type === "role" || target.card_type === "mailbox";
       state.history = state.history.slice(0, idx);
       state.banner = null;
-      if (isStale && target.session_id) {
+      if ((isStale || mustRefreshHome) && target.session_id) {
         if (target.card_type === "entity" && target.payload?.view === "detail" && target.payload?.entity_type && target.payload?.primary_key_field && target.payload?.primary_key !== undefined) {
           return invokeServerTool("query_objects", {
             session_id: target.session_id,
@@ -5030,23 +6823,28 @@ function createM0CardController({ root, doc, bridge }) {
       head.appendChild(backBtn);
     }
     const isPublicCard = Boolean(card.actor && card.actor.role === "__public__");
+    const isSituationHome = Boolean(card.card_type === "role" && !isPublicCard && card.payload && card.payload.dashboard && typeof card.payload.dashboard === "object");
+    const suppressRedundantChrome = Boolean(isSituationHome && !state.hideSessionBar && state.sessions.length > 0);
     const actor = card.actor || {};
     const cardPayload = card.payload || {};
     const cardRoleLabels = cardPayload.role_labels && typeof cardPayload.role_labels === "object" ? cardPayload.role_labels : {};
-    head.appendChild(el("span", `oo-badge oo-badge-${card.card_type}`, isPublicCard ? "自助服务" : CARD_TYPE_LABELS[card.card_type] || card.card_type));
-    head.appendChild(el("span", "oo-title", card.title || CARD_TYPE_LABELS[card.card_type] || "业务卡片"));
-    if (!isPublicCard && actor.display_name) {
-      head.appendChild(el("span", "oo-actor-chip", `${actor.actor_type === "agent" ? "\uD83E\uDD16" : "\uD83D\uDC64"} ${actor.display_name}`));
-    }
-    if (!isPublicCard) {
-      head.appendChild(el("span", card.mode === "sandbox" ? "oo-badge oo-badge-sandbox" : "oo-badge oo-badge-live", card.mode === "sandbox" ? "沙盘模式" : "正式库"));
+    if (!suppressRedundantChrome) {
+      head.appendChild(el("span", `oo-badge oo-badge-${card.card_type}`, isPublicCard ? "自助服务" : CARD_TYPE_LABELS[card.card_type] || card.card_type));
+      head.appendChild(el("span", "oo-title", card.title || CARD_TYPE_LABELS[card.card_type] || "业务卡片"));
+      if (!isPublicCard && actor.display_name) {
+        head.appendChild(el("span", "oo-actor-chip", `${actor.actor_type === "agent" ? "\uD83E\uDD16" : "\uD83D\uDC64"} ${actor.display_name}`));
+      }
+      if (!isPublicCard) {
+        head.appendChild(el("span", card.mode === "sandbox" ? "oo-badge oo-badge-sandbox" : "oo-badge oo-badge-live", card.mode === "sandbox" ? "沙盘模式" : "正式库"));
+      }
     }
     const btnJson = el("button", "oo-btn oo-btn-subtle", "原始数据");
     btnJson.type = "button";
     btnJson.title = "查看/隐藏原始结构化数据";
     if (!isPublicCard && state.showDebugJson)
       head.appendChild(btnJson);
-    wrap.appendChild(head);
+    if (!suppressRedundantChrome || head.children.length > 0)
+      wrap.appendChild(head);
     if (state.history.length > 0 && !isPublicCard) {
       const bc = el("div", "oo-breadcrumbs");
       const hLen = state.history.length;
@@ -5138,7 +6936,8 @@ function createM0CardController({ root, doc, bridge }) {
       if (subActions.children.length > 0)
         sub.appendChild(subActions);
     }
-    wrap.appendChild(sub);
+    if (!suppressRedundantChrome || card.mode === "sandbox")
+      wrap.appendChild(sub);
     const body = el("div", "oo-body");
     const servicePhase = card.card_type === "service" && card.payload ? card.payload.phase : "";
     const isTopConfirm = (servicePhase === "dry_run_preview" || servicePhase === "committed") && Array.isArray(card.interactions) && card.interactions.length > 0;
@@ -5146,7 +6945,8 @@ function createM0CardController({ root, doc, bridge }) {
       const cardOb = Array.isArray(card.payload?.staged_outbox) ? card.payload.staged_outbox : [];
       const cardHasSyncReject = servicePhase === "committed" && cardOb.some((ob) => ob && ob.outbox_result && (ob.outbox_result.rejected || String(ob.outbox_result.outcome || "").startsWith("rejected")));
       const topBar = el("div", servicePhase === "committed" && !cardHasSyncReject ? "oo-confirm-bar oo-confirm-ok" : "oo-confirm-bar");
-      topBar.appendChild(el("span", "oo-confirm-hint", cardHasSyncReject ? "对端已明确拒收并完成本地自动冲正/关单，可进入关联单据核对最终账目：" : servicePhase === "committed" ? "操作已提交生效，可直接进入关联单据继续下一步：" : "核对下方变动无误后请点击确认："));
+      const cardHasSandboxOb = card.mode === "sandbox" && cardOb.length > 0;
+      topBar.appendChild(el("span", "oo-confirm-hint", cardHasSyncReject ? "对端已明确拒收并完成本地自动冲正/关单，可进入关联单据核对最终账目：" : servicePhase === "committed" && cardHasSandboxOb ? "\uD83E\uDDEA 沙盘演练已提交（外发指令已自动熔断，不会写入真实外部系统），可进入关联单据核对沙盘状态：" : servicePhase === "committed" ? "操作已提交生效，可直接进入关联单据继续下一步：" : cardHasSandboxOb ? "\uD83E\uDDEA 沙盘演练模式：确认后不会向真实外部系统写入，外部指令将被自动熔断：" : "核对下方变动无误后请点击确认："));
       const btnGroup = el("div", "oo-actions oo-actions-inline");
       for (const intent of card.interactions) {
         btnGroup.appendChild(renderWorkItemAction(intent, body));
@@ -5154,9 +6954,19 @@ function createM0CardController({ root, doc, bridge }) {
       topBar.appendChild(btnGroup);
       body.appendChild(topBar);
     }
-    if (card.card_type === "role")
-      renderRolePayload(body, card);
-    else if (card.card_type === "mailbox")
+    if (card.card_type === "role") {
+      if (isSituationHome) {
+        body.appendChild(renderSituationHome(el, card, state, {
+          invokeServerTool,
+          executeWriteAction,
+          render,
+          renderInboxSection: (hostEl, c) => renderRoleInboxSection(el, hostEl, c, { renderWorkItemAction, showEmpty: true }),
+          renderRepliesSection: (hostEl, c) => renderRoleRepliesSection(el, hostEl, c, state, { renderWorkItemAction, render })
+        }));
+      } else {
+        renderRolePayload(body, card);
+      }
+    } else if (card.card_type === "mailbox")
       renderMailboxPayload(body, card);
     else if (card.card_type === "entity")
       renderEntityPayload(body, card);
@@ -5197,6 +7007,7 @@ function createM0CardController({ root, doc, bridge }) {
     }
     return wrap;
   }
+  const counterChatCbs = createCounterChatCallbacks({ state, bridge, extractToolPayload, render: () => render() });
   const societyCbs = createSocietyCallbacks({
     state,
     bridge,
@@ -5205,50 +7016,16 @@ function createM0CardController({ root, doc, bridge }) {
     render: () => render()
   });
   societyCbs.onLocalRender = () => render();
+  societyCbs.onOpenCounterChat = (opts) => counterChatCbs.openCounterChat(opts);
   function render() {
     clearNode(root);
     const shell = el("div", "oo-shell");
     const isPublicActive = Boolean(state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__");
-    const hasInternalDemoSession = state.sessions.some((s) => s && s.surface !== "public");
-    const allowPublicSwitcher = state.switcherMode !== "production" && hasInternalDemoSession;
-    if (state.sessions.length > 0 && (!isPublicActive || allowPublicSwitcher) && !state.hideSessionBar) {
+    const { activeSid: activeSidForDash, entry: activeDashEntry } = syncDashboardCache(state, isPublicActive);
+    const allowPublicSwitcher = state.switcherMode !== "production" && Boolean(state.societyOverview);
+    if (state.sessions.length > 0 && state.currentCard && (!isPublicActive || allowPublicSwitcher) && !state.hideSessionBar) {
       const swCbs = createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render });
-      const loadBindings = async () => {
-        if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function")
-          return;
-        state._bindingsLoading = true;
-        state._bindingsError = "";
-        render();
-        try {
-          const res = extractToolPayload(await bridge.callServerTool({
-            name: "world_ops",
-            arguments: { session_id: state.activeSessionId, op: "list_bindings", include_disabled: true, ui_initiated: true }
-          }));
-          state._bindingsLoading = false;
-          if (res.error)
-            state._bindingsError = res.error.message || "无法读取绑定清单";
-          else
-            state._bindingsData = res.data || { bindings: [] };
-        } catch (err) {
-          state._bindingsLoading = false;
-          state._bindingsError = err && err.message || "无法读取绑定清单";
-        }
-        render();
-      };
-      const mutateBinding = async (opName, b) => {
-        if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function")
-          return;
-        const res = extractToolPayload(await bridge.callServerTool({
-          name: "world_ops",
-          arguments: { session_id: state.activeSessionId, op: opName, binding_id: b.binding_id, ui_initiated: true }
-        }));
-        if (res.error) {
-          state._bindingsError = res.error.message || "绑定操作未通过";
-          render();
-          return;
-        }
-        await loadBindings();
-      };
+      const bindCbs = createBindingsCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render });
       shell.appendChild(renderIdentitySwitcher(el, clearNode, state, {
         formatActorRole,
         ...swCbs,
@@ -5256,30 +7033,55 @@ function createM0CardController({ root, doc, bridge }) {
           state._bindingsOpen = !state._bindingsOpen;
           if (state._bindingsOpen) {
             state._societyOpen = false;
-            loadBindings();
+            state._sopDrawerOpen = false;
+            bindCbs.loadBindings();
           } else
-            render();
+            bindCbs.closeBindings();
         },
         onToggleSociety: () => {
-          state._societyOpen = !state._societyOpen;
+          const wasChat = counterChatCbs.ensureChat().open;
+          counterChatCbs.ensureChat().open = false;
+          state._societyOpen = wasChat ? true : !state._societyOpen;
           if (state._societyOpen) {
             state._bindingsOpen = false;
+            state._sopDrawerOpen = false;
+            counterChatCbs.ensureQueue().open = false;
             state.banner = null;
             societyCbs.loadSociety();
           } else
             render();
+        },
+        onToggleStaffQueue: () => counterChatCbs.toggleStaffQueue(),
+        onCloseCounterChat: () => {
+          counterChatCbs.closeCounterChat();
+          if (state._societyOpen)
+            societyCbs.loadSociety();
+        },
+        onToggleSop: () => {
+          state._sopDrawerOpen = !state._sopDrawerOpen;
+          render();
+        },
+        onRefreshActive: () => {
+          if (!activeSidForDash)
+            return;
+          state._wbSubView = "home";
+          invokeServerTool("get_role_handbook", { session_id: activeSidForDash }, "正在刷新工作台...", { replaceTop: true });
         }
       }));
+      if (state._sopDrawerOpen)
+        shell.appendChild(renderSopDrawer(el, state, { onClose: () => {
+          state._sopDrawerOpen = false;
+          render();
+        } }));
+      if (counterChatCbs.ensureQueue().open)
+        shell.appendChild(renderStaffReceptionDrawer(el, state, counterChatCbs));
       if (state._bindingsOpen) {
         shell.appendChild(renderBindingsPanel(el, state, {
-          onRefresh: loadBindings,
-          onSuspend: (b) => mutateBinding("suspend_binding", b),
-          onRevoke: (b) => mutateBinding("revoke_binding", b),
-          onAccept: (b) => mutateBinding("accept_binding", b),
-          onClose: () => {
-            state._bindingsOpen = false;
-            render();
-          }
+          onRefresh: bindCbs.loadBindings,
+          onSuspend: (b) => bindCbs.mutateBinding("suspend_binding", b),
+          onRevoke: (b) => bindCbs.mutateBinding("revoke_binding", b),
+          onAccept: (b) => bindCbs.mutateBinding("accept_binding", b),
+          onClose: bindCbs.closeBindings
         }));
       }
     }
@@ -5289,15 +7091,21 @@ function createM0CardController({ root, doc, bridge }) {
     bannerHost = el("div", "oo-banner-host");
     shell.appendChild(bannerHost);
     refreshBannerBar();
-    if (state._societyOpen && state.switcherMode !== "production") {
-      shell.appendChild(renderSocietyPanel(el, state, societyCbs, {
-        onClose: () => {
-          state._societyOpen = false;
-          render();
-        }
-      }));
+    if (counterChatCbs.ensureChat().open) {
+      shell.appendChild(renderCounterChatPanel(el, state, counterChatCbs));
+    } else if (state._societyOpen && state.switcherMode !== "production") {
+      shell.appendChild(renderSocietyPanel(el, state, societyCbs, state.currentCard ? { onClose: () => {
+        state._societyOpen = false;
+        render();
+      } } : {}));
     } else if (state.currentCard) {
-      shell.appendChild(renderCard(state.currentCard));
+      shell.appendChild(mountSituationLayout(el, state, {
+        activeSid: activeSidForDash,
+        dashEntry: activeDashEntry,
+        cardEl: renderCard(state.currentCard),
+        invokeServerTool,
+        render
+      }));
     } else if (state.societyOverview && state.switcherMode !== "production") {
       shell.appendChild(renderSocietyPanel(el, state, societyCbs));
     } else if (state.rawFallback) {
@@ -5332,8 +7140,9 @@ function createM0CardController({ root, doc, bridge }) {
       state.switcherMode = parsed.data.switcher_mode;
     if (parsed.data && parsed.data.roster !== undefined)
       state.identityRoster = parsed.data.roster;
-    if (parsed.data && parsed.data.society)
+    if (parsed.data && parsed.data.society !== undefined)
       state.societyOverview = parsed.data.society;
+    ingestRoleDashboardMeta(state, parsed);
     if (parsed.card) {
       state._societyOpen = false;
       state.rawFallback = null;
@@ -5361,9 +7170,15 @@ function createM0CardController({ root, doc, bridge }) {
     }
     if (parsed.sessions) {
       state.currentCard = null;
+      state.activeSessionId = null;
       state.rawFallback = null;
-      if (parsed.sessions.length === 0 && state.societyOverview && state.switcherMode !== "production") {
+      if (state.societyOverview && state.switcherMode !== "production") {
         state._societyOpen = true;
+        state._bindingsOpen = false;
+        state._sopDrawerOpen = false;
+        counterChatCbs.ensureChat().open = false;
+        counterChatCbs.ensureQueue().open = false;
+        state.banner = null;
       }
       render();
       return;
@@ -5415,15 +7230,66 @@ var WORKBENCH_TAB_KIND = "openontology-workbench";
 var WRAP_CLASS = "dsh-oo-card-wrap";
 var processed = new Map;
 var styleEl = null;
-var SHARED_CSS = ":root {\n  color-scheme: light dark;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nhtml, body {\n  margin: 0;\n  padding: 0;\n  background: var(--color-background-primary, transparent);\n  color: var(--color-text-primary, #1f2328);\n  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n#app {\n  padding: 2px;\n}\n\n.oo-shell {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-session-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.28));\n  border-radius: 10px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-session-label {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  margin-right: 4px;\n}\n\n.oo-card-wrap {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n  border-radius: 10px;\n  overflow: hidden;\n  background: var(--color-background-primary, rgba(128, 128, 128, 0.03));\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-card-wrap.oo-sandbox {\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.65));\n}\n\n.oo-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));\n}\n\n.oo-title {\n  font-weight: 700;\n  font-size: 13.5px;\n  margin-right: auto;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  padding: 1px 8px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-badge-role {\n  background: rgba(99, 102, 241, 0.14);\n  border-color: rgba(99, 102, 241, 0.45);\n}\n\n.oo-badge-entity {\n  background: var(--color-background-info, rgba(14, 165, 233, 0.14));\n  border-color: var(--color-border-info, rgba(14, 165, 233, 0.45));\n}\n\n.oo-badge-service {\n  background: var(--color-background-success, rgba(16, 185, 129, 0.14));\n  border-color: var(--color-border-success, rgba(16, 185, 129, 0.45));\n}\n\n.oo-badge-mailbox {\n  background: rgba(236, 72, 153, 0.14);\n  border-color: rgba(236, 72, 153, 0.45);\n}\n\n.oo-badge-sandbox {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.2));\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.6));\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-badge-live {\n  background: var(--color-background-success, rgba(34, 197, 94, 0.15));\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.45));\n  color: var(--color-text-success, #16a34a);\n}\n\n.oo-badge-warn {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.16));\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-badge-err {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-badge-mask {\n  background: var(--color-background-tertiary, rgba(148, 163, 184, 0.16));\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n\n.oo-subbar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 5px 12px;\n  font-size: 11.5px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.16));\n}\n\n.oo-body {\n  padding: 12px;\n  overflow: auto;\n}\n\n.oo-sec-title {\n  font-size: 11px;\n  font-weight: 700;\n  text-transform: uppercase;\n  letter-spacing: 0.04em;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  margin: 12px 0 6px;\n}\n\n.oo-sec-title:first-child {\n  margin-top: 0;\n}\n\n.oo-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-kv {\n  padding: 7px 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  border-radius: 7px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-kv-badges {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  align-items: center;\n}\n\n.oo-kv-k {\n  font-size: 11px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.82));\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n\n.oo-kv-v {\n  font-size: 13px;\n  font-weight: 600;\n  word-break: break-word;\n  margin-top: 2px;\n}\n\n.oo-fsm {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 4px 0 6px;\n}\n\n.oo-fsm-st {\n  padding: 3px 10px;\n  border-radius: 999px;\n  font-size: 11.5px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  opacity: 0.65;\n}\n\n.oo-fsm-cur {\n  background: var(--color-background-info, rgba(59, 130, 246, 0.2));\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.75));\n  color: var(--color-text-info, inherit);\n  font-weight: 700;\n  opacity: 1;\n}\n\n.oo-fsm-next {\n  background: var(--color-background-success, rgba(34, 197, 94, 0.15));\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.6));\n  opacity: 1;\n}\n\n.oo-table-wrap {\n  width: 100%;\n  max-width: 100%;\n  overflow-x: auto;\n  -webkit-overflow-scrolling: touch;\n  scrollbar-gutter: stable;\n  scrollbar-width: thin;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  border-radius: 7px;\n}\n\n.oo-table-wrap::-webkit-scrollbar {\n  height: 7px;\n}\n\n.oo-table-wrap::-webkit-scrollbar-thumb {\n  background: var(--color-border-primary, rgba(128, 128, 128, 0.42));\n  border-radius: 4px;\n}\n\n.oo-table {\n  width: max-content;\n  min-width: 100%;\n  border-collapse: collapse;\n  font-size: 12px;\n}\n\n@media (min-width: 820px) {\n  .oo-table {\n    width: 100%;\n  }\n}\n\n.oo-table.oo-table-diff {\n  width: 100%;\n  table-layout: auto;\n}\n\n.oo-table th,\n.oo-table td {\n  text-align: left;\n  padding: 6px 9px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  vertical-align: top;\n}\n\n.oo-table th {\n  font-weight: 700;\n  color: var(--color-text-secondary, inherit);\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));\n  white-space: nowrap;\n}\n\n.oo-table td {\n  white-space: nowrap;\n  max-width: 360px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.oo-table td.oo-cell-wrap {\n  white-space: normal;\n  word-break: break-word;\n  min-width: 140px;\n  max-width: 420px;\n  overflow: visible;\n  text-overflow: clip;\n}\n\n.oo-table td.oo-diff-cell {\n  white-space: normal;\n  word-break: break-word;\n  min-width: 220px;\n  max-width: none;\n  overflow: visible;\n  text-overflow: clip;\n}\n\n.oo-table tr:last-child td {\n  border-bottom: none;\n}\n\n.oo-table tbody tr.oo-row-clickable {\n  cursor: pointer;\n}\n\n.oo-table tbody tr.oo-row-clickable:hover {\n  background: var(--color-background-secondary, rgba(59, 130, 246, 0.06));\n}\n\n.oo-diff-del {\n  color: var(--color-text-danger, #dc2626);\n  text-decoration: line-through;\n}\n\n.oo-diff-arrow {\n  opacity: 0.65;\n  margin: 0 5px;\n  font-weight: 600;\n}\n\n.oo-diff-add {\n  color: var(--color-text-success, #16a34a);\n  font-weight: 700;\n}\n\n.oo-item {\n  padding: 8px 10px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  border-radius: 8px;\n  margin-bottom: 6px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-item-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.08));\n}\n\n.oo-item-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 4px;\n}\n\n.oo-actions {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-top: 8px;\n}\n\n.oo-btn {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 4px 10px;\n  font-size: 11.5px;\n  cursor: pointer;\n  font-family: inherit;\n  line-height: 1.45;\n  transition: background 120ms ease, border-color 120ms ease;\n}\n\n.oo-btn:hover:not(:disabled) {\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.65));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-btn:disabled {\n  opacity: 0.5;\n  cursor: not-allowed;\n}\n\n.oo-btn-primary {\n  background: var(--color-background-info, rgba(59, 130, 246, 0.2));\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.65));\n  font-weight: 600;\n}\n\n.oo-btn-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  color: var(--color-text-danger, #dc2626);\n  font-weight: 600;\n}\n\n.oo-btn-on {\n  background: var(--color-background-info, rgba(37, 99, 235, 0.22));\n  border-color: var(--color-border-info, rgba(37, 99, 235, 0.85));\n  font-weight: 700;\n}\n\n.oo-form {\n  margin-top: 8px;\n  padding: 10px;\n  border: 1px solid var(--color-border-info, rgba(59, 130, 246, 0.4));\n  border-radius: 8px;\n  background: var(--color-background-secondary, rgba(59, 130, 246, 0.04));\n}\n\n.oo-form-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n  font-weight: 600;\n  font-size: 12px;\n}\n\n.oo-form-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));\n  gap: 10px 12px;\n}\n\n@media (min-width: 960px) {\n  .oo-form-grid {\n    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));\n  }\n}\n\n.oo-field {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.oo-field label {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-secondary, inherit);\n  display: flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.oo-req {\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-checkbox {\n  width: 16px;\n  height: 16px;\n  align-self: flex-start;\n  margin-top: 6px;\n  accent-color: var(--color-accent, #0969da);\n  cursor: pointer;\n}\n\n.oo-input {\n  padding: 5px 8px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.45));\n  border-radius: 6px;\n  background: var(--color-background-primary, transparent);\n  color: inherit;\n  font-size: 12px;\n  font-family: inherit;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.oo-input[readonly] {\n  opacity: 0.72;\n  background: var(--color-background-tertiary, rgba(128, 128, 128, 0.12));\n  cursor: not-allowed;\n}\n\n.oo-input:focus {\n  outline: none;\n  border-color: var(--color-ring-info, rgba(59, 130, 246, 0.85));\n}\n\n.oo-form-err {\n  color: var(--color-text-danger, #dc2626);\n  font-size: 11.5px;\n  margin-top: 6px;\n}\n\n.oo-status-banner {\n  padding: 7px 10px;\n  border-radius: 7px;\n  font-size: 12px;\n  border: 1px solid var(--color-border-info, rgba(59, 130, 246, 0.4));\n  background: var(--color-background-info, rgba(59, 130, 246, 0.1));\n}\n\n.oo-status-banner.oo-status-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.1));\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-empty {\n  padding: 18px 14px;\n  border: 1px dashed var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  border-radius: 10px;\n  text-align: center;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n}\n\n.oo-empty-title {\n  font-weight: 700;\n  font-size: 14px;\n  color: var(--color-text-primary, inherit);\n  margin-bottom: 6px;\n}\n\n.oo-json {\n  margin: 0;\n  padding: 10px;\n  font-size: 11px;\n  overflow: auto;\n  max-height: 55vh;\n  white-space: pre-wrap;\n  word-break: break-word;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n\n.oo-toolbar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-search-input {\n  flex: 1 1 200px;\n  min-width: 160px;\n}\n\n.oo-facet-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-facet-label {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n}\n\n.oo-th-sort {\n  cursor: pointer;\n  user-select: none;\n}\n\n.oo-th-sort:hover {\n  color: var(--color-text-info, #3b82f6);\n}\n\n.oo-tabs {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-tab-panel {\n  margin-top: 2px;\n}\n\n.oo-confirm-bar {\n  position: sticky;\n  top: 0;\n  z-index: 4;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  margin-bottom: 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.14));\n}\n\n.oo-confirm-bar.oo-confirm-ok {\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.55));\n  background: var(--color-background-success, rgba(34, 197, 94, 0.12));\n}\n\n.oo-confirm-hint {\n  font-size: 12px;\n  font-weight: 600;\n}\n\n.oo-actions-inline {\n  margin-top: 0;\n}\n\n.oo-adv-wrap {\n  margin-top: 8px;\n}\n\n.oo-adv-toggle {\n  font-size: 11px;\n  opacity: 0.88;\n}\n\n.oo-adv-grid {\n  margin-top: 8px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n}\n\n.oo-field-wide {\n  grid-column: 1 / -1;\n}\n\n.oo-line-editor {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-line-table td {\n  white-space: normal;\n  padding: 4px 6px;\n}\n\n.oo-line-input {\n  width: 100%;\n  min-width: 82px;\n}\n\n.oo-line-summary {\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--color-text-info, #2563eb);\n  padding: 2px 4px;\n}\n\n.oo-actor-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  padding: 2px 9px;\n  border-radius: 999px;\n  font-size: 11.5px;\n  font-weight: 700;\n  background: rgba(99, 102, 241, 0.14);\n  border: 1px solid rgba(99, 102, 241, 0.45);\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-breadcrumbs {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n  padding: 5px 12px;\n  font-size: 11.5px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  background: var(--color-background-primary, transparent);\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.14));\n}\n\n.oo-crumb-btn {\n  border: none;\n  background: transparent;\n  padding: 1px 4px;\n  border-radius: 4px;\n  font-size: 11.5px;\n  color: var(--color-text-info, #0969da);\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-crumb-btn:hover {\n  text-decoration: underline;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n}\n\n.oo-crumb-sep {\n  opacity: 0.5;\n}\n\n.oo-crumb-cur {\n  font-weight: 600;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-crumb-ellipsis {\n  padding: 0 3px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.8));\n  user-select: none;\n}\n\n.oo-sop-banner {\n  margin-bottom: 10px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-info, rgba(14, 165, 233, 0.35));\n  background: var(--color-background-info, rgba(14, 165, 233, 0.07));\n}\n\n.oo-sop-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-sop-preview {\n  flex: 1;\n  min-width: 180px;\n  font-size: 12px;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-btn-warn-subtle {\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  color: var(--color-text-warning, #d97706);\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.1));\n}\n\n.oo-sandbox-reset-confirm {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  font-size: 11.5px;\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-tab {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  background: transparent;\n  color: var(--color-text-secondary, inherit);\n  border-radius: 7px;\n  padding: 5px 12px;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n  font-family: inherit;\n  transition: all 120ms ease;\n}\n\n.oo-tab:hover {\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-tab-active {\n  background: var(--color-background-info, rgba(37, 99, 235, 0.16));\n  border-color: var(--color-border-info, rgba(37, 99, 235, 0.75));\n  color: var(--color-text-info, #0969da);\n  font-weight: 700;\n  box-shadow: inset 0 -2px 0 var(--color-border-info, #0969da);\n}\n\n.oo-pill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.oo-pill-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  color: var(--color-text-danger, #cf222e);\n  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));\n}\n\n.oo-pill-warn {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.16));\n  color: var(--color-text-warning, #9a6700);\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.5));\n}\n\n.oo-pill-info {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.12));\n  color: var(--color-text-info, #0969da);\n  border: 1px solid var(--color-border-info, rgba(9, 105, 218, 0.4));\n}\n\n.oo-pill-ok {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.14));\n  color: var(--color-text-success, #1a7f37);\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.45));\n}\n\n.oo-pill-muted {\n  background: var(--color-background-tertiary, rgba(148, 163, 184, 0.16));\n  color: var(--color-text-secondary, #59636e);\n  border: 1px solid var(--color-border-secondary, rgba(148, 163, 184, 0.35));\n}\n\n.oo-receipt-callout {\n  padding: 9px 11px;\n  border-radius: 8px;\n  margin-bottom: 10px;\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.45));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.08));\n}\n\n.oo-receipt-callout-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.45));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.08));\n}\n\n.oo-receipt-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  font-weight: 700;\n  font-size: 12px;\n  margin-bottom: 5px;\n}\n\n.oo-receipt-hint {\n  font-size: 11px;\n  color: var(--color-text-secondary, #59636e);\n  margin-top: 5px;\n}\n\n.oo-pending-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-pending-pill {\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.12));\n  color: var(--color-text-warning, #9a6700);\n  border-radius: 999px;\n  padding: 3px 10px;\n  font-size: 11.5px;\n  font-weight: 700;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-pending-pill:hover {\n  filter: brightness(0.95);\n}\n\n.oo-pending-pill-neutral {\n  border-color: var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-secondary, inherit);\n  font-weight: 600;\n}\n\n.oo-status-banner.oo-status-ok {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.5));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.12));\n  color: var(--color-text-success, #1a7f37);\n  font-weight: 600;\n}\n\n.oo-badge-ok {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.14));\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.45));\n  color: var(--color-text-success, #1a7f37);\n}\n\n.oo-badge-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.5));\n  color: var(--color-text-danger, #cf222e);\n}\n\n.oo-collapse-wrap {\n  margin-top: 10px;\n}\n\n.oo-collapse-body {\n  margin-top: 6px;\n}\n\n.oo-btn {\n  white-space: normal;\n  text-align: left;\n}\n\nselect.oo-input {\n  padding-right: 30px;\n  text-overflow: ellipsis;\n  max-width: 100%;\n}\n\n.oo-bool-group {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-bool-opt {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 4px 12px;\n  font-size: 12px;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-bool-opt-yes {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.16));\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.7));\n  color: var(--color-text-success, #1a7f37);\n  font-weight: 700;\n}\n\n.oo-bool-opt-no {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.14));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.65));\n  color: var(--color-text-danger, #cf222e);\n  font-weight: 700;\n}\n\n.oo-outbox-card {\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.08));\n  margin-bottom: 6px;\n}\n\n.oo-btn-subtle {\n  border-color: transparent;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  font-size: 11px;\n  padding: 2px 7px;\n}\n\n.oo-btn-subtle:hover:not(:disabled) {\n  border-color: var(--color-border-secondary, rgba(128, 128, 128, 0.3));\n}\n\n.oo-textarea {\n  width: 100%;\n  min-height: 62px;\n  resize: vertical;\n  line-height: 1.5;\n}\n\n.oo-switcher-wrap {\n  position: relative;\n  width: 100%;\n  max-width: 100%;\n}\n\n.oo-switcher-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px 8px;\n  flex-wrap: wrap;\n  min-width: 0;\n}\n\n.oo-switcher-bar .oo-badge,\n.oo-switcher-bindings-btn {\n  flex: 0 0 auto;\n  white-space: nowrap;\n}\n\n.oo-switcher-current {\n  font-weight: 700;\n  font-size: 12.5px;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  min-width: 110px;\n  flex: 1 1 140px;\n}\n\n.oo-switcher-trigger {\n  margin-left: auto;\n  flex: 0 0 auto;\n  font-size: 11.5px;\n  padding: 3px 9px;\n}\n\n.oo-switcher-popover {\n  margin-top: 6px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  border-radius: 10px;\n  background: var(--color-background-primary, #ffffff);\n  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);\n  padding: 8px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.oo-switcher-top {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-switcher-search {\n  width: 100%;\n}\n\n.oo-switcher-scope {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-switcher-select {\n  flex: 1 1 130px;\n  min-width: 0;\n  font-size: 11.5px;\n  padding: 4px 26px 4px 8px;\n}\n\n.oo-switcher-body {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 440px;\n  overflow-y: auto;\n  padding-bottom: 14px;\n}\n\n.oo-switcher-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.oo-switcher-sec-title {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, #59636e);\n  padding: 2px 4px;\n}\n\n.oo-switcher-group {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.oo-switcher-group-head {\n  width: 100%;\n  text-align: left;\n  border: none;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: inherit;\n  border-radius: 6px;\n  padding: 5px 8px;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-switcher-group-head:hover {\n  filter: brightness(0.96);\n}\n\n.oo-switcher-group-list {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  padding-left: 8px;\n  max-height: 220px;\n  overflow-y: auto;\n}\n\n.oo-switcher-row {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 5px 8px;\n  font-size: 12px;\n  cursor: pointer;\n  font-family: inherit;\n  text-align: left;\n}\n\n.oo-switcher-row:hover {\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-switcher-row-active {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.1));\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.45));\n  font-weight: 700;\n}\n\n.oo-switcher-row-main {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oo-switcher-row-meta {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: 0 0 auto;\n}\n\n.oo-switcher-cur-dot {\n  font-size: 11px;\n  color: var(--color-text-info, #0969da);\n  font-weight: 700;\n}\n\n.oo-switcher-lazy {\n  font-size: 10.5px;\n  color: var(--color-text-secondary, #59636e);\n  opacity: 0.78;\n}\n\n.oo-switcher-notice {\n  padding: 6px 8px;\n  border-radius: 6px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.14));\n  color: var(--color-text-warning, #9a6700);\n  font-size: 11.5px;\n  line-height: 1.45;\n}\n\n.oo-badge-federated {\n  background: rgba(56, 189, 248, 0.14);\n  border-color: rgba(56, 189, 248, 0.45);\n  color: var(--color-text-info, #0969da);\n}\n\n.oo-switcher-linked {\n  padding: 6px;\n  border-radius: 8px;\n  background: var(--color-background-info, rgba(9, 105, 218, 0.06));\n  border: 1px dashed var(--color-border-info, rgba(9, 105, 218, 0.35));\n}\n\n.oo-bindings-drawer {\n  margin: 0 0 10px;\n  padding: 12px 14px;\n  border-radius: 10px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));\n}\n\n.oo-bindings-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  margin-bottom: 10px;\n}\n\n.oo-bindings-title-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.oo-bindings-grid {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.oo-bindings-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-binding-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-primary, transparent);\n}\n\n.oo-binding-info {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.oo-binding-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-binding-name {\n  font-weight: 700;\n  font-size: 13px;\n  overflow-wrap: anywhere;\n  word-break: break-word;\n}\n\n.oo-switcher-society-btn {\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.oo-empty .oo-btn-primary {\n  color: var(--color-text-primary, #1f2328);\n}\n\n.oo-pill-err {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  color: var(--color-text-danger, #cf222e);\n  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));\n}\n\n.oo-soc-wrap {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-soc-stats {\n  gap: 6px;\n}\n\n.oo-soc-tabs {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n}\n\n.oo-soc-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-soc-item {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 10px 12px;\n  border-radius: 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n  min-width: 0;\n}\n\n.oo-soc-item-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-soc-item-name {\n  font-weight: 700;\n  font-size: 13px;\n  word-break: break-word;\n}\n\n.oo-soc-warn {\n  font-size: 11.5px;\n  padding: 4px 8px;\n  border-radius: 6px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.14));\n  color: var(--color-text-warning, #9a6700);\n}\n\n.oo-soc-filter {\n  display: flex;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-soc-filter .oo-input {\n  flex: 1 1 180px;\n  min-width: 0;\n}\n\n.oo-soc-reg-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 360px;\n  overflow-y: auto;\n  padding-right: 2px;\n}\n\n.oo-soc-reg-row {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n  background: var(--color-background-primary, transparent);\n  cursor: pointer;\n}\n\n.oo-soc-reg-row-sel {\n  border-color: var(--color-border-info, #0969da);\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n}\n\n.oo-soc-checkbox {\n  margin-top: 3px;\n  flex: 0 0 auto;\n}\n\n.oo-soc-reg-info {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n  flex: 1 1 auto;\n}\n\n.oo-soc-sel-bar {\n  margin-bottom: 8px;\n  font-weight: 600;\n}\n\n.oo-soc-form-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));\n  gap: 8px;\n  margin-bottom: 10px;\n}\n\n.oo-soc-field {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n";
+var SHARED_CSS = ":root {\n  color-scheme: light dark;\n}\n\nbody.dark,\n.dark,\n[data-theme=\"dark\"] {\n  --color-background-primary: #161b22;\n  --color-background-secondary: #1f2630;\n  --color-text-secondary: #adbac7;\n  --color-text-danger: #ff7b72;\n  --color-border-danger: rgba(255, 123, 114, 0.55);\n  --color-background-danger: rgba(248, 81, 73, 0.18);\n  --color-text-warning: #e3b341;\n  --color-border-warning: rgba(227, 179, 65, 0.55);\n  --color-background-warning: rgba(210, 153, 34, 0.2);\n  --color-text-success: #56d364;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nhtml, body {\n  margin: 0;\n  padding: 0;\n  width: 100%;\n  max-width: 100%;\n  overflow-x: hidden;\n  background: var(--color-background-primary, transparent);\n  color: var(--color-text-primary, #1f2328);\n  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n#app {\n  padding: 2px;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-shell {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  container-type: inline-size;\n}\n\n.oo-session-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.28));\n  border-radius: 10px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-session-label {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  margin-right: 4px;\n}\n\n.oo-card-wrap {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n  border-radius: 10px;\n  overflow: hidden;\n  background: var(--color-background-primary, rgba(128, 128, 128, 0.03));\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-card-wrap.oo-sandbox {\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.65));\n}\n\n.oo-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));\n}\n\n.oo-title {\n  font-weight: 700;\n  font-size: 13.5px;\n  margin-right: auto;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  padding: 1px 8px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-badge-role {\n  background: rgba(99, 102, 241, 0.14);\n  border-color: rgba(99, 102, 241, 0.45);\n}\n\n.oo-badge-entity {\n  background: var(--color-background-info, rgba(14, 165, 233, 0.14));\n  border-color: var(--color-border-info, rgba(14, 165, 233, 0.45));\n}\n\n.oo-badge-service {\n  background: var(--color-background-success, rgba(16, 185, 129, 0.14));\n  border-color: var(--color-border-success, rgba(16, 185, 129, 0.45));\n}\n\n.oo-badge-mailbox {\n  background: rgba(236, 72, 153, 0.14);\n  border-color: rgba(236, 72, 153, 0.45);\n}\n\n.oo-badge-sandbox {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.2));\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.6));\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-badge-live {\n  background: var(--color-background-success, rgba(34, 197, 94, 0.15));\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.45));\n  color: var(--color-text-success, #16a34a);\n}\n\n.oo-badge-warn {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.16));\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-badge-err {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-badge-mask {\n  background: var(--color-background-tertiary, rgba(148, 163, 184, 0.16));\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n\n.oo-subbar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 5px 12px;\n  font-size: 11.5px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.16));\n}\n\n.oo-body {\n  padding: 12px;\n  min-width: 0;\n  max-width: 100%;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n\n.oo-sec-title {\n  font-size: 11px;\n  font-weight: 700;\n  text-transform: uppercase;\n  letter-spacing: 0.04em;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  margin: 12px 0 6px;\n}\n\n.oo-sec-title:first-child {\n  margin-top: 0;\n}\n\n.oo-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-kv {\n  padding: 7px 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  border-radius: 7px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-kv-badges {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  align-items: center;\n}\n\n.oo-kv-k {\n  font-size: 11px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.82));\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n\n.oo-kv-v {\n  font-size: 13px;\n  font-weight: 600;\n  word-break: break-word;\n  margin-top: 2px;\n}\n\n.oo-fsm {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 4px 0 6px;\n}\n\n.oo-fsm-st {\n  padding: 3px 10px;\n  border-radius: 999px;\n  font-size: 11.5px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  opacity: 0.65;\n}\n\n.oo-fsm-cur {\n  background: var(--color-background-info, rgba(59, 130, 246, 0.2));\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.75));\n  color: var(--color-text-info, inherit);\n  font-weight: 700;\n  opacity: 1;\n}\n\n.oo-fsm-next {\n  background: var(--color-background-success, rgba(34, 197, 94, 0.15));\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.6));\n  opacity: 1;\n}\n\n.oo-table-wrap {\n  width: 100%;\n  max-width: 100%;\n  overflow-x: auto;\n  -webkit-overflow-scrolling: touch;\n  scrollbar-gutter: stable;\n  scrollbar-width: thin;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  border-radius: 7px;\n}\n\n.oo-table-wrap::-webkit-scrollbar {\n  height: 7px;\n}\n\n.oo-table-wrap::-webkit-scrollbar-thumb {\n  background: var(--color-border-primary, rgba(128, 128, 128, 0.42));\n  border-radius: 4px;\n}\n\n.oo-table {\n  width: max-content;\n  min-width: 100%;\n  border-collapse: collapse;\n  font-size: 12px;\n}\n\n@media (min-width: 820px) {\n  .oo-table {\n    width: max-content;\n    min-width: 100%;\n  }\n}\n\n.oo-table th:last-child,\n.oo-table td:last-child {\n  padding-right: 16px;\n}\n\n.oo-table.oo-table-diff {\n  width: 100%;\n  table-layout: auto;\n}\n\n.oo-table th,\n.oo-table td {\n  text-align: left;\n  padding: 6px 9px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  vertical-align: top;\n}\n\n.oo-table th {\n  font-weight: 700;\n  color: var(--color-text-secondary, inherit);\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));\n  white-space: nowrap;\n}\n\n.oo-table td {\n  white-space: nowrap;\n  max-width: 360px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.oo-table td.oo-cell-wrap {\n  white-space: normal;\n  word-break: break-word;\n  min-width: 140px;\n  max-width: 420px;\n  overflow: visible;\n  text-overflow: clip;\n}\n\n.oo-table td.oo-diff-cell {\n  white-space: normal;\n  word-break: break-word;\n  min-width: 220px;\n  max-width: none;\n  overflow: visible;\n  text-overflow: clip;\n}\n\n.oo-table tr:last-child td {\n  border-bottom: none;\n}\n\n.oo-table tbody tr.oo-row-clickable {\n  cursor: pointer;\n}\n\n.oo-table tbody tr.oo-row-clickable:hover {\n  background: var(--color-background-secondary, rgba(59, 130, 246, 0.06));\n}\n\n.oo-diff-del {\n  color: var(--color-text-danger, #dc2626);\n  text-decoration: line-through;\n}\n\n.oo-diff-arrow {\n  opacity: 0.65;\n  margin: 0 5px;\n  font-weight: 600;\n}\n\n.oo-diff-add {\n  color: var(--color-text-success, #16a34a);\n  font-weight: 700;\n}\n\n.oo-item {\n  padding: 8px 10px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  border-radius: 8px;\n  margin-bottom: 6px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-item-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.08));\n}\n\n.oo-item-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 4px;\n}\n\n.oo-actions {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-top: 8px;\n}\n\n.oo-btn {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 4px 10px;\n  font-size: 11.5px;\n  cursor: pointer;\n  font-family: inherit;\n  line-height: 1.45;\n  transition: background 120ms ease, border-color 120ms ease;\n}\n\n.oo-btn:hover:not(:disabled) {\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.65));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-btn:disabled {\n  opacity: 0.5;\n  cursor: not-allowed;\n}\n\n.oo-btn-primary {\n  background: var(--color-background-info, rgba(59, 130, 246, 0.2));\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.65));\n  font-weight: 600;\n}\n\n.oo-btn-danger {\n  background: var(--color-background-danger, rgba(220, 38, 38, 0.12));\n  border-color: var(--color-border-danger, rgba(185, 28, 28, 0.5));\n  color: var(--color-text-danger, #b91c1c);\n  font-weight: 600;\n}\n\n.oo-btn-on {\n  background: var(--color-background-info, rgba(37, 99, 235, 0.22));\n  border-color: var(--color-border-info, rgba(37, 99, 235, 0.85));\n  font-weight: 700;\n}\n\n.oo-form {\n  margin-top: 8px;\n  padding: 10px;\n  border: 1px solid var(--color-border-info, rgba(59, 130, 246, 0.4));\n  border-radius: 8px;\n  background: var(--color-background-secondary, rgba(59, 130, 246, 0.04));\n}\n\n.oo-form-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n  font-weight: 600;\n  font-size: 12px;\n}\n\n.oo-form-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));\n  gap: 10px 12px;\n}\n\n@media (min-width: 960px) {\n  .oo-form-grid {\n    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));\n  }\n}\n\n.oo-field {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.oo-field label {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-secondary, inherit);\n  display: flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.oo-req {\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-checkbox {\n  width: 16px;\n  height: 16px;\n  align-self: flex-start;\n  margin-top: 6px;\n  accent-color: var(--color-accent, #0969da);\n  cursor: pointer;\n}\n\n.oo-input {\n  padding: 5px 8px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.45));\n  border-radius: 6px;\n  background: var(--color-background-primary, transparent);\n  color: inherit;\n  font-size: 12px;\n  font-family: inherit;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.oo-input[readonly] {\n  opacity: 0.72;\n  background: var(--color-background-tertiary, rgba(128, 128, 128, 0.12));\n  cursor: not-allowed;\n}\n\n.oo-input:focus {\n  outline: none;\n  border-color: var(--color-ring-info, rgba(59, 130, 246, 0.85));\n}\n\n.oo-form-err {\n  color: var(--color-text-danger, #dc2626);\n  font-size: 11.5px;\n  margin-top: 6px;\n}\n\n.oo-status-banner {\n  padding: 7px 10px;\n  border-radius: 7px;\n  font-size: 12px;\n  border: 1px solid var(--color-border-info, rgba(59, 130, 246, 0.4));\n  background: var(--color-background-info, rgba(59, 130, 246, 0.1));\n}\n\n.oo-status-banner.oo-status-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.1));\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-empty {\n  padding: 18px 14px;\n  border: 1px dashed var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  border-radius: 10px;\n  text-align: center;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n}\n\n.oo-empty-title {\n  font-weight: 700;\n  font-size: 14px;\n  color: var(--color-text-primary, inherit);\n  margin-bottom: 6px;\n}\n\n.oo-json {\n  margin: 0;\n  padding: 10px;\n  font-size: 11px;\n  overflow: auto;\n  max-height: 55vh;\n  white-space: pre-wrap;\n  word-break: break-word;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n\n.oo-toolbar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-search-input {\n  flex: 1 1 200px;\n  min-width: 160px;\n}\n\n.oo-facet-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-facet-label {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n}\n\n.oo-th-sort {\n  cursor: pointer;\n  user-select: none;\n  white-space: nowrap;\n  padding-right: 12px;\n}\n\n.oo-th-sort:hover {\n  color: var(--color-text-info, #3b82f6);\n}\n\n.oo-tabs {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n  min-width: 0;\n  max-width: 100%;\n}\n\n.oo-tab-panel {\n  margin-top: 2px;\n  min-width: 0;\n  max-width: 100%;\n  overflow-x: hidden;\n}\n\n.oo-confirm-bar {\n  position: sticky;\n  top: 0;\n  z-index: 4;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  margin-bottom: 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.14));\n}\n\n.oo-confirm-bar.oo-confirm-ok {\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.55));\n  background: var(--color-background-success, rgba(34, 197, 94, 0.12));\n}\n\n.oo-confirm-hint {\n  font-size: 12px;\n  font-weight: 600;\n}\n\n.oo-actions-inline {\n  margin-top: 0;\n}\n\n.oo-adv-wrap {\n  margin-top: 8px;\n}\n\n.oo-adv-toggle {\n  font-size: 11px;\n  opacity: 0.88;\n}\n\n.oo-adv-grid {\n  margin-top: 8px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n}\n\n.oo-field-wide {\n  grid-column: 1 / -1;\n}\n\n.oo-line-editor {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-line-table td {\n  white-space: normal;\n  padding: 4px 6px;\n}\n\n.oo-line-input {\n  width: 100%;\n  min-width: 82px;\n}\n\n.oo-line-summary {\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--color-text-info, #2563eb);\n  padding: 2px 4px;\n}\n\n.oo-actor-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  padding: 2px 9px;\n  border-radius: 999px;\n  font-size: 11.5px;\n  font-weight: 700;\n  background: rgba(99, 102, 241, 0.14);\n  border: 1px solid rgba(99, 102, 241, 0.45);\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-breadcrumbs {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n  padding: 5px 12px;\n  font-size: 11.5px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  background: var(--color-background-primary, transparent);\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.14));\n}\n\n.oo-crumb-btn {\n  border: none;\n  background: transparent;\n  padding: 1px 4px;\n  border-radius: 4px;\n  font-size: 11.5px;\n  color: var(--color-text-info, #0969da);\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-crumb-btn:hover {\n  text-decoration: underline;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n}\n\n.oo-crumb-sep {\n  opacity: 0.5;\n}\n\n.oo-crumb-cur {\n  font-weight: 600;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-crumb-ellipsis {\n  padding: 0 3px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.8));\n  user-select: none;\n}\n\n.oo-sop-banner {\n  margin-bottom: 10px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-info, rgba(14, 165, 233, 0.35));\n  background: var(--color-background-info, rgba(14, 165, 233, 0.07));\n}\n\n.oo-sop-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-sop-preview {\n  flex: 1;\n  min-width: 180px;\n  font-size: 12px;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-btn-warn-subtle {\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  color: var(--color-text-warning, #d97706);\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.1));\n}\n\n.oo-sandbox-reset-confirm {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  font-size: 11.5px;\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-tab {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  background: transparent;\n  color: var(--color-text-secondary, inherit);\n  border-radius: 7px;\n  padding: 5px 12px;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n  font-family: inherit;\n  transition: all 120ms ease;\n}\n\n.oo-tab:hover {\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-tab-active {\n  background: var(--color-background-info, rgba(37, 99, 235, 0.16));\n  border-color: var(--color-border-info, rgba(37, 99, 235, 0.75));\n  color: var(--color-text-info, #0969da);\n  font-weight: 700;\n  box-shadow: inset 0 -2px 0 var(--color-border-info, #0969da);\n}\n\n.oo-pill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.oo-pill-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  color: var(--color-text-danger, #b91c1c);\n  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));\n}\n\n.oo-pill-warn {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.16));\n  color: var(--color-text-warning, #854d0e);\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.5));\n}\n\n.oo-pill-info {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.12));\n  color: var(--color-text-info, #0969da);\n  border: 1px solid var(--color-border-info, rgba(9, 105, 218, 0.4));\n}\n\n.oo-pill-ok {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.14));\n  color: var(--color-text-success, #1a7f37);\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.45));\n}\n\n.oo-pill-muted {\n  background: var(--color-background-tertiary, rgba(148, 163, 184, 0.16));\n  color: var(--color-text-secondary, #59636e);\n  border: 1px solid var(--color-border-secondary, rgba(148, 163, 184, 0.35));\n}\n\n.oo-receipt-callout {\n  padding: 9px 11px;\n  border-radius: 8px;\n  margin-bottom: 10px;\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.45));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.08));\n}\n\n.oo-receipt-callout-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.45));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.08));\n}\n\n.oo-receipt-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  font-weight: 700;\n  font-size: 12px;\n  margin-bottom: 5px;\n}\n\n.oo-receipt-hint {\n  font-size: 11px;\n  color: var(--color-text-secondary, #59636e);\n  margin-top: 5px;\n}\n\n.oo-pending-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-pending-pill {\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.12));\n  color: var(--color-text-warning, #854d0e);\n  border-radius: 999px;\n  padding: 3px 10px;\n  font-size: 11.5px;\n  font-weight: 700;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-pending-pill:hover {\n  filter: brightness(0.95);\n}\n\n.oo-pending-pill-neutral {\n  border-color: var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-secondary, inherit);\n  font-weight: 600;\n}\n\n.oo-status-banner.oo-status-ok {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.5));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.12));\n  color: var(--color-text-success, #1a7f37);\n  font-weight: 600;\n}\n\n.oo-badge-ok {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.14));\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.45));\n  color: var(--color-text-success, #1a7f37);\n}\n\n.oo-badge-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.5));\n  color: var(--color-text-danger, #b91c1c);\n}\n\n.oo-collapse-wrap {\n  margin-top: 10px;\n}\n\n.oo-collapse-body {\n  margin-top: 6px;\n}\n\n.oo-btn {\n  white-space: normal;\n  text-align: left;\n}\n\nselect.oo-input {\n  padding-right: 30px;\n  text-overflow: ellipsis;\n  max-width: 100%;\n}\n\n.oo-bool-group {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-bool-opt {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 4px 12px;\n  font-size: 12px;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-bool-opt-yes {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.16));\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.7));\n  color: var(--color-text-success, #1a7f37);\n  font-weight: 700;\n}\n\n.oo-bool-opt-no {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.14));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.65));\n  color: var(--color-text-danger, #b91c1c);\n  font-weight: 700;\n}\n\n.oo-outbox-card {\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.08));\n  margin-bottom: 6px;\n}\n\n.oo-btn-subtle {\n  border-color: transparent;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  font-size: 11px;\n  padding: 2px 7px;\n}\n\n.oo-btn-subtle:hover:not(:disabled) {\n  border-color: var(--color-border-secondary, rgba(128, 128, 128, 0.3));\n}\n\n.oo-textarea {\n  width: 100%;\n  min-height: 62px;\n  resize: vertical;\n  line-height: 1.5;\n}\n\n.oo-switcher-wrap {\n  position: relative;\n  width: 100%;\n  max-width: 100%;\n}\n\n.oo-switcher-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px 8px;\n  flex-wrap: wrap;\n  min-width: 0;\n}\n\n.oo-switcher-bar .oo-badge,\n.oo-switcher-bindings-btn {\n  flex: 0 0 auto;\n  white-space: nowrap;\n}\n\n.oo-switcher-current {\n  font-weight: 700;\n  font-size: 12.5px;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  min-width: 110px;\n  flex: 1 1 140px;\n}\n\n.oo-switcher-trigger {\n  margin-left: auto;\n  flex: 0 0 auto;\n  font-size: 11.5px;\n  padding: 3px 9px;\n}\n\n.oo-switcher-popover {\n  margin-top: 6px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  border-radius: 10px;\n  background: var(--color-background-primary, var(--dsw-alias-bg-base, #ffffff));\n  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);\n  padding: 8px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.oo-switcher-top {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-switcher-search {\n  width: 100%;\n}\n\n.oo-switcher-scope {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-switcher-select {\n  flex: 1 1 130px;\n  min-width: 0;\n  font-size: 11.5px;\n  padding: 4px 26px 4px 8px;\n}\n\n.oo-switcher-body {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 440px;\n  overflow-y: auto;\n  padding-bottom: 14px;\n}\n\n.oo-switcher-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.oo-switcher-sec-title {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, #59636e);\n  padding: 2px 4px;\n}\n\n.oo-switcher-group {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.oo-switcher-group-head {\n  width: 100%;\n  text-align: left;\n  border: none;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: inherit;\n  border-radius: 6px;\n  padding: 5px 8px;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-switcher-group-head:hover {\n  filter: brightness(0.96);\n}\n\n.oo-switcher-group-list {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  padding-left: 8px;\n  max-height: 220px;\n  overflow-y: auto;\n}\n\n.oo-switcher-row {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 5px 8px;\n  font-size: 12px;\n  cursor: pointer;\n  font-family: inherit;\n  text-align: left;\n}\n\n.oo-switcher-row:hover {\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-switcher-row-active {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.1));\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.45));\n  font-weight: 700;\n}\n\n.oo-switcher-row-main {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oo-switcher-row-meta {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: 0 0 auto;\n}\n\n.oo-switcher-cur-dot {\n  font-size: 11px;\n  color: var(--color-text-info, #0969da);\n  font-weight: 700;\n}\n\n.oo-switcher-lazy {\n  font-size: 11px;\n  color: var(--color-text-secondary, #57606a);\n  opacity: 0.85;\n}\n\n.oo-switcher-notice {\n  padding: 6px 8px;\n  border-radius: 6px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.14));\n  color: var(--color-text-warning, #854d0e);\n  font-size: 11.5px;\n  line-height: 1.45;\n}\n\n.oo-badge-federated {\n  background: rgba(56, 189, 248, 0.14);\n  border-color: rgba(56, 189, 248, 0.45);\n  color: var(--color-text-info, #0969da);\n}\n\n.oo-switcher-linked {\n  padding: 6px;\n  border-radius: 8px;\n  background: var(--color-background-info, rgba(9, 105, 218, 0.06));\n  border: 1px dashed var(--color-border-info, rgba(9, 105, 218, 0.35));\n}\n\n.oo-bindings-drawer {\n  margin: 0 0 10px;\n  padding: 12px 14px;\n  border-radius: 10px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));\n}\n\n.oo-bindings-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  margin-bottom: 10px;\n}\n\n.oo-bindings-title-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.oo-bindings-grid {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.oo-bindings-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-binding-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-primary, transparent);\n}\n\n.oo-binding-info {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.oo-binding-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-binding-name {\n  font-weight: 700;\n  font-size: 13px;\n  overflow-wrap: anywhere;\n  word-break: break-word;\n}\n\n.oo-switcher-society-btn {\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.oo-empty .oo-btn-primary {\n  color: var(--color-text-primary, #1f2328);\n}\n\n.oo-pill-err {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  color: var(--color-text-danger, #b91c1c);\n  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));\n}\n\n.oo-soc-wrap {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-soc-stats {\n  gap: 6px;\n}\n\n.oo-soc-macro-strip {\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  background: var(--color-background-primary, transparent);\n}\n\n.oo-soc-kpi-card.oo-soc-kpi-alert {\n  border-color: var(--color-border-warning, rgba(154, 103, 0, 0.55));\n  background: var(--color-background-warning, rgba(154, 103, 0, 0.1));\n}\n\n.oo-soc-kpi-val-alert {\n  color: var(--color-text-warning, #854d0e);\n}\n\n.oo-soc-clearing-sec,\n.oo-soc-negotiation-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  margin-top: 6px;\n}\n\n.oo-soc-neg-title-line {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-thread-id-tag {\n  display: inline-block;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 11px;\n  line-height: 1.35;\n  padding: 1px 6px;\n  border-radius: 5px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.28));\n  background: var(--color-background-tertiary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  white-space: nowrap;\n}\n\n.oo-soc-neg-preview {\n  margin-top: 3px;\n  font-size: 11.5px;\n  word-break: break-word;\n}\n\n.oo-soc-flow-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-soc-flow-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-soc-flow-main {\n  min-width: 0;\n  flex: 1 1 200px;\n}\n\n.oo-soc-flow-route {\n  font-weight: 600;\n  font-size: 12.5px;\n  word-break: break-word;\n}\n\n.oo-soc-flow-meta {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-soc-flow-amt {\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n  font-size: 13px;\n}\n\n.oo-soc-flow-time {\n  font-size: 11px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  font-variant-numeric: tabular-nums;\n}\n\n.oo-soc-tabs {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n}\n\n.oo-soc-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-soc-item {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 10px 12px;\n  border-radius: 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n  min-width: 0;\n}\n\n.oo-soc-item-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-soc-item-name {\n  font-weight: 700;\n  font-size: 13px;\n  word-break: break-word;\n}\n\n.oo-soc-warn {\n  font-size: 11.5px;\n  padding: 4px 8px;\n  border-radius: 6px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.14));\n  color: var(--color-text-warning, #854d0e);\n}\n\n.oo-btn-danger-subtle {\n  margin-left: auto;\n  color: var(--color-text-secondary, #57606a);\n}\n\n.oo-btn-danger-subtle:hover:not(:disabled) {\n  color: var(--color-text-danger, #b91c1c);\n  border-color: var(--color-border-danger, rgba(185, 28, 28, 0.45));\n  background: var(--color-background-danger, rgba(220, 38, 38, 0.08));\n}\n\n.oo-soc-delete-confirm {\n  margin-top: 4px;\n  padding: 8px 10px;\n  border-radius: 7px;\n  border: 1px solid var(--color-border-danger, rgba(185, 28, 28, 0.45));\n  background: var(--color-background-danger, rgba(220, 38, 38, 0.08));\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-soc-delete-msg {\n  font-size: 11.5px;\n  line-height: 1.45;\n  color: var(--color-text-danger, #b91c1c);\n  font-weight: 600;\n}\n\n.oo-soc-filter {\n  display: flex;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-soc-filter .oo-input {\n  flex: 1 1 180px;\n  min-width: 0;\n}\n\n.oo-soc-reg-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 360px;\n  overflow-y: auto;\n  padding-right: 2px;\n}\n\n.oo-soc-reg-row {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n  background: var(--color-background-primary, transparent);\n  cursor: pointer;\n}\n\n.oo-soc-reg-row-sel {\n  border-color: var(--color-border-info, #0969da);\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n}\n\n.oo-soc-checkbox {\n  margin-top: 3px;\n  flex: 0 0 auto;\n}\n\n.oo-soc-reg-info {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n  flex: 1 1 auto;\n}\n\n.oo-soc-sel-bar {\n  margin-bottom: 8px;\n  font-weight: 600;\n}\n\n.oo-soc-form-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));\n  gap: 8px;\n  margin-bottom: 10px;\n}\n\n.oo-soc-field {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n\n.oo-switcher-queue-btn {\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.oo-chat-wrap,\n.oo-staff-queue-wrap {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-chat-context-bar {\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-chat-log {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  max-height: 360px;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n  padding: 10px 14px 10px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n  margin-bottom: 10px;\n}\n\n.oo-chat-empty {\n  font-size: 12.5px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  text-align: center;\n  padding: 16px 8px;\n}\n\n.oo-chat-msg {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  max-width: 88%;\n}\n\n.oo-chat-self {\n  align-self: flex-end;\n  align-items: flex-end;\n}\n\n.oo-chat-other {\n  align-self: flex-start;\n  align-items: flex-start;\n}\n\n.oo-chat-system {\n  align-self: center;\n  align-items: center;\n  max-width: 96%;\n}\n\n.oo-chat-meta {\n  font-size: 11px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n}\n\n.oo-chat-bubble {\n  padding: 8px 11px;\n  border-radius: 10px;\n  font-size: 13px;\n  line-height: 1.5;\n  white-space: pre-wrap;\n  word-break: break-word;\n  color: var(--color-text-primary, var(--dsw-alias-label-primary, inherit));\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.28));\n  background: var(--color-background-primary, var(--dsw-alias-bg-base, rgba(128, 128, 128, 0.08)));\n}\n\n.oo-chat-self .oo-chat-bubble {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.14));\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.4));\n}\n\n.oo-chat-system .oo-chat-bubble {\n  font-size: 12px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.12));\n  border-color: var(--color-border-warning, rgba(210, 153, 34, 0.35));\n}\n\n.oo-chat-receipt {\n  margin-top: 4px;\n  padding: 6px 9px;\n  border-radius: 7px;\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.35));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.08));\n  font-size: 12px;\n}\n\n.oo-chat-receipt-title {\n  font-weight: 600;\n  margin-bottom: 2px;\n}\n\n.oo-chat-compose {\n  display: flex;\n  gap: 6px;\n  align-items: center;\n  min-width: 0;\n}\n\n.oo-chat-input {\n  flex: 1 1 auto;\n  min-width: 0;\n}\n\n.oo-chat-portal-bar {\n  margin-bottom: 10px;\n}\n\n.oo-staff-modes {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  margin-bottom: 10px;\n}\n\n.oo-staff-mode-item {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 8px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n}\n\n.oo-staff-thread-list {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.oo-staff-thread-card .oo-chat-log {\n  max-height: 220px;\n}\n\n.oo-chat-line {\n  line-height: 1.55;\n}\n\n.oo-chat-gap {\n  height: 6px;\n}\n\n.oo-chat-code {\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 11.5px;\n  padding: 1px 5px;\n  border-radius: 4px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.14));\n}\n\n.oo-chat-table-wrap {\n  margin: 6px 0;\n  max-width: 100%;\n}\n\n.oo-chat-table th,\n.oo-chat-table td {\n  padding: 5px 8px;\n  font-size: 12px;\n}\n\n.oo-chat-topbar {\n  gap: 8px;\n}\n\n/* =========================================================================\n   Situation-First Workbench (Left Entity.kind Nav + KPI Strip + Action-in-Row)\n   ========================================================================= */\n.oo-switcher-sop-btn,\n.oo-switcher-refresh-btn {\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.oo-sop-drawer {\n  margin-bottom: 4px;\n}\n\n.oo-wb-layout {\n  display: grid;\n  grid-template-columns: 188px minmax(0, 1fr);\n  gap: 10px;\n  align-items: start;\n  width: 100%;\n  min-width: 0;\n}\n\n.oo-wb-sidebar {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding: 8px;\n  border-radius: 10px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n  min-width: 0;\n}\n\n.oo-wb-nav-group {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.oo-wb-nav-group-title {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  padding: 4px 6px 2px;\n  letter-spacing: 0.02em;\n}\n\n.oo-wb-nav-item {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  width: 100%;\n  padding: 6px 8px;\n  border-radius: 7px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--color-text-primary, var(--dsw-alias-label-primary, inherit));\n  font-size: 12px;\n  text-align: left;\n  cursor: pointer;\n  font-family: inherit;\n  transition: background 120ms ease, border-color 120ms ease;\n}\n\n.oo-wb-nav-item:hover {\n  background: var(--color-background-primary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-wb-nav-active {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.14));\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.42));\n  font-weight: 600;\n}\n\n.oo-wb-nav-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n}\n\n.oo-wb-nav-badge {\n  flex: 0 0 auto;\n  font-size: 11px;\n  font-weight: 600;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.16));\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n}\n\n.oo-wb-nav-badge-warn {\n  background: var(--color-background-warning, rgba(217, 119, 6, 0.16));\n  color: var(--color-text-warning, #854d0e);\n}\n\n.oo-wb-main {\n  min-width: 0;\n  width: 100%;\n  max-width: 100%;\n  overflow-x: hidden;\n}\n\n.oo-wb-home {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  min-width: 0;\n}\n\n.oo-wb-mini-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding-bottom: 6px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n}\n\n.oo-wb-onboarding {\n  padding: 14px 16px;\n  border-radius: 10px;\n  border: 1px solid var(--color-border-info, rgba(9, 105, 218, 0.4));\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.oo-wb-onboarding-title {\n  font-size: 14px;\n  font-weight: 700;\n}\n\n.oo-wb-onboarding-sub {\n  font-size: 12.5px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  line-height: 1.5;\n}\n\n.oo-wb-kpi-strip {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr));\n  gap: 8px;\n}\n\n.oo-wb-kpi-card {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  padding: 10px 12px;\n  border-radius: 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n  color: var(--color-text-primary, var(--dsw-alias-label-primary, inherit));\n  text-align: left;\n  cursor: pointer;\n  font-family: inherit;\n  min-width: 0;\n  transition: border-color 120ms ease, background 120ms ease;\n}\n\n.oo-wb-kpi-card.oo-wb-kpi-static {\n  cursor: default;\n}\n\n.oo-wb-kpi-card:not(.oo-wb-kpi-static):hover {\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.55));\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n}\n\n.oo-wb-kpi-label {\n  font-size: 11.5px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oo-wb-kpi-val {\n  font-size: 18px;\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n  line-height: 1.25;\n  word-break: break-word;\n}\n\n.oo-wb-kpi-sub {\n  font-size: 11px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oo-wb-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-wb-section-title-wrap {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-wb-section-title {\n  font-size: 13.5px;\n  font-weight: 700;\n}\n\n.oo-wb-global-actions {\n  margin-top: 0;\n}\n\n.oo-wb-tools-drawer {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n}\n\n.oo-wb-queues {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-wb-empty-queue {\n  padding: 14px 12px;\n  border-radius: 8px;\n  border: 1px dashed var(--color-border-secondary, rgba(128, 128, 128, 0.3));\n  text-align: center;\n}\n\n.oo-wb-table-creates {\n  margin: 0 0 8px;\n  justify-content: flex-end;\n}\n\n.oo-wb-act-col,\n.oo-wb-act-cell {\n  white-space: nowrap;\n  text-align: right;\n}\n\n@media (min-width: 681px) {\n  .oo-table th.oo-wb-act-col,\n  .oo-table td.oo-wb-act-cell {\n    position: sticky;\n    right: 0;\n    z-index: 2;\n    border-left: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n    box-shadow: -6px 0 12px -4px rgba(15, 23, 42, 0.16);\n  }\n  .oo-table th.oo-wb-act-col {\n    background: var(--color-background-secondary, #f6f8fa);\n  }\n  .oo-table td.oo-wb-act-cell {\n    background: var(--color-background-primary, #ffffff);\n  }\n  .oo-wb-queue-table td.oo-cell-wrap {\n    max-width: 240px;\n  }\n  .oo-table.oo-table-related {\n    width: 100%;\n    min-width: 100%;\n    table-layout: auto;\n  }\n  .oo-table.oo-table-related th {\n    white-space: nowrap;\n  }\n  .oo-table.oo-table-related td {\n    white-space: normal;\n    word-break: break-word;\n    overflow: visible;\n    text-overflow: clip;\n    min-width: 72px;\n    max-width: 240px;\n  }\n  .oo-table.oo-table-related td:first-child,\n  .oo-table.oo-table-related td:nth-child(2) {\n    white-space: nowrap;\n  }\n  .oo-table.oo-table-entity th,\n  .oo-table.oo-table-entity td {\n    padding: 6px 7px;\n  }\n  .oo-table.oo-table-entity td {\n    max-width: 195px;\n  }\n  .oo-table.oo-table-entity td.oo-cell-wrap {\n    min-width: 96px;\n    max-width: 215px;\n  }\n}\n\n@media (min-width: 1120px) {\n  .oo-table.oo-table-entity.oo-table-compact {\n    width: 100%;\n    min-width: 100%;\n    table-layout: auto;\n  }\n  .oo-table.oo-table-entity.oo-table-compact th {\n    white-space: normal;\n    line-height: 1.3;\n  }\n  .oo-table.oo-table-entity.oo-table-compact td {\n    white-space: normal;\n    word-break: break-word;\n    overflow: visible;\n    text-overflow: clip;\n    min-width: 64px;\n    max-width: 200px;\n  }\n  .oo-table.oo-table-entity.oo-table-compact td:first-child {\n    white-space: nowrap;\n  }\n}\n\n.oo-wb-row-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex-wrap: nowrap;\n}\n\n.oo-ref-link {\n  cursor: pointer;\n  color: var(--color-text-info, #0969da);\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.45));\n  background: var(--color-background-info, rgba(9, 105, 218, 0.1));\n  font-family: inherit;\n}\n\n.oo-ref-link:hover {\n  filter: brightness(0.95);\n}\n\n.oo-table-scroll-cue {\n  display: inline-block;\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-info, #0969da);\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n  border: 1px solid var(--color-border-info, rgba(9, 105, 218, 0.28));\n  border-radius: 999px;\n  padding: 2px 9px;\n  margin-bottom: 5px;\n}\n\n.oo-btn-sm {\n  padding: 3px 8px;\n  font-size: 11px;\n  line-height: 1.35;\n}\n\n/* Auto-collapse sidebar to compact top navigation strip on narrow panes (DSH <= 560px / mobile) */\n@media (max-width: 680px) {\n  .oo-wb-layout {\n    grid-template-columns: minmax(0, 1fr);\n    gap: 8px;\n  }\n  .oo-wb-sidebar {\n    flex-direction: row;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px;\n    padding: 6px;\n  }\n  .oo-wb-nav-group {\n    flex-direction: row;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px;\n  }\n  .oo-wb-nav-group-title {\n    padding: 2px 4px;\n  }\n  .oo-wb-nav-item {\n    width: auto;\n    padding: 4px 8px;\n  }\n  .oo-switcher-current {\n    flex: 1 1 100%;\n    white-space: normal;\n    overflow: visible;\n    text-overflow: clip;\n  }\n}\n\n@container (max-width: 560px) {\n  .oo-table.oo-table-entity.oo-table-compact,\n  .oo-table.oo-table-related {\n    width: max-content;\n    min-width: 100%;\n  }\n  .oo-table th.oo-wb-act-col,\n  .oo-table td.oo-wb-act-cell {\n    position: static;\n    box-shadow: none;\n    border-left: none;\n  }\n  .oo-wb-layout {\n    grid-template-columns: minmax(0, 1fr);\n    gap: 8px;\n  }\n  .oo-wb-sidebar {\n    flex-direction: row;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px;\n    padding: 6px;\n  }\n  .oo-wb-nav-group {\n    flex-direction: row;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px;\n  }\n  .oo-wb-nav-group-title {\n    padding: 2px 4px;\n  }\n  .oo-wb-nav-item {\n    width: auto;\n    padding: 4px 8px;\n  }\n  .oo-switcher-current {\n    flex: 1 1 100%;\n    white-space: normal;\n    overflow: visible;\n    text-overflow: clip;\n  }\n}\n";
 var DSH_EXTRA_CSS = `
 .${WRAP_CLASS} { margin: 10px 0; scroll-margin-bottom: 120px; }
 .oo-dsh-sidebar-root {
   width: 100%; max-width: 100%; min-width: 0; height: 100%; min-height: 0;
-  contain: inline-size; box-sizing: border-box; display: flex; flex-direction: column;
+  container-type: inline-size; box-sizing: border-box; display: flex; flex-direction: column;
   overflow-y: auto; overflow-x: hidden; padding: 8px 10px 24px;
+  --color-background-primary: var(--dsw-alias-bg-base, transparent);
+  --color-background-secondary: var(--dsw-alias-bg-subtle, rgba(128, 128, 128, 0.08));
+  --color-text-primary: var(--dsw-alias-label-primary, inherit);
+  --color-text-secondary: var(--dsw-alias-label-secondary, #57606a);
+  --color-border-primary: var(--dsw-alias-border-primary, rgba(128, 128, 128, 0.35));
+  --color-border-secondary: var(--dsw-alias-border-secondary, rgba(128, 128, 128, 0.24));
+  --color-text-info: var(--dsw-alias-brand-primary, #0969da);
+  --color-border-info: var(--dsw-alias-brand-border, rgba(9, 105, 218, 0.45));
+  --color-background-info: var(--dsw-alias-brand-bg, rgba(9, 105, 218, 0.1));
+  --color-text-danger: var(--dsw-alias-danger-text, #b91c1c);
+  --color-border-danger: var(--dsw-alias-danger-border, rgba(185, 28, 28, 0.5));
+  --color-background-danger: var(--dsw-alias-danger-bg, rgba(220, 38, 38, 0.12));
+  --color-text-warning: var(--dsw-alias-warning-text, #854d0e);
+  --color-border-warning: var(--dsw-alias-warning-border, rgba(180, 83, 9, 0.5));
+  --color-background-warning: var(--dsw-alias-warning-bg, rgba(217, 119, 6, 0.14));
+  --color-text-success: var(--dsw-alias-success-text, #15803d);
+  --color-border-success: var(--dsw-alias-success-border, rgba(21, 128, 61, 0.5));
+  --color-background-success: var(--dsw-alias-success-bg, rgba(22, 163, 74, 0.14));
   color: var(--dsw-alias-label-primary, var(--color-text-primary, inherit));
   background: var(--dsw-alias-bg-base, var(--color-background-primary, transparent));
+}
+body.dark .oo-dsh-sidebar-root,
+.dark .oo-dsh-sidebar-root,
+.dsh-dark .oo-dsh-sidebar-root,
+[data-theme="dark"] .oo-dsh-sidebar-root {
+  --color-background-primary: var(--dsw-alias-bg-base, #0d1117);
+  --color-background-secondary: var(--dsw-alias-bg-subtle, #161b22);
+  --color-text-secondary: var(--dsw-alias-label-secondary, #adbac7);
+  --color-text-info: var(--dsw-alias-brand-primary, #79c0ff);
+  --color-border-info: var(--dsw-alias-brand-border, rgba(88, 166, 255, 0.5));
+  --color-background-info: var(--dsw-alias-brand-bg, rgba(88, 166, 255, 0.16));
+  --color-text-danger: var(--dsw-alias-danger-text, #ff7b72);
+  --color-border-danger: var(--dsw-alias-danger-border, rgba(255, 123, 114, 0.55));
+  --color-background-danger: var(--dsw-alias-danger-bg, rgba(248, 81, 73, 0.18));
+  --color-text-warning: var(--dsw-alias-warning-text, #e3b341);
+  --color-border-warning: var(--dsw-alias-warning-border, rgba(227, 179, 65, 0.55));
+  --color-background-warning: var(--dsw-alias-warning-bg, rgba(210, 153, 34, 0.2));
+  --color-text-success: var(--dsw-alias-success-text, #56d364);
+  --color-border-success: var(--dsw-alias-success-border, rgba(86, 211, 100, 0.55));
+  --color-background-success: var(--dsw-alias-success-bg, rgba(46, 160, 67, 0.18));
+}
+@media (prefers-color-scheme: dark) {
+  body:not(.light):not([data-theme="light"]) .oo-dsh-sidebar-root {
+    --color-text-secondary: var(--dsw-alias-label-secondary, #adbac7);
+    --color-text-info: var(--dsw-alias-brand-primary, #79c0ff);
+    --color-text-danger: var(--dsw-alias-danger-text, #ff7b72);
+    --color-border-danger: var(--dsw-alias-danger-border, rgba(255, 123, 114, 0.55));
+    --color-background-danger: var(--dsw-alias-danger-bg, rgba(248, 81, 73, 0.18));
+    --color-text-warning: var(--dsw-alias-warning-text, #e3b341);
+    --color-border-warning: var(--dsw-alias-warning-border, rgba(227, 179, 65, 0.55));
+    --color-background-warning: var(--dsw-alias-warning-bg, rgba(210, 153, 34, 0.2));
+    --color-text-success: var(--dsw-alias-success-text, #56d364);
+  }
 }
 .oo-dsh-sidebar-root * { box-sizing: border-box; }
 .oo-dsh-sidebar-root .oo-shell,

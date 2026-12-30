@@ -143,7 +143,7 @@ def test_workbench_harness_works_on_facility_with_public_portal_and_mailbox(tmp_
         detail_rej = q_rej["data"]["card"]["payload"]
         assert any(r["item_id"] == wi_1 and r["status"] == "REJECTED" for r in detail_rej.get("work_item_receipts", []))
 
-        # Check reassign action uses x-oo-current-value instead of prefilling old technician_name
+        # Check reassign or direct re-dispatch (unclaimed rejection auto-reverts ticket to 'open')
         reassign_act = next((a for a in detail_rej.get("available_actions", []) if a["action"].endswith(".reassign")), None)
         if reassign_act is not None:
             assert "technician_name" not in (reassign_act.get("suggested_params") or {})
@@ -151,13 +151,21 @@ def test_workbench_harness_works_on_facility_with_public_portal_and_mailbox(tmp_
             r_ra = srv.call_tool("invoke_action", {"session_id": sb_role_sid, "action": "RepairTicket.reassign", "params": {"ticket_id": "T-SB-1", "technician_name": "王师傅", "reason": "原师傅缺配件改派"}})
             assert r_ra["ok"] is True, r_ra
         else:
-            r_rt = srv.call_tool("invoke_action", {"session_id": sb_role_sid, "action": "RepairTicket.return_to_open", "params": {"ticket_id": "T-SB-1", "reason": "改派"}})
-            assert r_rt["ok"] is True, r_rt
+            cur_st = (detail_rej.get("fsm") or {}).get("current")
+            if cur_st != "open":
+                r_rt = srv.call_tool("invoke_action", {"session_id": sb_role_sid, "action": "RepairTicket.return_to_open", "params": {"ticket_id": "T-SB-1", "reason": "改派"}})
+                assert r_rt["ok"] is True, r_rt
             r_d2 = srv.call_tool("invoke_action", {"session_id": sb_role_sid, "action": "RepairTicket.dispatch", "params": {"ticket_id": "T-SB-1", "technician_name": "王师傅"}})
             assert r_d2["ok"] is True, r_d2
 
         q_after = srv.call_tool("query_objects", {"session_id": sb_role_sid, "entity": "RepairTicket", "where": {"ticket_id": "T-SB-1"}})
-        assert not any(r["status"] == "REJECTED" for r in q_after["data"]["card"]["payload"].get("work_item_receipts", []))
+        detail_after = q_after["data"]["card"]["payload"]
+        assert not any(r["status"] == "REJECTED" for r in detail_after.get("work_item_receipts", []))
+        # Verify reassign on dispatched ticket uses x-oo-current-value instead of prefilling old technician_name
+        reassign_after = next((a for a in detail_after.get("available_actions", []) if a["action"].endswith(".reassign")), None)
+        if reassign_after is not None:
+            assert "technician_name" not in (reassign_after.get("suggested_params") or {})
+            assert reassign_after["input_schema"]["properties"]["technician_name"].get("x-oo-current-value") == "王师傅"
 
         # 4. Complete WI-2 in sandbox Mailbox -> ticket enters resolved -> Role homepage pending_summary MUST include resolved (Item 1)!
         mb_inbox2 = srv.call_tool("work_items", {"session_id": sb_mb_sid, "op": "inbox"})
@@ -208,3 +216,132 @@ def test_infer_action_param_hints_propagates_entity_choice_labels() -> None:
     hints = onto.infer_action_param_hints(onto.actions["create_unit"])
     assert hints["unit_type"]["choices"] == ["shop", "equipment"]
     assert hints["unit_type"]["choice_labels"] == {"shop": "商铺", "equipment": "设备"}
+
+
+def test_society_only_harness_escapes_mailbox_without_breaking_card_seal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In --society-only mode, entering a sealed Organ Mailbox must NOT deadlock the operator:
+    1) Outer topbar exposes '🌐 虚拟社会总控台' (IS_SOCIETY_ONLY=true);
+    2) Reloading workbench while focused on mailbox still returns sealed mailbox card (society=None);
+    3) Calling world_ops(op='society_overview') WITH the mailbox session_id is hard-blocked (SURFACE_PRIVILEGE_FORBIDDEN);
+    4) Outer harness calling session-less world_ops(op='society_overview') succeeds cleanly and escapes back to society overview.
+    """
+    monkeypatch.delenv("OO_FEDERATION_RELAY_DB", raising=False)
+    monkeypatch.delenv("OO_FEDERATION_RELAY_MODE", raising=False)
+    rt_path = str((REPO_ROOT / "examples" / "facility" / "runtime" / "facility_runtime.py").resolve())
+    httpd, srv, scenarios, _db_path, _sync = build_workbench_server(
+        None,
+        port=0,
+        society_dir=tmp_path / "soc_only",
+    )
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = httpd.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        tok = getattr(httpd, "csrf_token", "")
+        assert scenarios == {}
+
+        # 1. Outer host HTML exposes IS_SOCIETY_ONLY=true and dedicated topbar escape button
+        code_i, body_i = _get(f"{base}/")
+        assert code_i == 200
+        assert "const IS_SOCIETY_ONLY = true;" in body_i
+        assert "data-oo-harness-society-home" in body_i
+        assert "🌐 虚拟社会总控台" in body_i
+
+        # 2. Open an internal role + then switch into an Organ Mailbox (mimicking live demo flow)
+        db_file = str((tmp_path / "soc_only" / "fac.sqlite3").resolve())
+        r_role = _post_json(
+            f"{base}/rpc",
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "open_session",
+                    "arguments": {
+                        "runtime_module": rt_path,
+                        "db_path": db_file,
+                        "surface": "role",
+                        "role": "DispatcherRole",
+                        "actor_id": "human:dispatcher_01",
+                        "mode": "live",
+                        "emit_cards": True,
+                    },
+                },
+            },
+            csrf_token=tok,
+        )
+        assert r_role["result"]["structuredContent"]["ok"] is True
+
+        r_mb = _post_json(
+            f"{base}/rpc",
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "open_session",
+                    "arguments": {
+                        "runtime_module": rt_path,
+                        "db_path": db_file,
+                        "surface": "mailbox",
+                        "role": "FieldTechnicianOrgan",
+                        "actor_id": "organ:field_tech_01",
+                        "mode": "live",
+                        "emit_cards": True,
+                    },
+                },
+            },
+            csrf_token=tok,
+        )
+        mb_sc = r_mb["result"]["structuredContent"]
+        assert mb_sc["ok"] is True, mb_sc
+        mb_sid = mb_sc["data"]["session_id"]
+
+        # 3. F5 reload (open_m0_workbench with {}) preserves sealed mailbox card (society=None!)
+        r_reload = _post_json(
+            f"{base}/rpc",
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "open_m0_workbench", "arguments": {}}},
+            csrf_token=tok,
+        )
+        reload_data = r_reload["result"]["structuredContent"]["data"]
+        assert reload_data["active_session_id"] == mb_sid
+        assert reload_data["card"]["card_type"] == "mailbox"
+        assert reload_data.get("society") is None, "Sealed mailbox card MUST keep society=None"
+
+        # 4. Defense-in-depth: mailbox session_id calling society_overview is strictly blocked
+        r_esc = _post_json(
+            f"{base}/rpc",
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "world_ops", "arguments": {"session_id": mb_sid, "op": "society_overview"}},
+            },
+            csrf_token=tok,
+        )
+        esc_sc = r_esc["result"]["structuredContent"]
+        assert esc_sc["ok"] is False and esc_sc.get("error") == "SURFACE_PRIVILEGE_FORBIDDEN", esc_sc
+
+        # 5. Outer --society-only topbar button calls session-less world_ops(op='society_overview') -> escapes cleanly!
+        r_home = _post_json(
+            f"{base}/rpc",
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "world_ops", "arguments": {"op": "society_overview"}},
+            },
+            csrf_token=tok,
+        )
+        home_sc = r_home["result"]["structuredContent"]
+        assert home_sc["ok"] is True, home_sc
+        assert "society" in home_sc["data"] and isinstance(home_sc["data"]["society"], dict)
+        assert "card" not in home_sc["data"]
+        assert len(home_sc["data"]["sessions"]) >= 2
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        srv.session_manager.close_all()

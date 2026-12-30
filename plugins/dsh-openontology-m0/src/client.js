@@ -26,10 +26,61 @@ const DSH_EXTRA_CSS = `
 .${WRAP_CLASS} { margin: 10px 0; scroll-margin-bottom: 120px; }
 .oo-dsh-sidebar-root {
   width: 100%; max-width: 100%; min-width: 0; height: 100%; min-height: 0;
-  contain: inline-size; box-sizing: border-box; display: flex; flex-direction: column;
+  container-type: inline-size; box-sizing: border-box; display: flex; flex-direction: column;
   overflow-y: auto; overflow-x: hidden; padding: 8px 10px 24px;
+  --color-background-primary: var(--dsw-alias-bg-base, transparent);
+  --color-background-secondary: var(--dsw-alias-bg-subtle, rgba(128, 128, 128, 0.08));
+  --color-text-primary: var(--dsw-alias-label-primary, inherit);
+  --color-text-secondary: var(--dsw-alias-label-secondary, #57606a);
+  --color-border-primary: var(--dsw-alias-border-primary, rgba(128, 128, 128, 0.35));
+  --color-border-secondary: var(--dsw-alias-border-secondary, rgba(128, 128, 128, 0.24));
+  --color-text-info: var(--dsw-alias-brand-primary, #0969da);
+  --color-border-info: var(--dsw-alias-brand-border, rgba(9, 105, 218, 0.45));
+  --color-background-info: var(--dsw-alias-brand-bg, rgba(9, 105, 218, 0.1));
+  --color-text-danger: var(--dsw-alias-danger-text, #b91c1c);
+  --color-border-danger: var(--dsw-alias-danger-border, rgba(185, 28, 28, 0.5));
+  --color-background-danger: var(--dsw-alias-danger-bg, rgba(220, 38, 38, 0.12));
+  --color-text-warning: var(--dsw-alias-warning-text, #854d0e);
+  --color-border-warning: var(--dsw-alias-warning-border, rgba(180, 83, 9, 0.5));
+  --color-background-warning: var(--dsw-alias-warning-bg, rgba(217, 119, 6, 0.14));
+  --color-text-success: var(--dsw-alias-success-text, #15803d);
+  --color-border-success: var(--dsw-alias-success-border, rgba(21, 128, 61, 0.5));
+  --color-background-success: var(--dsw-alias-success-bg, rgba(22, 163, 74, 0.14));
   color: var(--dsw-alias-label-primary, var(--color-text-primary, inherit));
   background: var(--dsw-alias-bg-base, var(--color-background-primary, transparent));
+}
+body.dark .oo-dsh-sidebar-root,
+.dark .oo-dsh-sidebar-root,
+.dsh-dark .oo-dsh-sidebar-root,
+[data-theme="dark"] .oo-dsh-sidebar-root {
+  --color-background-primary: var(--dsw-alias-bg-base, #0d1117);
+  --color-background-secondary: var(--dsw-alias-bg-subtle, #161b22);
+  --color-text-secondary: var(--dsw-alias-label-secondary, #adbac7);
+  --color-text-info: var(--dsw-alias-brand-primary, #79c0ff);
+  --color-border-info: var(--dsw-alias-brand-border, rgba(88, 166, 255, 0.5));
+  --color-background-info: var(--dsw-alias-brand-bg, rgba(88, 166, 255, 0.16));
+  --color-text-danger: var(--dsw-alias-danger-text, #ff7b72);
+  --color-border-danger: var(--dsw-alias-danger-border, rgba(255, 123, 114, 0.55));
+  --color-background-danger: var(--dsw-alias-danger-bg, rgba(248, 81, 73, 0.18));
+  --color-text-warning: var(--dsw-alias-warning-text, #e3b341);
+  --color-border-warning: var(--dsw-alias-warning-border, rgba(227, 179, 65, 0.55));
+  --color-background-warning: var(--dsw-alias-warning-bg, rgba(210, 153, 34, 0.2));
+  --color-text-success: var(--dsw-alias-success-text, #56d364);
+  --color-border-success: var(--dsw-alias-success-border, rgba(86, 211, 100, 0.55));
+  --color-background-success: var(--dsw-alias-success-bg, rgba(46, 160, 67, 0.18));
+}
+@media (prefers-color-scheme: dark) {
+  body:not(.light):not([data-theme="light"]) .oo-dsh-sidebar-root {
+    --color-text-secondary: var(--dsw-alias-label-secondary, #adbac7);
+    --color-text-info: var(--dsw-alias-brand-primary, #79c0ff);
+    --color-text-danger: var(--dsw-alias-danger-text, #ff7b72);
+    --color-border-danger: var(--dsw-alias-danger-border, rgba(255, 123, 114, 0.55));
+    --color-background-danger: var(--dsw-alias-danger-bg, rgba(248, 81, 73, 0.18));
+    --color-text-warning: var(--dsw-alias-warning-text, #e3b341);
+    --color-border-warning: var(--dsw-alias-warning-border, rgba(227, 179, 65, 0.55));
+    --color-background-warning: var(--dsw-alias-warning-bg, rgba(210, 153, 34, 0.2));
+    --color-text-success: var(--dsw-alias-success-text, #56d364);
+  }
 }
 .oo-dsh-sidebar-root * { box-sizing: border-box; }
 .oo-dsh-sidebar-root .oo-shell,

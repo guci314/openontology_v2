@@ -704,4 +704,14 @@ test("Round v5 DSH ratchet: cordis.patch.yml bans raw oo-card/JSON dumps & guess
   assert.match(patchText, /严禁臆造或猜测 `rls_tags`/);
   const clientText = fs.readFileSync(new URL("../lib/client.js", import.meta.url), "utf8");
   assert.match(clientText, /width:\s*max-content/);
+  // RFC-0012 R1 DSH dark-mode contrast ratchet: map --color-* tokens to --dsw-alias-* and forbid hardcoded #ffffff bubble fallback
+  assert.match(clientText, /--color-background-primary:\s*var\(--dsw-alias-bg-base/);
+  assert.doesNotMatch(clientText, /\.oo-chat-bubble[^}]*background:\s*var\(--color-background-primary,\s*#ffffff\)/);
+  // Situation-First R1 DSH ratchets: real container-type: inline-size (never bare contain: inline-size) + WCAG dark danger/warning tokens
+  assert.match(clientText, /container-type:\s*inline-size/);
+  assert.doesNotMatch(clientText, /\.oo-dsh-sidebar-root\s*\{[^}]*contain:\s*inline-size/);
+  assert.match(clientText, /--color-text-danger:\s*var\(--dsw-alias-danger-text,\s*#ff7b72\)/);
+  assert.match(clientText, /--color-text-warning:\s*var\(--dsw-alias-warning-text,\s*#e3b341\)/);
+  assert.match(clientText, /--color-background-primary:\s*var\(--dsw-alias-bg-base,\s*#0d1117\)/);
+  assert.match(clientText, /position:\s*sticky/);
 });

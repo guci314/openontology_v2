@@ -108,7 +108,7 @@ export function renderIdentitySwitcher(
   el,
   clearNode,
   state,
-  { formatActorRole, onSwitchSession, onActivateIdentity, onLoadDirectory, onToggleBindings, onToggleSociety }
+  { formatActorRole, onSwitchSession, onActivateIdentity, onLoadDirectory, onToggleBindings, onToggleSociety, onToggleStaffQueue, onCloseCounterChat, onToggleSop, onRefreshActive }
 ) {
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
   const active = sessions.find((s) => s.session_id === state.activeSessionId) || sessions[0] || null;
@@ -117,6 +117,44 @@ export function renderIdentitySwitcher(
 
   const host = el("div", "oo-switcher-wrap");
   host.setAttribute("data-oo-switcher-mode", switcherMode);
+
+  // When inside a counter or private chat panel, replace the underlying Role/Visitor switcher bar
+  // with a dedicated Context Bar reflecting the active chat target so users never confuse contexts.
+  if (state._counterChat && state._counterChat.open) {
+    const chat = state._counterChat;
+    const th = chat.thread || {};
+    const mode = th.handler_mode || "human";
+    const ctxBar = el("div", "oo-session-bar oo-switcher-bar oo-chat-topbar");
+    ctxBar.setAttribute("data-oo-chat-topbar", "1");
+    const targetName = chat.targetDisplayName || "对外柜台";
+    const ctxLabel = chat.isPrivateChat
+      ? `💬 ${targetName} · 个人私聊`
+      : `💬 ${targetName} · ${chat.publicRoleLabel || "对外柜台"}`;
+    ctxBar.appendChild(el("span", "oo-switcher-current", ctxLabel));
+    ctxBar.appendChild(
+      el(
+        "span",
+        mode === "ai" ? "oo-badge oo-badge-role" : "oo-badge oo-badge-sandbox",
+        mode === "ai" ? "🤖 AI 接待" : "👤 人工接管"
+      )
+    );
+    if (switcherMode === "directory" && typeof onToggleSociety === "function") {
+      const socBtn = el("button", "oo-btn oo-switcher-society-btn", "🌐 虚拟社会");
+      socBtn.type = "button";
+      socBtn.setAttribute("data-oo-society-toggle", "1");
+      socBtn.addEventListener("click", () => onToggleSociety());
+      ctxBar.appendChild(socBtn);
+    }
+    if (typeof onCloseCounterChat === "function") {
+      const exitBtn = el("button", "oo-btn", "← 退出对话");
+      exitBtn.type = "button";
+      exitBtn.setAttribute("data-oo-chat-topbar-exit", "1");
+      exitBtn.addEventListener("click", () => onCloseCounterChat());
+      ctxBar.appendChild(exitBtn);
+    }
+    host.appendChild(ctxBar);
+    return host;
+  }
 
   // Build sandbox world numbering for current ontology
   const activeOnto = (active && active.ontology) || (roster && roster.ontology) || "";
@@ -154,11 +192,26 @@ export function renderIdentitySwitcher(
   const curWho = active && active.display_name && active.display_name !== curRoleDisp
     ? `${active.display_name} · ${curRoleDisp}`
     : curRoleDisp;
+  const cachedDash = active && state._dashboardBySession ? state._dashboardBySession[active.session_id] : null;
+  const worldNameChip =
+    (cachedDash && cachedDash.worldDisplayName) ||
+    (active && (active.instance_label || active.ontology_label)) ||
+    "";
+  const showWorldPrefix = Boolean(
+    cachedDash &&
+      worldNameChip &&
+      !curWho.startsWith(worldNameChip) &&
+      !(active && (active.surface === "public" || active.surface === "mailbox"))
+  );
   const curWorldText = active
-    ? worldDisplayLabel(activeWorldId, active.mode, activeSbMap, active.instance_label || active.instance_id || "")
+    ? showWorldPrefix
+      ? active.mode === "sandbox"
+        ? "沙盘演练"
+        : "正式库"
+      : worldDisplayLabel(activeWorldId, active.mode, activeSbMap, active.instance_label || active.instance_id || "")
     : "";
 
-  const curSpan = el("span", "oo-switcher-current", `${curIcon} ${curWho}`);
+  const curSpan = el("span", "oo-switcher-current", showWorldPrefix ? `${curIcon} ${worldNameChip} · ${curWho}` : `${curIcon} ${curWho}`);
   bar.appendChild(curSpan);
   const curIsFederated = Boolean(
     (active && (active.is_federated || (active.external_identity && String(active.external_identity).startsWith("world://")))) ||
@@ -173,9 +226,66 @@ export function renderIdentitySwitcher(
   if (curIsAgent && !(active && (active.surface === "mailbox" || active.surface === "public"))) {
     bar.appendChild(el("span", "oo-badge oo-badge-role", "数字员工"));
   }
-  if (curWorldText) {
+  const activeSurface = (active && active.surface) || (state.currentCard && state.currentCard.card_type === "mailbox" ? "mailbox" : "role");
+  if (curWorldText && !(activeSurface === "public" && (!active || active.mode !== "sandbox"))) {
     const wCls = active && active.mode === "sandbox" ? "oo-badge oo-badge-sandbox" : "oo-badge oo-badge-live";
     bar.appendChild(el("span", wCls, curWorldText));
+  }
+
+  // Append staff counter/private-chat reception queue toggle whenever this internal role manages >=1 public role (works in both directory & production modes!)
+  const managedPubRoles =
+    state.currentCard && state.currentCard.payload && state.currentCard.payload.role && Array.isArray(state.currentCard.payload.role.managed_public_roles)
+      ? state.currentCard.payload.role.managed_public_roles
+      : cachedDash && Array.isArray(cachedDash.managedPublicRoles)
+        ? cachedDash.managedPublicRoles
+        : [];
+  if (activeSurface === "role" && managedPubRoles.length > 0 && typeof onToggleStaffQueue === "function") {
+    const waitingTotal = managedPubRoles.reduce((acc, m) => acc + (Number(m.waiting_count) || 0), 0);
+    const qOpen = Boolean(state._staffQueue && state._staffQueue.open);
+    const qLbl = qOpen ? "收起接待" : waitingTotal > 0 ? `💬 接待队列 (${waitingTotal})` : "💬 接待队列";
+    const qBtn = el("button", "oo-btn oo-switcher-queue-btn" + (waitingTotal > 0 ? " oo-btn-primary" : ""), qLbl);
+    qBtn.type = "button";
+    qBtn.setAttribute("data-oo-staff-queue-toggle", "1");
+    qBtn.addEventListener("click", () => onToggleStaffQueue());
+    bar.appendChild(qBtn);
+  }
+
+  // Append compact ? 岗位指引 & ↻ 刷新 right-aligned actions when Situation-First dashboard is active (both directory & production modes)
+  const activeSops = Array.isArray(state._activeRoleSops) ? state._activeRoleSops : [];
+  const hasSituationDash = Boolean(cachedDash && activeSurface === "role");
+  if (hasSituationDash && activeSops.length > 0 && typeof onToggleSop === "function") {
+    const sopBtn = el("button", "oo-btn oo-switcher-sop-btn" + (state._sopDrawerOpen ? " oo-btn-on" : ""), "? 岗位指引");
+    sopBtn.type = "button";
+    sopBtn.setAttribute("data-oo-sop-toggle", "1");
+    sopBtn.addEventListener("click", () => onToggleSop());
+    bar.appendChild(sopBtn);
+  }
+  if (hasSituationDash && typeof onRefreshActive === "function") {
+    const refTopBtn = el("button", "oo-btn oo-switcher-refresh-btn", "↻ 刷新");
+    refTopBtn.type = "button";
+    refTopBtn.setAttribute("data-oo-topbar-refresh", "1");
+    refTopBtn.addEventListener("click", () => onRefreshActive());
+    bar.appendChild(refTopBtn);
+  }
+
+  // P0 Security Boundary: External Public Service Portal & External Organ Mailbox MUST NEVER expose
+  // internal staff identity switcher ("切换身份 ▾") or slot bindings!
+  // Only allow "🌐 虚拟社会" on public portal when explicitly entered from a live Virtual Society workspace.
+  if (activeSurface === "public" || activeSurface === "mailbox") {
+    if (
+      activeSurface === "public" &&
+      switcherMode === "directory" &&
+      Boolean(state.societyOverview) &&
+      typeof onToggleSociety === "function"
+    ) {
+      const socBtn = el("button", "oo-btn oo-switcher-society-btn", state._societyOpen ? "返回服务台" : "🌐 虚拟社会");
+      socBtn.type = "button";
+      socBtn.setAttribute("data-oo-society-toggle", "1");
+      socBtn.addEventListener("click", () => onToggleSociety());
+      bar.appendChild(socBtn);
+    }
+    host.appendChild(bar);
+    return host;
   }
 
   // In strict production mode with only 1 identity, render clean read-only bar (zero switch button!)
@@ -189,11 +299,8 @@ export function renderIdentitySwitcher(
   toggleBtn.type = "button";
   toggleBtn.setAttribute("data-oo-switcher-toggle", "1");
   bar.appendChild(toggleBtn);
-  const activeSurface = (active && active.surface) || (state.currentCard && state.currentCard.card_type === "mailbox" ? "mailbox" : "role");
   if (
     switcherMode === "directory" &&
-    activeSurface !== "mailbox" &&
-    activeSurface !== "public" &&
     typeof onToggleBindings === "function"
   ) {
     const bindBtn = el("button", "oo-btn oo-switcher-bindings-btn", state._bindingsOpen ? "收起绑定" : "🔗 槽位绑定");
@@ -204,8 +311,6 @@ export function renderIdentitySwitcher(
   }
   if (
     switcherMode === "directory" &&
-    activeSurface !== "mailbox" &&
-    activeSurface !== "public" &&
     typeof onToggleSociety === "function"
   ) {
     const socBtn = el("button", "oo-btn oo-switcher-society-btn", state._societyOpen ? "返回岗位" : "🌐 虚拟社会");

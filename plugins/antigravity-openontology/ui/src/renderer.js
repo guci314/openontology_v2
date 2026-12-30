@@ -8,8 +8,23 @@
 
 import { buildModelFocusContext, buildQuickApproveButton, createFocusSyncManager, formatSandboxSyncDisplay, mountMailboxAssigneeList, renderPendingRemoteBar } from "./focus_sync.js";
 import { createSwitcherCallbacks, recordRecentIdentity, renderIdentitySwitcher } from "./switcher.js";
-import { renderBindingsPanel } from "./bindings_panel.js";
+import { createBindingsCallbacks, renderBindingsPanel } from "./bindings_panel.js";
 import { createSocietyCallbacks, renderSocietyPanel } from "./society_panel.js";
+import { createCounterChatCallbacks, renderCounterChatPanel, renderPublicRoleCounterSection, renderStaffReceptionDrawer } from "./counter_chat.js";
+import {
+  attachTableScrollCue,
+  clearStaleReadonlyResult,
+  ingestRoleDashboardMeta,
+  mountSituationLayout,
+  renderEntityTableCreateButtons,
+  renderRoleInboxSection,
+  renderRoleRepliesSection,
+  renderRowActionButtons,
+  renderSituationHome,
+  renderSopDrawer,
+  resolveOutboxStatusPill,
+  syncDashboardCache,
+} from "./workbench_dashboard.js";
 import {
   CARD_SCHEMA,
   CARD_TYPE_LABELS,
@@ -280,6 +295,7 @@ export function createM0CardController({ root, doc, bridge }) {
       setBanner("当前环境不支持直接执行卡片操作", true);
       return null;
     }
+    state._inFlightRpc = (state._inFlightRpc || 0) + 1;
     state.loadingText = label || "正在处理，请稍候...";
     if (!opts.keepBanner) state.banner = null;
     if (bannerHost && state.isFormDirty) refreshBannerBar();
@@ -289,6 +305,7 @@ export function createM0CardController({ root, doc, bridge }) {
       const parsed = extractToolPayload(res);
       state.loadingText = "";
       if (parsed.sessions) state.sessions = parsed.sessions;
+      ingestRoleDashboardMeta(state, parsed);
       const seq = (parsed.data && parsed.data.focus_seq) || (res && res.structuredContent && res.structuredContent.focus_seq);
       if (typeof seq === "number" && seq > 0) {
         const resSid = (parsed.card && parsed.card.session_id) || (args && args.session_id) || state.activeSessionId || "__default__";
@@ -308,6 +325,9 @@ export function createM0CardController({ root, doc, bridge }) {
         return parsed;
       }
       if (parsed.error) {
+        if (name === "call_readonly_service" && clearStaleReadonlyResult(state, parsed.error, args && args.params)) {
+          render();
+        }
         if (isSessionExpiredError(parsed.error)) {
           setBanner("当前业务会话已过期或已关闭（可能是服务重启所致），请重新打开该岗位工作台。", true, {
             sessionExpired: true,
@@ -323,6 +343,8 @@ export function createM0CardController({ root, doc, bridge }) {
       state.loadingText = "";
       setBanner(`操作失败：${err && err.message ? err.message : String(err)}`, true);
       return null;
+    } finally {
+      state._inFlightRpc = Math.max(0, (state._inFlightRpc || 1) - 1);
     }
   }
 
@@ -379,6 +401,7 @@ export function createM0CardController({ root, doc, bridge }) {
       else setBanner(`操作未通过：${commitParsed.error.message}`, true);
       return commitParsed;
     }
+    state.writeGeneration = (state.writeGeneration || 0) + 1;
     const committedCard = commitParsed.card;
     if (committedCard && committedCard.payload && committedCard.payload.phase === "committed") {
       state.lastCommittedCard = committedCard;
@@ -451,6 +474,7 @@ export function createM0CardController({ root, doc, bridge }) {
     lockedFields,
     description,
     requiresConfirm = false,
+    actionStyle = null,
     mode = "live",
     onClose,
   }) {
@@ -926,14 +950,17 @@ export function createM0CardController({ root, doc, bridge }) {
     form.appendChild(errBox);
 
     const bar = el("div", "oo-actions");
+    const isDangerStyle = actionStyle ? actionStyle === "danger" : Boolean(requiresConfirm);
     const submitLabel = readonly
       ? "执行查询"
       : requiresConfirm
-        ? "⚠ 预演并确认"
+        ? isDangerStyle
+          ? "⚠ 预演并确认"
+          : "✓ 预演并确认"
         : mode === "sandbox"
           ? "✓ 沙盘提交"
           : "✓ 提交";
-    const submitBtn = el("button", requiresConfirm ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", submitLabel);
+    const submitBtn = el("button", isDangerStyle ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", submitLabel);
     submitBtn.type = "submit";
     bar.appendChild(submitBtn);
     let wantPreviewOnly = Boolean(requiresConfirm);
@@ -958,6 +985,9 @@ export function createM0CardController({ root, doc, bridge }) {
 
     form.addEventListener("submit", async (ev) => {
       if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+      if (readonly) {
+        for (const n of root.querySelectorAll('[data-oo-readonly-result="1"]')) n.remove();
+      }
       const doPreviewOnly = wantPreviewOnly || Boolean(requiresConfirm);
       wantPreviewOnly = Boolean(requiresConfirm);
       errBox.style.display = "none";
@@ -1085,6 +1115,7 @@ export function createM0CardController({ root, doc, bridge }) {
 
       const sid = sessionId || state.activeSessionId;
       if (readonly) {
+        clearStaleReadonlyResult(state, null, values);
         const { service, operation } = splitServiceTarget(targetName);
         await invokeServerTool(
           "call_readonly_service",
@@ -1114,6 +1145,7 @@ export function createM0CardController({ root, doc, bridge }) {
           : "oo-btn";
     const btn = el("button", cls, intent.label || "执行");
     btn.type = "button";
+    if (intent.id) btn.setAttribute("data-oo-interaction-id", String(intent.id));
     btn.addEventListener("click", async () => {
       if (!intent.execution) {
         if (String(intent.id || "").startsWith("cancel_")) {
@@ -1132,6 +1164,9 @@ export function createM0CardController({ root, doc, bridge }) {
 
       const execTool = intent.execution.tool;
       const execParams = { ...(intent.execution.params || {}) };
+      if (execTool === "query_objects" && !execParams.session_id && state.activeSessionId) {
+        execParams.session_id = state.activeSessionId;
+      }
       const isCompleteOp =
         execTool === "work_items" && (execParams.op === "complete" || execParams.op === "sandbox_simulate_complete");
       const isRejectOp =
@@ -1153,7 +1188,7 @@ export function createM0CardController({ root, doc, bridge }) {
           el(
             "div",
             "oo-form-head",
-            isRejectOp ? "填写驳回/拒单原因" : rProps.length > 0 ? "填写处理回执表单" : "填写完成说明（可选）"
+            isRejectOp ? "填写退单原因" : rProps.length > 0 ? "填写处理回执表单" : "填写完成说明（可选）"
           )
         );
         const structCtrls = new Map();
@@ -1243,13 +1278,13 @@ export function createM0CardController({ root, doc, bridge }) {
         const noteField = el("div", "oo-field oo-field-wide");
         noteField.style.marginTop = "6px";
         noteField.appendChild(
-          el("label", "oo-label", isRejectOp ? "驳回 / 拒单原因 *" : rProps.length > 0 ? "补充备注（可选）" : "处理说明")
+          el("label", "oo-label", isRejectOp ? "退单原因 *" : rProps.length > 0 ? "补充备注（可选）" : "处理说明")
         );
         const inp = el("input", "oo-input");
         inp.type = "text";
         inp.style.width = "100%";
         inp.placeholder = isRejectOp
-          ? "请输入驳回或拒单原因（必填）"
+          ? "请输入退单原因（必填）"
           : rProps.length > 0
             ? "如有其他补充情况可在此填写（可选）"
             : "请输入处理结论或完成说明";
@@ -1265,7 +1300,7 @@ export function createM0CardController({ root, doc, bridge }) {
         const okBtn = el(
           "button",
           isRejectOp ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary",
-          isRejectOp ? "确认驳回" : "确认完成"
+          isRejectOp ? "确认退回" : "确认完成"
         );
         okBtn.type = "submit";
         const cancelBtn = el("button", "oo-btn", "取消");
@@ -1279,7 +1314,7 @@ export function createM0CardController({ root, doc, bridge }) {
           errLine.style.display = "none";
           const note = String(inp.value || "").trim();
           if (isRejectOp && !note) {
-            errLine.textContent = "请填写驳回原因";
+            errLine.textContent = "请填写退单原因";
             errLine.style.display = "";
             return;
           }
@@ -1390,9 +1425,9 @@ export function createM0CardController({ root, doc, bridge }) {
     const fieldLabels = p.field_labels && typeof p.field_labels === "object" ? p.field_labels : {};
     const isPublicPortal = Boolean((card.actor && card.actor.role === "__public__") || role.public);
 
-    // 0. 岗位操作指引置顶简报（首屏醒目可见摘要，点击可展开完整细则）
+    // 0. 岗位操作指引置顶简报（首屏醒目可见摘要，点击可展开完整细则；公开自助服务页向外部访客隐藏内部员工指引）
     const sops = Array.isArray(role.sops) ? role.sops : [];
-    if (sops.length > 0) {
+    if (!isPublicPortal && sops.length > 0) {
       const sopWrap = el("div", "oo-sop-banner");
       const sopHead = el("div", "oo-sop-head");
       const firstSop = sops[0] || {};
@@ -1423,6 +1458,12 @@ export function createM0CardController({ root, doc, bridge }) {
       });
       sopWrap.append(sopHead, sopBody);
       body.appendChild(sopWrap);
+    }
+
+    // 0b. 公开门户对外对话柜台入口 (RFC-0012)
+    if (isPublicPortal) {
+      const portalChatSec = renderPublicRoleCounterSection(el, role, sid, counterChatCbs);
+      if (portalChatSec) body.appendChild(portalChatSec);
     }
 
     // 1. 常用快捷办理（置顶首屏，统一表单交互）
@@ -1495,7 +1536,8 @@ export function createM0CardController({ root, doc, bridge }) {
       for (const op of wOps) {
         const label = formatActionLabel(op.name, op.description);
         const reqConf = Boolean(op.requires_confirm);
-        const btn = el("button", reqConf ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", reqConf ? `⚠ ${label}` : `⚡ ${label}`);
+        const isDanger = op.style !== undefined ? op.style === "danger" : reqConf;
+        const btn = el("button", isDanger ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", isDanger ? `⚠ ${label}` : `⚡ ${label}`);
         btn.type = "button";
         btn.title = op.description ? `${op.description}（${op.name}）` : op.name;
         btn.addEventListener("click", () => openShortcutForm(op.name, label, false, op.input_schema, op.description, reqConf));
@@ -1638,86 +1680,8 @@ export function createM0CardController({ root, doc, bridge }) {
 
     // 3. 收到协作回执 & 待办收件箱（对外公开服务台不显示内部待办箱）
     if (!isPublicPortal) {
-      const allReplies = Array.isArray(p.replies) ? p.replies : [];
-      const replies = allReplies.filter((rwi) => !state.dismissedReplies.has(rwi.item_id));
-      if (replies.length > 0) {
-        body.appendChild(el("div", "oo-sec-title", `收到协作回执（${replies.length}）`));
-        for (const rwi of replies) {
-          const box = el("div", "oo-item");
-          const top = el("div", "oo-item-top");
-          top.appendChild(el("span", "oo-badge oo-badge-role", rwi.item_id || "回执"));
-          const stCls = rwi.status === "REJECTED" ? "oo-badge oo-badge-danger" : "oo-badge oo-badge-ok";
-          top.appendChild(el("span", stCls, formatStatus(rwi.status || "COMPLETED")));
-          const tgtLabel = rwi.to_target_label || formatRoleLabel(rwi.to_target, roleLabels);
-          if (tgtLabel) top.appendChild(el("span", "", `回报方：${tgtLabel}`));
-          if (rwi.claimed_by) top.appendChild(el("span", "oo-badge", `经办人：${rwi.claimed_by_label || rwi.claimed_by}`));
-          box.appendChild(top);
-          if (rwi.summary) box.appendChild(el("div", "", rwi.summary));
-          const rpVals = rwi.result_payload && typeof rwi.result_payload === "object"
-            ? Object.values(rwi.result_payload).map((v) => String(v ?? "").trim())
-            : [];
-          const dupRes = rwi.resolution && rpVals.includes(String(rwi.resolution).trim());
-          if (rwi.resolution && !dupRes) box.appendChild(el("div", "oo-kv", `回执结论：${rwi.resolution}`));
-          if (rwi.result_payload && Object.keys(rwi.result_payload).length > 0) {
-            const rfLabels = rwi.result_field_labels && typeof rwi.result_field_labels === "object" ? rwi.result_field_labels : {};
-            const rpKv = el("div", "oo-kv");
-            for (const [k, v] of Object.entries(rwi.result_payload)) {
-              if (v === null || v === undefined || v === "") continue;
-              const kLbl = formatFieldLabel(k, rfLabels[k] || "", fieldLabels);
-              const vStr = typeof v === "object" ? JSON.stringify(v) : formatValue(v, k);
-              rpKv.appendChild(el("span", "oo-badge", `${kLbl}：${vStr}`));
-            }
-            if (rpKv.children.length > 0) box.appendChild(rpKv);
-          }
-          const bar = el("div", "oo-actions");
-          if (Array.isArray(rwi.actions)) {
-            for (const act of rwi.actions) bar.appendChild(renderWorkItemAction(act, box));
-          }
-          const ackBtn = el("button", "oo-btn", "✓ 已知悉");
-          ackBtn.type = "button";
-          ackBtn.addEventListener("click", () => {
-            if (rwi.item_id) state.dismissedReplies.add(rwi.item_id);
-            render();
-          });
-          bar.appendChild(ackBtn);
-          box.appendChild(bar);
-          body.appendChild(box);
-        }
-      }
-
-      const items = Array.isArray(inbox.items) ? inbox.items : [];
-      if (items.length > 0) {
-        body.appendChild(
-          el(
-            "div",
-            "oo-sec-title",
-            `协作待办收件箱（待处理 ${inbox.open_count ?? 0} · 处理中 ${inbox.in_progress_count ?? 0}）`
-          )
-        );
-        for (const wi of items) {
-          const box = el("div", "oo-item");
-          const top = el("div", "oo-item-top");
-          top.appendChild(el("span", "oo-badge oo-badge-role", wi.item_id || "协作待办"));
-          const stCls = wi.status === "IN_PROGRESS" ? "oo-badge oo-badge-warn" : "oo-badge";
-          top.appendChild(el("span", stCls, formatStatus(wi.status || "OPEN")));
-          const fromDisp = wi.from_role_label || formatRoleLabel(wi.from_role, roleLabels);
-          if (fromDisp) top.appendChild(el("span", "", `发起方：${fromDisp}`));
-          if (wi.assignee_actor_id) top.appendChild(el("span", "oo-badge", `指定：${wi.assignee_label || wi.assignee_actor_id}`));
-          if (wi.claimed_by) top.appendChild(el("span", "oo-badge oo-badge-warn", `经办人：${wi.claimed_by_label || wi.claimed_by}`));
-          if (wi.operation) top.appendChild(el("span", "oo-badge", formatStatus(wi.operation)));
-          box.appendChild(top);
-          if (wi.summary) box.appendChild(el("div", "", wi.summary));
-          if (Array.isArray(wi.actions) && wi.actions.length > 0) {
-            const bar = el("div", "oo-actions");
-            for (const act of wi.actions) bar.appendChild(renderWorkItemAction(act, box, wi.result_schema || null));
-            box.appendChild(bar);
-          }
-          body.appendChild(box);
-        }
-      } else {
-        body.appendChild(el("div", "oo-sec-title", "协作待办收件箱"));
-        body.appendChild(el("div", "oo-kv", "暂无跨岗位指派待办"));
-      }
+      renderRoleRepliesSection(el, body, card, state, { renderWorkItemAction, render });
+      renderRoleInboxSection(el, body, card, { renderWorkItemAction, showEmpty: true });
     }
   }
 
@@ -1832,7 +1796,7 @@ export function createM0CardController({ root, doc, bridge }) {
         const box = el("div", "oo-item");
         const top = el("div", "oo-item-top");
         top.appendChild(el("span", "oo-badge oo-badge-mailbox", h.item_id || "历史任务"));
-        const stCls = h.status === "REJECTED" ? "oo-badge oo-badge-danger" : "oo-badge oo-badge-ok";
+        const stCls = h.status === "REJECTED" ? "oo-badge oo-badge-danger" : h.status === "CANCELLED" ? "oo-badge" : "oo-badge oo-badge-ok";
         top.appendChild(el("span", stCls, formatStatus(h.status || "COMPLETED")));
         const fromDisp = h.from_role_label || formatRoleLabel(h.from_role, roleLabels);
         if (fromDisp) top.appendChild(el("span", "", `派单方：${fromDisp}`));
@@ -1842,7 +1806,9 @@ export function createM0CardController({ root, doc, bridge }) {
           ? Object.values(h.result_payload).map((v) => String(v ?? "").trim())
           : [];
         const dupHRes = h.resolution && hRpVals.includes(String(h.resolution).trim());
-        if (h.resolution && !dupHRes) box.appendChild(el("div", "oo-kv", `我的回执：${h.resolution}`));
+        if (h.resolution && !dupHRes) {
+          box.appendChild(el("div", "oo-kv", `${h.status === "CANCELLED" ? "取消原因" : "我的回执"}：${h.resolution}`));
+        }
         renderPayloadKv(box, h.result_payload, h.result_field_labels);
         histPane.appendChild(box);
       }
@@ -1878,10 +1844,13 @@ export function createM0CardController({ root, doc, bridge }) {
         const rail = el("div", "oo-fsm");
         const nextSet = new Set(p.fsm.legal_next || []);
         for (const st of Object.keys(p.fsm.transitions)) {
+          const outEdges = Array.isArray(p.fsm.transitions[st]) ? p.fsm.transitions[st] : [];
+          const isTerm = outEdges.length === 0;
+          const isNegTerm = isTerm && /^(cancelled|canceled|rejected|revoked|terminated|resigned|laid_off|void|voided|refunded|deleted|disabled|aborted|failed)$/i.test(st);
           let cls = "oo-fsm-st";
           if (st === p.fsm.current) cls += " oo-fsm-cur";
-          else if (nextSet.has(st)) cls += " oo-fsm-next";
-          const suffix = st === p.fsm.current ? " ●" : nextSet.has(st) ? " →" : "";
+          else if (nextSet.has(st) && !isNegTerm) cls += " oo-fsm-next";
+          const suffix = st === p.fsm.current ? " ●" : nextSet.has(st) && !isTerm ? " →" : "";
           const badge = el("span", cls, formatStatus(st, p.state_labels) + suffix);
           badge.title = st;
           rail.appendChild(badge);
@@ -1958,7 +1927,17 @@ export function createM0CardController({ root, doc, bridge }) {
         if (f.rls) kRow.appendChild(el("span", "oo-badge", "数据范围"));
         if (f.ref_target) {
           const refDisp = f.ref_target_label || formatEntityLabel(f.ref_target, entLabels);
-          kRow.appendChild(el("span", "oo-badge", `关联 ${refDisp}`));
+          const followIntent = !f.masked && f.value !== null && f.value !== undefined && String(f.value) !== ""
+            ? (Array.isArray(card.interactions) ? card.interactions : []).find((it) => it && it.id === `follow_${f.name}_${f.value}`)
+            : null;
+          if (followIntent && followIntent.execution) {
+            const refBtn = el("button", "oo-badge oo-ref-link", `关联 ${refDisp} ↗`);
+            refBtn.type = "button";
+            refBtn.addEventListener("click", () => invokeServerTool(followIntent.execution.tool, followIntent.execution.params || {}, `正在打开关联 ${refDisp}...`));
+            kRow.appendChild(refBtn);
+          } else {
+            kRow.appendChild(el("span", "oo-badge", `关联 ${refDisp}`));
+          }
         }
         kv.appendChild(kRow);
         const entStatusVal =
@@ -2021,7 +2000,7 @@ export function createM0CardController({ root, doc, bridge }) {
                 sessionId: sid, targetName: a.action, displayLabel: label, readonly: false,
                 inputSchema: a.input_schema, initialParams: { ...suggested, ...prefill },
                 lockedFields: { ...rlsLocks, ...prefill }, description: a.description,
-                requiresConfirm: needsConfirm, mode: card.mode || "live", onClose: () => clearNode(entFormHost),
+                requiresConfirm: needsConfirm, actionStyle: a.style || null, mode: card.mode || "live", onClose: () => clearNode(entFormHost),
               });
               entFormHost.appendChild(fEl);
               if (typeof fEl.scrollIntoView === "function") fEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -2062,7 +2041,7 @@ export function createM0CardController({ root, doc, bridge }) {
             tabPanel.appendChild(el("div", "oo-kv", `暂无关联的 ${tDispName} 记录`));
             return;
           }
-          const tbl = el("table", "oo-table");
+          const tbl = el("table", "oo-table oo-table-related");
           const thead = documentRef.createElement("thead");
           const trH = documentRef.createElement("tr");
           for (const c of tCols) {
@@ -2107,11 +2086,11 @@ export function createM0CardController({ root, doc, bridge }) {
                     : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string"
                       ? formatStatus(rawV, tStateLabels)
                       : formatValue(rawV, c.name, c.label || "");
-              const td = el("td", txt.length > 16 ? "oo-cell-wrap" : "");
+              const td = el("td", txt.length > 12 ? "oo-cell-wrap" : "");
               const pillCls = !mappedRef ? semanticPillClass(c.name, rawV) : "";
               if (pillCls) td.appendChild(el("span", pillCls, txt));
               else td.textContent = txt;
-              if (txt.length > 16) td.title = txt;
+              if (txt.length > 12) td.title = txt;
               tr.appendChild(td);
             }
             tbody.appendChild(tr);
@@ -2250,11 +2229,15 @@ export function createM0CardController({ root, doc, bridge }) {
       rows,
       pkFieldInit
     );
+    const createBar = renderEntityTableCreateButtons(el, p.create_actions, sid, { invokeServerTool, executeWriteAction });
+    if (createBar) body.appendChild(createBar);
+    const rowActionsMap = p.row_actions && typeof p.row_actions === "object" ? p.row_actions : {};
+    const hasRowActions = Object.values(rowActionsMap).some((arr) => Array.isArray(arr) && arr.length > 0);
     if (rows.length === 0) {
       body.appendChild(el("div", "oo-kv", "暂无匹配记录"));
       return;
     }
-    const tbl = el("table", "oo-table");
+    const tbl = el("table", cols.length <= 10 ? "oo-table oo-table-entity oo-table-compact" : "oo-table oo-table-entity");
     const thead = documentRef.createElement("thead");
     const trH = documentRef.createElement("tr");
     const activeSort = curOrderBy[0] || "";
@@ -2279,6 +2262,7 @@ export function createM0CardController({ root, doc, bridge }) {
       }
       trH.appendChild(th);
     }
+    if (hasRowActions) trH.appendChild(el("th", "oo-wb-act-col", "操作"));
     thead.appendChild(trH);
     tbl.appendChild(thead);
 
@@ -2331,12 +2315,21 @@ export function createM0CardController({ root, doc, bridge }) {
         if (txt.length > 16) td.title = txt;
         tr.appendChild(td);
       }
+      if (hasRowActions) {
+        const pkStr = pkField && r[pkField] !== undefined && r[pkField] !== null ? String(r[pkField]) : "";
+        const actTd = el("td", "oo-wb-act-cell");
+        if (pkStr && Array.isArray(rowActionsMap[pkStr]) && rowActionsMap[pkStr].length > 0) {
+          actTd.appendChild(renderRowActionButtons(el, rowActionsMap[pkStr], pkStr, sid, { invokeServerTool, executeWriteAction }));
+        }
+        tr.appendChild(actTd);
+      }
       tbody.appendChild(tr);
     }
     tbl.appendChild(tbody);
     const tblWrap = el("div", "oo-table-wrap");
     tblWrap.appendChild(tbl);
     body.appendChild(tblWrap);
+    attachTableScrollCue(el, tblWrap);
 
     if (entityName && (curOffset > 0 || p.has_more)) {
       const pager = el("div", "oo-actions");
@@ -2383,6 +2376,7 @@ export function createM0CardController({ root, doc, bridge }) {
     const displayLabel = formatActionLabel(targetName, targetInfo.description);
     const isReadonly = Boolean(targetInfo.readonly || phase === "readonly_result");
     const reqConfirm = Boolean(p.requires_confirm || targetInfo.requires_confirm);
+    const actStyle = targetInfo.style === "primary" || targetInfo.style === "danger" ? targetInfo.style : null;
     const svcStateLabels = p.state_labels && typeof p.state_labels === "object" ? p.state_labels : null;
     const rlsLocks =
       card.actor && card.actor.rls_tags && typeof card.actor.rls_tags === "object" ? card.actor.rls_tags : {};
@@ -2399,6 +2393,7 @@ export function createM0CardController({ root, doc, bridge }) {
           lockedFields: rlsLocks,
           description: targetInfo.description || "",
           requiresConfirm: reqConfirm,
+          actionStyle: actStyle,
           mode: card.mode || "live",
         })
       );
@@ -2422,6 +2417,7 @@ export function createM0CardController({ root, doc, bridge }) {
           lockedFields: rlsLocks,
           description: targetInfo.description || "",
           requiresConfirm: reqConfirm,
+          actionStyle: actStyle,
           mode: card.mode || "live",
         })
       );
@@ -2524,6 +2520,7 @@ export function createM0CardController({ root, doc, bridge }) {
     }
 
     if (p.return_value !== null && p.return_value !== undefined) {
+      const retStart = body.children.length;
       body.appendChild(
         el(
           "div",
@@ -2613,7 +2610,7 @@ export function createM0CardController({ root, doc, bridge }) {
           const secLbl = retFieldLabels[tk] || formatFieldLabel(tk);
           body.appendChild(el("div", "oo-sec-title", `${secLbl}（${rows.length} 条）`));
           const cols = Array.from(new Set(rows.flatMap((it) => Object.keys(it))));
-          const tbl = el("table", "oo-table");
+          const tbl = el("table", "oo-table oo-table-related");
           const thead = documentRef.createElement("thead");
           const trH = documentRef.createElement("tr");
           for (const ck of cols) {
@@ -2643,25 +2640,30 @@ export function createM0CardController({ root, doc, bridge }) {
       } else {
         body.appendChild(el("div", "oo-kv", formatValue(p.return_value)));
       }
+      for (let i = retStart; i < body.children.length; i += 1) {
+        body.children[i].setAttribute("data-oo-readonly-result", "1");
+      }
     }
 
     if (stagedOutbox.length > 0 && !isPublicSvcCard) {
       const isSandboxCommitted = card.mode === "sandbox" && phase === "committed";
+      const isSandboxPreview = card.mode === "sandbox" && phase === "dry_run_preview";
       if (isSandboxCommitted) {
         body.appendChild(
-          el(
-            "div",
-            "oo-banner",
-            `🧪 沙盘演练模式：已自动熔断 ${stagedOutbox.length} 条外部系统写指令，未向真实外部系统写入任何单据。`
-          )
+          el("div", "oo-banner", `🧪 沙盘演练模式：已自动熔断 ${stagedOutbox.length} 条外部系统写指令，未向真实外部系统写入任何单据。`)
+        );
+      } else if (isSandboxPreview) {
+        body.appendChild(
+          el("div", "oo-banner", `🧪 沙盘演练模式：确认提交后不会向真实外部系统写入，以下 ${stagedOutbox.length} 条外发指令将被自动熔断。`)
         );
       }
-      const obTitle =
-        phase === "dry_run_preview"
-          ? `⚠ 即将外发的外部系统指令（${stagedOutbox.length} 条）`
-          : isSandboxCommitted
-          ? `🧪 已熔断的外部系统指令（${stagedOutbox.length} 条 · 仅沙盘记录）`
-          : `外部系统指令队列（${stagedOutbox.length} 条）`;
+      const obTitle = isSandboxPreview
+        ? `🧪 沙盘预演 · 即将自动熔断的外部指令（${stagedOutbox.length} 条 · 不会外写）`
+        : phase === "dry_run_preview"
+        ? `⚠ 即将外发的外部系统指令（${stagedOutbox.length} 条）`
+        : isSandboxCommitted
+        ? `🧪 已熔断的外部系统指令（${stagedOutbox.length} 条 · 仅沙盘记录）`
+        : `外部系统指令队列（${stagedOutbox.length} 条）`;
       body.appendChild(el("div", "oo-sec-title", obTitle));
       for (const ob of stagedOutbox) {
         const obBox = el("div", "oo-outbox-card");
@@ -2672,12 +2674,8 @@ export function createM0CardController({ root, doc, bridge }) {
         if (opDisp) obHead.appendChild(el("strong", "", opDisp));
         const hasIdemHead = Boolean(ob.idempotency_key || ob.call_id);
         if (hasIdemHead) obHead.appendChild(el("span", "oo-badge", `防重编号：${ob.idempotency_key || ob.call_id}`));
-        if (ob.outbox_result && typeof ob.outbox_result === "object") {
-          const isRejOb = Boolean(ob.outbox_result.rejected || String(ob.outbox_result.outcome || "").startsWith("rejected"));
-          obHead.appendChild(
-            el("span", isRejOb ? "oo-pill oo-pill-err" : "oo-pill oo-pill-ok", isRejOb ? "对端拒收已处理" : "已同步完成")
-          );
-        }
+        const obPill = resolveOutboxStatusPill(ob, isSandboxCommitted);
+        if (obPill) obHead.appendChild(el("span", obPill.cls, obPill.text));
         obBox.appendChild(obHead);
         if (ob.params && typeof ob.params === "object" && Object.keys(ob.params).length > 0) {
           const obParamLabels = ob.param_labels && typeof ob.param_labels === "object" ? ob.param_labels : {};
@@ -2806,9 +2804,10 @@ export function createM0CardController({ root, doc, bridge }) {
       const target = state.history[idx];
       if (!target) return;
       const isStale = (target._ooWriteGen ?? 0) < (state.writeGeneration || 0);
+      const mustRefreshHome = target.card_type === "role" || target.card_type === "mailbox";
       state.history = state.history.slice(0, idx);
       state.banner = null;
-      if (isStale && target.session_id) {
+      if ((isStale || mustRefreshHome) && target.session_id) {
         if (target.card_type === "entity" && target.payload?.view === "detail" && target.payload?.entity_type && target.payload?.primary_key_field && target.payload?.primary_key !== undefined) {
           return invokeServerTool(
             "query_objects",
@@ -2849,31 +2848,37 @@ export function createM0CardController({ root, doc, bridge }) {
     }
 
     const isPublicCard = Boolean(card.actor && card.actor.role === "__public__");
+    const isSituationHome = Boolean(
+      card.card_type === "role" && !isPublicCard && card.payload && card.payload.dashboard && typeof card.payload.dashboard === "object"
+    );
+    const suppressRedundantChrome = Boolean(isSituationHome && !state.hideSessionBar && state.sessions.length > 0);
     const actor = card.actor || {};
     const cardPayload = card.payload || {};
     const cardRoleLabels = cardPayload.role_labels && typeof cardPayload.role_labels === "object" ? cardPayload.role_labels : {};
-    head.appendChild(
-      el("span", `oo-badge oo-badge-${card.card_type}`, isPublicCard ? "自助服务" : CARD_TYPE_LABELS[card.card_type] || card.card_type)
-    );
-    head.appendChild(el("span", "oo-title", card.title || CARD_TYPE_LABELS[card.card_type] || "业务卡片"));
-    if (!isPublicCard && actor.display_name) {
-      head.appendChild(el("span", "oo-actor-chip", `${actor.actor_type === "agent" ? "🤖" : "👤"} ${actor.display_name}`));
-    }
-    if (!isPublicCard) {
+    if (!suppressRedundantChrome) {
       head.appendChild(
-        el(
-          "span",
-          card.mode === "sandbox" ? "oo-badge oo-badge-sandbox" : "oo-badge oo-badge-live",
-          card.mode === "sandbox" ? "沙盘模式" : "正式库"
-        )
+        el("span", `oo-badge oo-badge-${card.card_type}`, isPublicCard ? "自助服务" : CARD_TYPE_LABELS[card.card_type] || card.card_type)
       );
+      head.appendChild(el("span", "oo-title", card.title || CARD_TYPE_LABELS[card.card_type] || "业务卡片"));
+      if (!isPublicCard && actor.display_name) {
+        head.appendChild(el("span", "oo-actor-chip", `${actor.actor_type === "agent" ? "🤖" : "👤"} ${actor.display_name}`));
+      }
+      if (!isPublicCard) {
+        head.appendChild(
+          el(
+            "span",
+            card.mode === "sandbox" ? "oo-badge oo-badge-sandbox" : "oo-badge oo-badge-live",
+            card.mode === "sandbox" ? "沙盘模式" : "正式库"
+          )
+        );
+      }
     }
 
     const btnJson = el("button", "oo-btn oo-btn-subtle", "原始数据");
     btnJson.type = "button";
     btnJson.title = "查看/隐藏原始结构化数据";
     if (!isPublicCard && state.showDebugJson) head.appendChild(btnJson);
-    wrap.appendChild(head);
+    if (!suppressRedundantChrome || head.children.length > 0) wrap.appendChild(head);
 
     // Clickable Breadcrumbs when navigated deeper than home (collapsed cleanly when > 4 ancestors)
     if (state.history.length > 0 && !isPublicCard) {
@@ -2994,7 +2999,7 @@ export function createM0CardController({ root, doc, bridge }) {
       }
       if (subActions.children.length > 0) sub.appendChild(subActions);
     }
-    wrap.appendChild(sub);
+    if (!suppressRedundantChrome || card.mode === "sandbox") wrap.appendChild(sub);
 
     const body = el("div", "oo-body");
     const servicePhase = card.card_type === "service" && card.payload ? card.payload.phase : "";
@@ -3011,14 +3016,19 @@ export function createM0CardController({ root, doc, bridge }) {
         "div",
         servicePhase === "committed" && !cardHasSyncReject ? "oo-confirm-bar oo-confirm-ok" : "oo-confirm-bar"
       );
+      const cardHasSandboxOb = card.mode === "sandbox" && cardOb.length > 0;
       topBar.appendChild(
         el(
           "span",
           "oo-confirm-hint",
           cardHasSyncReject
             ? "对端已明确拒收并完成本地自动冲正/关单，可进入关联单据核对最终账目："
+            : servicePhase === "committed" && cardHasSandboxOb
+            ? "🧪 沙盘演练已提交（外发指令已自动熔断，不会写入真实外部系统），可进入关联单据核对沙盘状态："
             : servicePhase === "committed"
             ? "操作已提交生效，可直接进入关联单据继续下一步："
+            : cardHasSandboxOb
+            ? "🧪 沙盘演练模式：确认后不会向真实外部系统写入，外部指令将被自动熔断："
             : "核对下方变动无误后请点击确认："
         )
       );
@@ -3030,8 +3040,21 @@ export function createM0CardController({ root, doc, bridge }) {
       body.appendChild(topBar);
     }
 
-    if (card.card_type === "role") renderRolePayload(body, card);
-    else if (card.card_type === "mailbox") renderMailboxPayload(body, card);
+    if (card.card_type === "role") {
+      if (isSituationHome) {
+        body.appendChild(
+          renderSituationHome(el, card, state, {
+            invokeServerTool,
+            executeWriteAction,
+            render,
+            renderInboxSection: (hostEl, c) => renderRoleInboxSection(el, hostEl, c, { renderWorkItemAction, showEmpty: true }),
+            renderRepliesSection: (hostEl, c) => renderRoleRepliesSection(el, hostEl, c, state, { renderWorkItemAction, render }),
+          })
+        );
+      } else {
+        renderRolePayload(body, card);
+      }
+    } else if (card.card_type === "mailbox") renderMailboxPayload(body, card);
     else if (card.card_type === "entity") renderEntityPayload(body, card);
     else if (card.card_type === "service") renderServicePayload(body, card);
 
@@ -3071,6 +3094,7 @@ export function createM0CardController({ root, doc, bridge }) {
     return wrap;
   }
 
+  const counterChatCbs = createCounterChatCallbacks({ state, bridge, extractToolPayload, render: () => render() });
   const societyCbs = createSocietyCallbacks({
     state,
     bridge,
@@ -3079,6 +3103,7 @@ export function createM0CardController({ root, doc, bridge }) {
     render: () => render(),
   });
   societyCbs.onLocalRender = () => render();
+  societyCbs.onOpenCounterChat = (opts) => counterChatCbs.openCounterChat(opts);
 
   function render() {
     clearNode(root);
@@ -3087,70 +3112,47 @@ export function createM0CardController({ root, doc, bridge }) {
     const isPublicActive = Boolean(
       state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__"
     );
-    const hasInternalDemoSession = state.sessions.some((s) => s && s.surface !== "public");
-    const allowPublicSwitcher = state.switcherMode !== "production" && hasInternalDemoSession;
-    if (state.sessions.length > 0 && (!isPublicActive || allowPublicSwitcher) && !state.hideSessionBar) {
+    const { activeSid: activeSidForDash, entry: activeDashEntry } = syncDashboardCache(state, isPublicActive);
+    const allowPublicSwitcher = state.switcherMode !== "production" && Boolean(state.societyOverview);
+    if (state.sessions.length > 0 && state.currentCard && (!isPublicActive || allowPublicSwitcher) && !state.hideSessionBar) {
       const swCbs = createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render });
-      const loadBindings = async () => {
-        if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function") return;
-        state._bindingsLoading = true;
-        state._bindingsError = "";
-        render();
-        try {
-          const res = extractToolPayload(
-            await bridge.callServerTool({
-              name: "world_ops",
-              arguments: { session_id: state.activeSessionId, op: "list_bindings", include_disabled: true, ui_initiated: true },
-            })
-          );
-          state._bindingsLoading = false;
-          if (res.error) state._bindingsError = res.error.message || "无法读取绑定清单";
-          else state._bindingsData = res.data || { bindings: [] };
-        } catch (err) {
-          state._bindingsLoading = false;
-          state._bindingsError = (err && err.message) || "无法读取绑定清单";
-        }
-        render();
-      };
-      const mutateBinding = async (opName, b) => {
-        if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function") return;
-        const res = extractToolPayload(
-          await bridge.callServerTool({
-            name: "world_ops",
-            arguments: { session_id: state.activeSessionId, op: opName, binding_id: b.binding_id, ui_initiated: true },
-          })
-        );
-        if (res.error) {
-          state._bindingsError = res.error.message || "绑定操作未通过";
-          render();
-          return;
-        }
-        await loadBindings();
-      };
+      const bindCbs = createBindingsCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render });
       shell.appendChild(
         renderIdentitySwitcher(el, clearNode, state, {
           formatActorRole,
           ...swCbs,
           onToggleBindings: () => {
             state._bindingsOpen = !state._bindingsOpen;
-            if (state._bindingsOpen) { state._societyOpen = false; loadBindings(); }
-            else render();
+            if (state._bindingsOpen) { state._societyOpen = false; state._sopDrawerOpen = false; bindCbs.loadBindings(); }
+            else bindCbs.closeBindings();
           },
           onToggleSociety: () => {
-            state._societyOpen = !state._societyOpen;
-            if (state._societyOpen) { state._bindingsOpen = false; state.banner = null; societyCbs.loadSociety(); }
+            const wasChat = counterChatCbs.ensureChat().open;
+            counterChatCbs.ensureChat().open = false;
+            state._societyOpen = wasChat ? true : !state._societyOpen;
+            if (state._societyOpen) { state._bindingsOpen = false; state._sopDrawerOpen = false; counterChatCbs.ensureQueue().open = false; state.banner = null; societyCbs.loadSociety(); }
             else render();
+          },
+          onToggleStaffQueue: () => counterChatCbs.toggleStaffQueue(),
+          onCloseCounterChat: () => { counterChatCbs.closeCounterChat(); if (state._societyOpen) societyCbs.loadSociety(); },
+          onToggleSop: () => { state._sopDrawerOpen = !state._sopDrawerOpen; render(); },
+          onRefreshActive: () => {
+            if (!activeSidForDash) return;
+            state._wbSubView = "home";
+            invokeServerTool("get_role_handbook", { session_id: activeSidForDash }, "正在刷新工作台...", { replaceTop: true });
           },
         })
       );
+      if (state._sopDrawerOpen) shell.appendChild(renderSopDrawer(el, state, { onClose: () => { state._sopDrawerOpen = false; render(); } }));
+      if (counterChatCbs.ensureQueue().open) shell.appendChild(renderStaffReceptionDrawer(el, state, counterChatCbs));
       if (state._bindingsOpen) {
         shell.appendChild(
           renderBindingsPanel(el, state, {
-            onRefresh: loadBindings,
-            onSuspend: (b) => mutateBinding("suspend_binding", b),
-            onRevoke: (b) => mutateBinding("revoke_binding", b),
-            onAccept: (b) => mutateBinding("accept_binding", b),
-            onClose: () => { state._bindingsOpen = false; render(); },
+            onRefresh: bindCbs.loadBindings,
+            onSuspend: (b) => bindCbs.mutateBinding("suspend_binding", b),
+            onRevoke: (b) => bindCbs.mutateBinding("revoke_binding", b),
+            onAccept: (b) => bindCbs.mutateBinding("accept_binding", b),
+            onClose: bindCbs.closeBindings,
           })
         );
       }
@@ -3163,14 +3165,22 @@ export function createM0CardController({ root, doc, bridge }) {
     shell.appendChild(bannerHost);
     refreshBannerBar();
 
-    if (state._societyOpen && state.switcherMode !== "production") {
+    if (counterChatCbs.ensureChat().open) {
+      shell.appendChild(renderCounterChatPanel(el, state, counterChatCbs));
+    } else if (state._societyOpen && state.switcherMode !== "production") {
       shell.appendChild(
-        renderSocietyPanel(el, state, societyCbs, {
-          onClose: () => { state._societyOpen = false; render(); },
-        })
+        renderSocietyPanel(el, state, societyCbs, state.currentCard ? { onClose: () => { state._societyOpen = false; render(); } } : {})
       );
     } else if (state.currentCard) {
-      shell.appendChild(renderCard(state.currentCard));
+      shell.appendChild(
+        mountSituationLayout(el, state, {
+          activeSid: activeSidForDash,
+          dashEntry: activeDashEntry,
+          cardEl: renderCard(state.currentCard),
+          invokeServerTool,
+          render,
+        })
+      );
     } else if (state.societyOverview && state.switcherMode !== "production") {
       shell.appendChild(renderSocietyPanel(el, state, societyCbs));
     } else if (state.rawFallback) {
@@ -3210,7 +3220,8 @@ export function createM0CardController({ root, doc, bridge }) {
     if (parsed.sessions) state.sessions = parsed.sessions;
     if (parsed.data && parsed.data.switcher_mode) state.switcherMode = parsed.data.switcher_mode;
     if (parsed.data && parsed.data.roster !== undefined) state.identityRoster = parsed.data.roster;
-    if (parsed.data && parsed.data.society) state.societyOverview = parsed.data.society;
+    if (parsed.data && parsed.data.society !== undefined) state.societyOverview = parsed.data.society;
+    ingestRoleDashboardMeta(state, parsed);
     if (parsed.card) {
       state._societyOpen = false;
       state.rawFallback = null;
@@ -3235,9 +3246,15 @@ export function createM0CardController({ root, doc, bridge }) {
     }
     if (parsed.sessions) {
       state.currentCard = null;
+      state.activeSessionId = null;
       state.rawFallback = null;
-      if (parsed.sessions.length === 0 && state.societyOverview && state.switcherMode !== "production") {
+      if (state.societyOverview && state.switcherMode !== "production") {
         state._societyOpen = true;
+        state._bindingsOpen = false;
+        state._sopDrawerOpen = false;
+        counterChatCbs.ensureChat().open = false;
+        counterChatCbs.ensureQueue().open = false;
+        state.banner = null;
       }
       render();
       return;

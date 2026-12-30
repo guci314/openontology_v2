@@ -33,6 +33,56 @@ const STATUS_LABELS = {
   revoked: { text: "已解除", cls: "oo-pill oo-pill-err" },
 };
 
+export function createBindingsCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render }) {
+  const loadBindings = async () => {
+    if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function") return;
+    state._bindingsLoading = true;
+    state._bindingsError = "";
+    render();
+    try {
+      const res = extractToolPayload(
+        await bridge.callServerTool({
+          name: "world_ops",
+          arguments: { session_id: state.activeSessionId, op: "list_bindings", include_disabled: true, ui_initiated: true },
+        })
+      );
+      state._bindingsLoading = false;
+      if (res.error) state._bindingsError = res.error.message || "无法读取绑定清单";
+      else state._bindingsData = res.data || { bindings: [] };
+    } catch (err) {
+      state._bindingsLoading = false;
+      state._bindingsError = (err && err.message) || "无法读取绑定清单";
+    }
+    render();
+  };
+  const mutateBinding = async (opName, b) => {
+    if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function") return;
+    const res = extractToolPayload(
+      await bridge.callServerTool({
+        name: "world_ops",
+        arguments: { session_id: state.activeSessionId, op: opName, binding_id: b.binding_id, ui_initiated: true },
+      })
+    );
+    if (res.error) {
+      state._bindingsError = res.error.message || "绑定操作未通过";
+      render();
+      return;
+    }
+    state.writeGeneration = (state.writeGeneration || 0) + 1;
+    state._bindingsDirty = true;
+    await loadBindings();
+  };
+  const closeBindings = () => {
+    state._bindingsOpen = false;
+    if (state._bindingsDirty && state.activeSessionId && state.currentCard && state.currentCard.card_type === "role") {
+      state._bindingsDirty = false;
+      return invokeServerTool("get_role_handbook", { session_id: state.activeSessionId }, "正在刷新岗位工作台...", { replaceTop: true });
+    }
+    render();
+  };
+  return { loadBindings, mutateBinding, closeBindings };
+}
+
 export function renderBindingsPanel(el, state, { onRefresh, onSuspend, onRevoke, onAccept, onClose }) {
   const wrap = el("div", "oo-bindings-drawer");
   wrap.setAttribute("data-oo-bindings-panel", "1");

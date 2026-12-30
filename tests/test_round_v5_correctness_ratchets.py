@@ -184,6 +184,18 @@ class OrderService(Service):
         tx.add(LabOrder(order_id=oid, client=c.client_id, inst=i.inst_id, region_tag=i.region_tag, status="submitted"))
         return oid
 
+@mod_b.service
+class PublicBookingPortalService(Service):
+    """对外自助预约门户服务（public Service，入参纯字符串零内部实体引用泄露）"""
+    public = True
+    @op(roles=("PortalRole", "CoordRole", "admin"), description="自助提交仪器预约")
+    def submit_public_order(self, tx: TxContext, client: str, inst: str) -> str:
+        c = tx.require(LabClient, client)
+        i = tx.require(LabInst, inst)
+        oid = tx.generate_id(LabOrder)
+        tx.add(LabOrder(order_id=oid, client=c.client_id, inst=i.inst_id, region_tag=i.region_tag, status="submitted"))
+        return oid
+
 @mod_b.role(public=True, label="客户预约窗口")
 class PortalRole(Role):
     """外部客户预约窗口"""
@@ -293,7 +305,9 @@ def build_runtime(*, db_url: str | None = None, adapter_state_dir: str | Path | 
             pub_sid = pub_res["session_id"]
             pub_write_names = [w["name"] for w in pub_res["card"]["payload"]["shortcuts"]["write_ops"]]
             assert "PayCbService.on_paid" not in pub_write_names, f"@webhook leaked into public write_ops: {pub_write_names}"
-            assert "OrderService.submit_order" in pub_write_names
+            assert "PublicBookingPortalService.submit_public_order" in pub_write_names
+            # RFC-0012 Decision 1: private OrderService is NOT flattened onto surface='public' via PortalRole!
+            assert "OrderService.submit_order" not in pub_write_names
 
             with pytest.raises(Exception) as exc_wh_dry:
                 mgr.call(pub_sid, "dry_run_action", {"action": "PayCbService.on_paid", "params": {"event_id": "E1", "order_id": "ORD-1"}})
@@ -311,14 +325,14 @@ def build_runtime(*, db_url: str | None = None, adapter_state_dir: str | Path | 
             assert ret_choices.get("category", {}).get("cryo_em") == "冷冻电镜"
             assert ret_choices.get("calibration_status", {}).get("calibrated") == "已校准"
 
-            # Public write action (OrderService.submit_order) on unscoped surface='public' MUST resolve
+            # Public write action (PublicBookingPortalService.submit_public_order) on unscoped surface='public' MUST resolve
             # RLS-tagged Client & Inst cleanly and create a new order!
-            pub_sub = mgr.call(pub_sid, "invoke_action", {"action": "OrderService.submit_order", "params": {"client": "C-1", "inst": "I-1"}})
+            pub_sub = mgr.call(pub_sid, "invoke_action", {"action": "PublicBookingPortalService.submit_public_order", "params": {"client": "C-1", "inst": "I-1"}})
             assert str(pub_sub["result"]["return_value"]).startswith("ORD-")
 
             # Public NOT_FOUND error must be localized in Chinese without telling anonymous guests "请先创建"
             with pytest.raises(Exception) as exc_pub_nf:
-                mgr.call(pub_sid, "dry_run_action", {"action": "OrderService.submit_order", "params": {"client": "NO-SUCH", "inst": "I-1"}})
+                mgr.call(pub_sid, "dry_run_action", {"action": "PublicBookingPortalService.submit_public_order", "params": {"client": "NO-SUCH", "inst": "I-1"}})
             assert "未找到编号为「NO-SUCH」的科研客户" in str(exc_pub_nf.value)
             assert "请先创建" not in str(exc_pub_nf.value)
 

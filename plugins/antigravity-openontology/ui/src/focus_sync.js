@@ -146,7 +146,7 @@ export function createFocusSyncManager({ state, bridge, extractToolPayload, onAp
   }
 
   async function pollFocus() {
-    if (polling || !bridge || typeof bridge.callServerTool !== "function") return null;
+    if (polling || state._inFlightRpc > 0 || state.loadingText || state._societyOpen || !bridge || typeof bridge.callServerTool !== "function") return null;
     polling = true;
     try {
       state.focusSeqBySession = state.focusSeqBySession || {};

@@ -36,6 +36,144 @@ const SKILL_ZH = {
   executive: "高管",
 };
 
+const CLEARING_STATUS_ZH = {
+  delivered: { text: "已清算", cls: "oo-pill oo-pill-ok" },
+  pending: { text: "在途待清算", cls: "oo-pill oo-pill-warn" },
+  unknown_outcome: { text: "在途待清算", cls: "oo-pill oo-pill-warn" },
+  definite_reject: { text: "拒收已退回", cls: "oo-pill oo-pill-err" },
+  compensated: { text: "已冲正退回", cls: "oo-pill oo-pill-warn" },
+};
+
+function formatClearingAmount(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const num = Number(s);
+  if (!Number.isFinite(num)) return `¥${s}`;
+  return `¥${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function formatFlowTime(iso) {
+  const s = String(iso || "").trim();
+  if (!s) return "";
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})/);
+  return m ? `${m[1]} ${m[2]}` : s;
+}
+
+const NEGOTIATION_STATUS_ZH = {
+  OPEN: { text: "洽谈中", cls: "oo-pill oo-pill-info" },
+  WAITING_STAFF: { text: "待人工接管", cls: "oo-pill oo-pill-warn" },
+  AGREED: { text: "已达成", cls: "oo-pill oo-pill-ok" },
+  COMPLETED: { text: "已达成", cls: "oo-pill oo-pill-ok" },
+  REJECTED: { text: "已终止", cls: "oo-pill oo-pill-err" },
+  CLOSED: { text: "已完结", cls: "oo-pill" },
+};
+
+function cleanNegotiationPreview(raw) {
+  const s = String(raw || "");
+  if (!s) return "";
+  return s
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((ln) => ln.trim())
+    .filter((ln) => ln && !/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(ln))
+    .map((ln) => ln.replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "").replace(/^[-*+]\s+/, ""))
+    .join(" ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[`*_~]+/g, "")
+    .replace(/\|/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function renderNegotiationThreadsSection(el, threads, onInspectThread) {
+  const list = Array.isArray(threads) ? threads : [];
+  if (list.length === 0) return null;
+  const sec = el("div", "oo-soc-negotiation-sec");
+  sec.setAttribute("data-oo-society-negotiations", "1");
+  sec.appendChild(el("div", "oo-sec-title", `💬 主体间洽谈实录（${list.length}）`));
+  const rowsWrap = el("div", "oo-soc-flow-list");
+  for (const t of list) {
+    const row = el("div", "oo-soc-flow-row oo-soc-neg-row");
+    row.setAttribute("data-oo-negotiation-thread", t.thread_id || "");
+    const main = el("div", "oo-soc-flow-main");
+    const targetLabel = t.public_role_label
+      ? `${t.target_display_name || t.target_world_uri || "-"} · ${t.public_role_label}`
+      : t.target_display_name || t.target_world_uri || "-";
+    const titleLine = el("div", "oo-soc-neg-title-line");
+    titleLine.appendChild(
+      el("span", "oo-soc-flow-route", `${t.caller_display_name || t.caller_world_uri || "-"} ↔ ${targetLabel}`)
+    );
+    if (t.thread_id) {
+      const tidTag = el("span", "oo-thread-id-tag", t.thread_id);
+      tidTag.setAttribute("data-oo-thread-id-badge", t.thread_id);
+      titleLine.appendChild(tidTag);
+    }
+    main.appendChild(titleLine);
+    const cleanPrev = cleanNegotiationPreview(t.last_text_preview);
+    if (cleanPrev) {
+      main.appendChild(el("div", "oo-kv oo-soc-neg-preview", cleanPrev));
+    }
+    const meta = el("div", "oo-soc-flow-meta");
+    meta.appendChild(el("span", "oo-pill", `${Number(t.turn_count || 0)} 轮`));
+    if (Number(t.receipts_count || 0) > 0) {
+      meta.appendChild(el("span", "oo-pill oo-pill-info", `${Number(t.receipts_count)} 份回执`));
+    }
+    const stKey = String(t.status || "OPEN").toUpperCase();
+    const st = NEGOTIATION_STATUS_ZH[stKey] || { text: t.status || "进行中", cls: "oo-pill" };
+    meta.appendChild(el("span", st.cls, st.text));
+    const ts = formatFlowTime(t.updated_at);
+    if (ts) meta.appendChild(el("span", "oo-soc-flow-time", ts));
+    if (typeof onInspectThread === "function") {
+      const btn = el("button", "oo-btn oo-btn-sm", "查看/接管对话");
+      btn.type = "button";
+      btn.setAttribute("data-oo-inspect-negotiation", t.thread_id || "");
+      btn.addEventListener("click", () => onInspectThread(t));
+      meta.appendChild(btn);
+    }
+    row.append(main, meta);
+    rowsWrap.appendChild(row);
+  }
+  sec.appendChild(rowsWrap);
+  return sec;
+}
+
+function renderClearingFlowsSection(el, flows) {
+  const sec = el("div", "oo-soc-clearing-sec");
+  sec.setAttribute("data-oo-society-clearing-flows", "1");
+  const list = Array.isArray(flows) ? flows : [];
+  sec.appendChild(el("div", "oo-sec-title", `💱 跨世界清算与协同流水（${list.length}）`));
+  if (list.length === 0) {
+    sec.appendChild(el("div", "oo-kv", "暂无跨世界清算流水"));
+    return sec;
+  }
+  const rowsWrap = el("div", "oo-soc-flow-list");
+  for (const f of list) {
+    const row = el("div", "oo-soc-flow-row");
+    row.setAttribute("data-oo-clearing-flow", f.message_id || "");
+    const main = el("div", "oo-soc-flow-main");
+    const isMonetary = Boolean(f && f.amount);
+    const leftDisp = isMonetary
+      ? f.payer_display_name || f.from_display_name || f.payer_world_uri || f.from_world_uri || "-"
+      : f.from_display_name || f.from_world_uri || "-";
+    const rightDisp = isMonetary
+      ? f.payee_display_name || f.to_display_name || f.payee_world_uri || f.to_world_uri || "-"
+      : f.to_display_name || f.to_world_uri || "-";
+    main.appendChild(el("span", "oo-soc-flow-route", `${leftDisp} → ${rightDisp}`));
+    const meta = el("div", "oo-soc-flow-meta");
+    if (f.amount) {
+      meta.appendChild(el("span", "oo-soc-flow-amt", formatClearingAmount(f.amount)));
+    }
+    const st = CLEARING_STATUS_ZH[f.status] || { text: f.status || "处理中", cls: "oo-pill" };
+    meta.appendChild(el("span", st.cls, st.text));
+    const ts = formatFlowTime(f.updated_at || f.created_at);
+    if (ts) meta.appendChild(el("span", "oo-soc-flow-time", ts));
+    row.append(main, meta);
+    rowsWrap.appendChild(row);
+  }
+  sec.appendChild(rowsWrap);
+  return sec;
+}
+
 export function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolResult, render }) {
   const ensureUi = () => {
     if (!state._societyUi) {
@@ -48,6 +186,8 @@ export function createSocietyCallbacks({ state, bridge, extractToolPayload, appl
         instanceId: "",
         targetCategory: "",
         lastCreated: null,
+        confirmDeleteId: "",
+        deletingId: "",
       };
     }
     return state._societyUi;
@@ -136,6 +276,7 @@ export function createSocietyCallbacks({ state, bridge, extractToolPayload, appl
         ui.lastCreated = d.world || null;
         ui.displayName = "";
         ui.instanceId = "";
+        ui.targetCategory = "";
         ui.selectedIds = [];
       }
     } catch (err) {
@@ -145,7 +286,7 @@ export function createSocietyCallbacks({ state, bridge, extractToolPayload, appl
     render();
   };
 
-  const openWorld = async ({ instance_id = "", world_uri = "", role = "", actor_id = "" } = {}) => {
+  const openWorld = async ({ instance_id = "", world_uri = "", role = "", actor_id = "", surface = "" } = {}) => {
     if (!bridge || typeof bridge.callServerTool !== "function") return;
     state._societyLoading = true;
     state._societyError = "";
@@ -156,6 +297,7 @@ export function createSocietyCallbacks({ state, bridge, extractToolPayload, appl
       if (world_uri) args.world_uri = world_uri;
       if (role) args.role = role;
       if (actor_id) args.actor_id = actor_id;
+      if (surface) args.surface = surface;
       const rawRes = await bridge.callServerTool({ name: "world_ops", arguments: args });
       const parsed = extractToolPayload(rawRes);
       state._societyLoading = false;
@@ -166,6 +308,8 @@ export function createSocietyCallbacks({ state, bridge, extractToolPayload, appl
       }
       state._societyOpen = false;
       state._bindingsOpen = false;
+      if (state._counterChat) state._counterChat.open = false;
+      if (state._staffQueue) state._staffQueue.open = false;
       state.history = [];
       applyToolResult(rawRes);
     } catch (err) {
@@ -175,10 +319,61 @@ export function createSocietyCallbacks({ state, bridge, extractToolPayload, appl
     }
   };
 
-  return { ensureUi, loadSociety, loadRegistry, instantiateWorld, openWorld };
+  const deleteWorld = async (w) => {
+    if (!bridge || typeof bridge.callServerTool !== "function" || !w || !w.instance_id) return;
+    const ui = ensureUi();
+    ui.deletingId = w.instance_id;
+    state._societyError = "";
+    state._societyNotice = "";
+    render();
+    try {
+      const res = extractToolPayload(
+        await bridge.callServerTool({
+          name: "world_ops",
+          arguments: {
+            op: "delete_society_world",
+            instance_id: w.instance_id,
+            reason: "在虚拟社会总控台主动注销世界实例",
+            ui_initiated: true,
+          },
+        })
+      );
+      ui.deletingId = "";
+      if (res.error) {
+        state._societyError = res.error.message || "删除世界实例失败";
+      } else {
+        const d = res.data || {};
+        ui.confirmDeleteId = "";
+        if (d.society) state.societyOverview = d.society;
+        if (Array.isArray(d.sessions)) {
+          state.sessions = d.sessions;
+          const activeGone =
+            state.activeSessionId && !d.sessions.some((s) => s && s.session_id === state.activeSessionId);
+          if (activeGone) {
+            state.activeSessionId = d.sessions[0] ? d.sessions[0].session_id : null;
+            state.currentCard = null;
+          }
+        }
+        const delInfo = d.deleted || {};
+        const revCnt = Number(delInfo.revoked_count || 0);
+        const revNote = revCnt > 0 ? `，已自动吊销 ${revCnt} 条跨世界绑定` : "";
+        state._societyNotice = `✓ 已永久删除「${delInfo.display_name || w.display_name || w.instance_id}」（编号：${w.instance_id}${revNote}）`;
+      }
+    } catch (err) {
+      ui.deletingId = "";
+      state._societyError = (err && err.message) || "删除世界实例失败";
+    }
+    render();
+  };
+
+  return { ensureUi, loadSociety, loadRegistry, instantiateWorld, openWorld, deleteWorld };
 }
 
-function renderWorldCard(el, w, { icon, openLabel, onOpen }) {
+function renderWorldCard(
+  el,
+  w,
+  { icon, openLabel, onOpen, onOpenPublic, onOpenChat, onRequestDelete, onConfirmDelete, onCancelDelete, isConfirmingDelete = false, isDeleting = false }
+) {
   const card = el("div", "oo-soc-item");
   card.setAttribute("data-oo-society-world", w.instance_id || w.world_uri || "");
 
@@ -214,7 +409,57 @@ function renderWorldCard(el, w, { icon, openLabel, onOpen }) {
   btn.setAttribute("data-oo-open-world", w.instance_id || w.world_uri || "");
   btn.addEventListener("click", () => onOpen && onOpen(w));
   acts.appendChild(btn);
+  if (typeof onOpenChat === "function" && Array.isArray(w.public_roles) && w.public_roles.length > 0) {
+    const firstPr = w.public_roles[0];
+    const chatBtn = el("button", "oo-btn", "💬 联系柜台");
+    chatBtn.type = "button";
+    chatBtn.setAttribute("data-oo-chat-world", w.instance_id || w.world_uri || "");
+    chatBtn.addEventListener("click", () => onOpenChat(w, firstPr));
+    acts.appendChild(chatBtn);
+  }
+  if (typeof onOpenPublic === "function" && Array.isArray(w.public_services) && w.public_services.length > 0) {
+    const pubBtn = el("button", "oo-btn", "🧾 自助服务");
+    pubBtn.type = "button";
+    pubBtn.setAttribute("data-oo-public-world", w.instance_id || w.world_uri || "");
+    pubBtn.addEventListener("click", () => onOpenPublic(w));
+    acts.appendChild(pubBtn);
+  }
+  if (typeof onRequestDelete === "function" && w.instance_id) {
+    const delBtn = el("button", "oo-btn oo-btn-subtle oo-btn-danger-subtle", "🗑 删除");
+    delBtn.type = "button";
+    delBtn.setAttribute("data-oo-delete-world", w.instance_id);
+    delBtn.title = `注销并永久删除「${w.display_name || w.instance_id}」`;
+    delBtn.disabled = Boolean(isDeleting);
+    delBtn.addEventListener("click", () => onRequestDelete(w));
+    acts.appendChild(delBtn);
+  }
   card.appendChild(acts);
+
+  if (isConfirmingDelete && w.instance_id) {
+    const cBox = el("div", "oo-soc-delete-confirm");
+    cBox.setAttribute("data-oo-delete-confirm-box", w.instance_id);
+    cBox.appendChild(
+      el(
+        "div",
+        "oo-soc-delete-msg",
+        `⚠ 确认永久删除「${w.display_name || w.instance_id}」（${w.instance_id}）？将自动吊销该世界的全部跨世界绑定并清空其独立账本，不影响社会中其他世界。`
+      )
+    );
+    const cActs = el("div", "oo-actions oo-actions-inline");
+    const cancelBtn = el("button", "oo-btn oo-btn-sm", "取消");
+    cancelBtn.type = "button";
+    cancelBtn.setAttribute("data-oo-delete-cancel", w.instance_id);
+    cancelBtn.disabled = Boolean(isDeleting);
+    cancelBtn.addEventListener("click", () => onCancelDelete && onCancelDelete(w));
+    const okBtn = el("button", "oo-btn oo-btn-sm oo-btn-danger", isDeleting ? "正在删除..." : "确认永久删除");
+    okBtn.type = "button";
+    okBtn.setAttribute("data-oo-delete-confirm", w.instance_id);
+    okBtn.disabled = Boolean(isDeleting);
+    okBtn.addEventListener("click", () => onConfirmDelete && onConfirmDelete(w));
+    cActs.append(cancelBtn, okBtn);
+    cBox.appendChild(cActs);
+    card.appendChild(cBox);
+  }
   return card;
 }
 
@@ -262,6 +507,29 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
   sub.appendChild(el("span", "oo-pill oo-pill-info", `🔗 生效跨世界绑定 ${counts.active_bindings || 0}`));
   wrap.appendChild(sub);
 
+  // Society-level Macro KPI Strip (derived solely from manifest & federation relay metadata)
+  const macroKpis = Array.isArray(soc.macro_kpis) ? soc.macro_kpis : [];
+  if (macroKpis.length > 0) {
+    const strip = el("div", "oo-wb-kpi-strip oo-soc-macro-strip");
+    strip.setAttribute("data-oo-society-macro-kpis", "1");
+    for (const k of macroKpis) {
+      const isAlert = Boolean(k && k.alert);
+      const kCard = el(
+        "div",
+        "oo-wb-kpi-card oo-wb-kpi-static oo-soc-kpi-card" + (isAlert ? " oo-soc-kpi-alert" : ""),
+        ""
+      );
+      kCard.setAttribute("data-oo-society-kpi", k.label || "");
+      kCard.appendChild(el("div", "oo-wb-kpi-label", k.label || ""));
+      kCard.appendChild(
+        el("div", "oo-wb-kpi-val" + (isAlert ? " oo-soc-kpi-val-alert" : ""), k.formatted_value || k.value || "0")
+      );
+      if (k.subtitle) kCard.appendChild(el("div", "oo-wb-kpi-sub", k.subtitle));
+      strip.appendChild(kCard);
+    }
+    wrap.appendChild(strip);
+  }
+
   // Tabs
   const tabBar = el("div", "oo-soc-tabs");
   const tabs = [
@@ -292,6 +560,25 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
   if (state._societyError) {
     body.appendChild(el("div", "oo-status-banner oo-status-err", `⚠ ${state._societyError}`));
   }
+  if (state._societyNotice) {
+    body.appendChild(el("div", "oo-status-banner oo-status-ok", state._societyNotice));
+  }
+
+  const deleteCardProps = (w) => ({
+    onRequestDelete: (target) => {
+      ui.confirmDeleteId = ui.confirmDeleteId === target.instance_id ? "" : target.instance_id;
+      state._societyError = "";
+      state._societyNotice = "";
+      if (typeof cbs.onLocalRender === "function") cbs.onLocalRender();
+    },
+    onCancelDelete: () => {
+      ui.confirmDeleteId = "";
+      if (typeof cbs.onLocalRender === "function") cbs.onLocalRender();
+    },
+    onConfirmDelete: (target) => cbs.deleteWorld(target),
+    isConfirmingDelete: Boolean(w.instance_id && ui.confirmDeleteId === w.instance_id),
+    isDeleting: Boolean(w.instance_id && ui.deletingId === w.instance_id),
+  });
 
   if (ui.tab === "directory") {
     const indHosts = Array.isArray(soc.individual_hosts) ? soc.individual_hosts : [];
@@ -332,6 +619,7 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
             icon: "🪪",
             openLabel: "进入自然人登记台 →",
             onOpen: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri }),
+            ...deleteCardProps(host),
           })
         );
       }
@@ -363,6 +651,22 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
           })
         );
         acts.appendChild(enterBtn);
+        if (typeof cbs.onOpenCounterChat === "function" && Array.isArray(p.public_roles) && p.public_roles.length > 0) {
+          const pr = p.public_roles[0];
+          const chatBtn = el("button", "oo-btn", "💬 发私聊");
+          chatBtn.type = "button";
+          chatBtn.setAttribute("data-oo-chat-person", p.instance_id || p.world_uri || "");
+          chatBtn.addEventListener("click", () =>
+            cbs.onOpenCounterChat({
+              world_uri: p.world_uri,
+              target_display_name: p.display_name || p.instance_id,
+              public_role: pr.name,
+              public_role_label: pr.label || pr.name,
+              is_private_chat: true,
+            })
+          );
+          acts.appendChild(chatBtn);
+        }
         card.appendChild(acts);
         indGrid.appendChild(card);
       }
@@ -384,6 +688,19 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
               icon: "🏢",
               openLabel: "进入工作台 →",
               onOpen: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri }),
+              onOpenPublic: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri, surface: "public" }),
+              onOpenChat: typeof cbs.onOpenCounterChat === "function"
+                ? (w, pr) =>
+                    cbs.onOpenCounterChat({
+                      instance_id: w.instance_id,
+                      world_uri: w.world_uri,
+                      target_display_name: w.display_name || w.ontology_name || w.instance_id,
+                      public_role: pr.name,
+                      public_role_label: pr.label || pr.name,
+                      is_private_chat: false,
+                    })
+                : null,
+              ...deleteCardProps(e),
             })
           );
         }
@@ -400,11 +717,47 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
               icon: "🏛",
               openLabel: "进入机构工作台 →",
               onOpen: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri }),
+              onOpenPublic: (w) => cbs.openWorld({ instance_id: w.instance_id, world_uri: w.world_uri, surface: "public" }),
+              onOpenChat: typeof cbs.onOpenCounterChat === "function"
+                ? (w, pr) =>
+                    cbs.onOpenCounterChat({
+                      instance_id: w.instance_id,
+                      world_uri: w.world_uri,
+                      target_display_name: w.display_name || w.ontology_name || w.instance_id,
+                      public_role: pr.name,
+                      public_role_label: pr.label || pr.name,
+                      is_private_chat: false,
+                    })
+                : null,
+              ...deleteCardProps(ins),
             })
           );
         }
         body.appendChild(instGrid);
       }
+
+      // 4. Inter-World Natural Language Negotiation Transcripts (when present)
+      const negSec = renderNegotiationThreadsSection(
+        el,
+        soc.negotiation_threads,
+        typeof cbs.onOpenCounterChat === "function"
+          ? (t) =>
+              cbs.onOpenCounterChat({
+                world_uri: t.target_world_uri,
+                target_display_name: t.target_display_name || t.target_world_uri,
+                public_role: t.public_role,
+                public_role_label: t.public_role_label || t.public_role,
+                caller_world_uri: t.caller_world_uri,
+                caller_display_name: t.caller_display_name || t.caller_world_uri,
+                thread_id: t.thread_id,
+                is_private_chat: false,
+              })
+          : null
+      );
+      if (negSec) body.appendChild(negSec);
+
+      // 5. Cross-world Clearing & Collaboration Flows
+      body.appendChild(renderClearingFlowsSection(el, soc.clearing_flows));
     }
   } else if (ui.tab === "instantiate") {
     if (ui.lastCreated) {
@@ -628,6 +981,25 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
         body.appendChild(row);
       }
     }
+    const negAuditSec = renderNegotiationThreadsSection(
+      el,
+      soc.negotiation_threads,
+      typeof cbs.onOpenCounterChat === "function"
+        ? (t) =>
+            cbs.onOpenCounterChat({
+              world_uri: t.target_world_uri,
+              target_display_name: t.target_display_name || t.target_world_uri,
+              public_role: t.public_role,
+              public_role_label: t.public_role_label || t.public_role,
+              caller_world_uri: t.caller_world_uri,
+              caller_display_name: t.caller_display_name || t.caller_world_uri,
+              thread_id: t.thread_id,
+              is_private_chat: false,
+            })
+        : null
+    );
+    if (negAuditSec) body.appendChild(negAuditSec);
+    body.appendChild(renderClearingFlowsSection(el, soc.clearing_flows));
   }
 
   function renderNow() {

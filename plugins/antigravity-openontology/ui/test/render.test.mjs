@@ -285,7 +285,7 @@ test("Role card WorkItem reject validates inline reason and invokes work_items d
   // Empty reason is rejected client-side
   await confirmForm.dispatch("submit");
   assert.equal(calls.length, 0);
-  assert.match(confirmForm.textContent, /请填写驳回原因/);
+  assert.match(confirmForm.textContent, /请填写退单原因/);
 
   const reasonInput = confirmForm.querySelector('[data-oo-reason="true"]');
   reasonInput.value = "超出季度预算上限";
@@ -4276,6 +4276,9 @@ test("RFC-0010 §4 Virtual Society Workbench: empty landing, multi-ontology regi
   const idInp = root.querySelector('[data-oo-inst-id="1"]');
   idInp.value = "star_corp";
   await idInp.dispatch("input");
+  const catSel = root.querySelector('[data-oo-inst-category="1"]');
+  catSel.value = "enterprise";
+  await catSel.dispatch("change");
 
   const subBtn = root.querySelector('[data-oo-inst-submit="1"]');
   assert.equal(subBtn.disabled, false);
@@ -4283,6 +4286,8 @@ test("RFC-0010 §4 Virtual Society Workbench: empty landing, multi-ontology regi
   const instCall = calls.find((c) => c.name === "world_ops" && c.arguments.op === "instantiate_world");
   assert.ok(instCall);
   assert.deepEqual(instCall.arguments.ontology_ids, ["stdlib:order_to_cash", "stdlib:inventory_ledger"]);
+  assert.equal(instCall.arguments.category, "enterprise");
+  assert.equal(ctrl.state._societyUi.targetCategory, "", "Manual category must reset after successful instantiation");
   assert.match(root.textContent, /已在虚拟社会中成功实例化「星河综合商贸」/);
 
   // 3. One-click enter newly instantiated world switches into live Role card with 🌐 虚拟社会 toggle in switcher bar
@@ -4311,4 +4316,1885 @@ test("RFC-0010 §4 Virtual Society Workbench: empty landing, multi-ontology regi
   );
   assert.equal(nav.grouped, true);
   assert.equal(nav.groups[0].key, "mod:own_mod", "Own-module group must appear BEFORE inherited base_mod");
+});
+
+test("RFC-0012: Virtual Society private chat vs enterprise counter chat, self-service portal & staff reception queue", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  let currentMode = "ai";
+  let staffReplies = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      const op = req.arguments && req.arguments.op;
+      if (req.name === "world_ops" && op === "counter_open_thread") {
+        const isPerson = String(req.arguments.world_uri || "").includes("P-ZHANG");
+        return wrapToolResult({
+          target_display_name: isPerson ? "张三" : "星海商行",
+          thread: {
+            thread_id: isPerson ? "ct_person_1" : "ct_bank_1",
+            target_world_uri: req.arguments.world_uri || "world://acme/store_01",
+            public_role: req.arguments.public_role || "PersonalReceptionRole",
+            public_role_label: isPerson ? "个人私聊与洽谈" : "对外接待柜台",
+            caller_world_uri: "ext:visitor",
+            caller_display_name: "访客",
+            handler_mode: isPerson ? "ai" : "human",
+            status: "OPEN",
+          },
+          turns: [],
+        });
+      }
+      if (req.name === "world_ops" && op === "counter_send_message") {
+        const isPerson = req.arguments.thread_id === "ct_person_1";
+        return wrapToolResult({
+          target_display_name: isPerson ? "张三" : "星海商行",
+          thread: {
+            thread_id: req.arguments.thread_id,
+            target_world_uri: isPerson ? "world://std_natural_person/P-ZHANG" : "world://acme/store_01",
+            public_role: isPerson ? "PersonalReceptionRole" : "CounterDeskRole",
+            public_role_label: isPerson ? "个人私聊与洽谈" : "对外接待柜台",
+            handler_mode: isPerson ? "ai" : "human",
+            status: isPerson ? "OPEN" : "WAITING_STAFF",
+          },
+          turns: [
+            { turn_id: "t1", seq: 1, sender_side: "caller", sender_display_name: "访客", text: req.arguments.message, receipts: [] },
+            {
+              turn_id: "t2",
+              seq: 2,
+              sender_side: isPerson ? "counter" : "system",
+              sender_display_name: isPerson ? "个人私聊与洽谈（AI 接待）" : "系统提示",
+              text: isPerson ? "你好！我是张三本人，请问有什么事？" : "消息已送达柜台接待队列，请等待工作人员回复。",
+              receipts: isPerson ? [] : [{ action: "DemoService.submit", label: "业务登记", summary: "已办结：业务登记", details: { 单号: "ORD-001" } }],
+            },
+          ],
+        });
+      }
+      if (req.name === "world_ops" && op === "open_society_world") {
+        return wrapToolResult({
+          session_id: "s_pub_1",
+          sessions: [{ session_id: "s_pub_1", ontology: "acme_store", role: "__public__", surface: "public", mode: "live", world_id: "live:store_01", display_name: "公众访客" }],
+          card: {
+            schema: "oo.card/v1",
+            card_type: "role",
+            card_id: "card_pub_1",
+            ontology: "acme_store",
+            session_id: "s_pub_1",
+            mode: "live",
+            clock_now: "2026-12-29T10:00:00Z",
+            actor: { actor_id: "ext:guest", display_name: "公众访客", role: "__public__", rls_tags: {} },
+            title: "星海商行 · 公开服务台",
+            payload: {
+              ontology_label: "星海商行",
+              role: {
+                name: "公开服务台",
+                public: true,
+                world_display_name: "星海商行",
+                public_roles: [{ name: "CounterDeskRole", label: "对外接待柜台", handler_mode: "human" }],
+                sops: [],
+              },
+              inbox: { items: [] },
+              shortcuts: { entities: [], write_ops: [], readonly_ops: [] },
+            },
+            interactions: [],
+          },
+        });
+      }
+      if (req.name === "world_ops" && op === "counter_list_threads") {
+        return wrapToolResult({
+          managed_public_roles: [{ name: "PersonalReceptionRole", label: "个人私聊与洽谈", handler_mode: currentMode }],
+          count: 1,
+          threads: [
+            {
+              thread_id: "ct_person_1",
+              public_role: "PersonalReceptionRole",
+              public_role_label: "个人私聊与洽谈",
+              caller_world_uri: "world://std_natural_person/P-FRIEND",
+              caller_display_name: "老同学李四",
+              handler_mode: currentMode,
+              status: staffReplies.length > 0 ? "OPEN" : "WAITING_STAFF",
+              turns: [
+                { turn_id: "t1", seq: 1, sender_side: "caller", sender_display_name: "老同学李四", text: "周末聚餐吗？", receipts: [] },
+                ...staffReplies,
+              ],
+            },
+          ],
+        });
+      }
+      if (req.name === "world_ops" && op === "counter_set_mode") {
+        currentMode = req.arguments.handler_mode;
+        return wrapToolResult({ public_role: req.arguments.public_role, handler_mode: currentMode });
+      }
+      if (req.name === "world_ops" && op === "counter_reply") {
+        staffReplies.push({ turn_id: "t2", seq: 2, sender_side: "counter", sender_display_name: "张三", text: req.arguments.message, receipts: [] });
+        return wrapToolResult({ thread: { thread_id: req.arguments.thread_id, status: "OPEN" }, turns: staffReplies });
+      }
+      return wrapToolResult({});
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      sessions: [],
+      active_session_id: null,
+      switcher_mode: "directory",
+      society: {
+        society_id: "default",
+        name: "默认虚拟社会",
+        individual_hosts: [],
+        individuals: [
+          {
+            instance_id: "P-ZHANG",
+            world_uri: "world://std_natural_person/P-ZHANG",
+            display_name: "张三",
+            status: "active",
+            profile: { person_id: "P-ZHANG", skill_tier: "skilled" },
+            subject_role: "NaturalPersonRole",
+            subject_actor_id: "person:P-ZHANG",
+            public_roles: [{ name: "PersonalReceptionRole", label: "个人私聊与洽谈" }],
+          },
+        ],
+        enterprises: [
+          {
+            instance_id: "store_01",
+            world_uri: "world://acme_store/store_01",
+            display_name: "星海商行",
+            category: "enterprise",
+            ontology_name: "acme_store",
+            roles: [{ name: "ClerkRole", label: "业务员" }],
+            public_roles: [{ name: "CounterDeskRole", label: "对外接待柜台" }],
+            public_services: ["StorePublicService"],
+            unbound_requires: [],
+            active_bindings_count: 1,
+          },
+        ],
+        institutions: [],
+        bindings: [],
+        revocations: [],
+        counts: { individuals: 1, individual_hosts: 0, enterprises: 1, institutions: 0, active_bindings: 1 },
+      },
+    })
+  );
+
+  // 1. Virtual Society cards render 💬 发私聊 (person) and 💬 联系柜台 + 🧾 自助服务 (enterprise)
+  const chatPersonBtn = root.querySelector('[data-oo-chat-person="P-ZHANG"]');
+  const chatCorpBtn = root.querySelector('[data-oo-chat-world="store_01"]');
+  const selfSvcBtn = root.querySelector('[data-oo-public-world="store_01"]');
+  assert.ok(chatPersonBtn, "Natural person card must expose 💬 发私聊");
+  assert.ok(chatCorpBtn, "Enterprise card must expose 💬 联系柜台");
+  assert.ok(selfSvcBtn, "Enterprise card with public_services must expose 🧾 自助服务");
+
+  // 2. Open Natural-Person Private Chat & send message -> prominent Context Header + AI badge + reply bubble (zero raw world:// URI in prose)
+  await chatPersonBtn.dispatch("click");
+  assert.ok(root.querySelector('[data-oo-counter-chat="1"]'));
+  assert.match(root.textContent, /当前对话上下文：张三 · 个人私聊与洽谈/);
+  assert.match(root.textContent, /🤖 AI 接待/);
+  assert.match(root.textContent, /独立私聊上下文：仅限「张三」个人视角/);
+  assert.doesNotMatch(root.textContent, /world:\/\//);
+  const inp = root.querySelector('[data-oo-counter-input="1"]');
+  inp.value = "你好张三，周末有空吗？";
+  await inp.dispatch("input");
+  await root.querySelector('[data-oo-counter-send="1"]').dispatch("click");
+  assert.match(root.textContent, /你好！我是张三本人/);
+
+  // 3. Close private chat -> click 🧾 自助服务 opens surface='public' with portal counter link AND 🌐 虚拟社会 exit button (zero dead end!)
+  await root.querySelector('[data-oo-counter-close="1"]').dispatch("click");
+  await root.querySelector('[data-oo-public-world="store_01"]').dispatch("click");
+  const openPubCall = calls.find((c) => c.name === "world_ops" && c.arguments.op === "open_society_world");
+  assert.equal(openPubCall.arguments.surface, "public");
+  assert.ok(root.querySelector('[data-oo-portal-chat="CounterDeskRole"]'), "Public portal card must expose counter chat button");
+  assert.ok(root.querySelector('[data-oo-society-toggle="1"]'), "Public portal opened from Virtual Society must retain 🌐 虚拟社会 button");
+
+  // 4. Internal Role workbench (even in production mode!) shows 💬 接待队列 (1), toggles AI -> Human, and replies
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "production",
+      sessions: [
+        {
+          session_id: "s_zhang",
+          ontology: "std_natural_person",
+          role: "NaturalPersonRole",
+          role_label: "自然人自主岗",
+          surface: "role",
+          actor_id: "person:P-ZHANG",
+          display_name: "张三",
+          mode: "live",
+          world_id: "live:citizens",
+        },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_zhang_1",
+        ontology: "std_natural_person",
+        session_id: "s_zhang",
+        mode: "live",
+        clock_now: "2026-12-29T10:00:00Z",
+        actor: { actor_id: "person:P-ZHANG", display_name: "张三", role: "NaturalPersonRole", rls_tags: { person_id: "P-ZHANG" } },
+        title: "自然人自主岗 · 上岗工作台",
+        payload: {
+          ontology_label: "自然人世界",
+          role: {
+            name: "NaturalPersonRole",
+            managed_public_roles: [{ name: "PersonalReceptionRole", label: "个人私聊与洽谈", handler_mode: "ai", waiting_count: 1, open_count: 1 }],
+            sops: [],
+          },
+          inbox: { items: [] },
+          shortcuts: { entities: [], write_ops: [], readonly_ops: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const qToggle = root.querySelector('[data-oo-staff-queue-toggle="1"]');
+  assert.ok(qToggle, "Managed public role must expose 💬 接待队列 even in production mode");
+  assert.match(qToggle.textContent, /接待队列 \(1\)/);
+  await qToggle.dispatch("click");
+  assert.ok(root.querySelector('[data-oo-staff-queue="1"]'));
+  assert.match(root.textContent, /老同学李四/);
+  assert.match(root.textContent, /周末聚餐吗/);
+
+  // Toggle AI -> Human
+  await root.querySelector('[data-oo-counter-mode-toggle="PersonalReceptionRole"]').dispatch("click");
+  assert.equal(currentMode, "human");
+  assert.match(root.textContent, /👤 人工接待/);
+
+  // Send staff reply & verify staff perspective puts staff's own bubble on .oo-chat-self (right) and caller on .oo-chat-other (left)
+  const rInp = root.querySelector('[data-oo-staff-reply-input="ct_person_1"]');
+  rInp.value = "周六晚上老地方见！";
+  await rInp.dispatch("input");
+  await root.querySelector('[data-oo-staff-reply-send="ct_person_1"]').dispatch("click");
+  assert.match(root.textContent, /周六晚上老地方见/);
+  const qPanel = root.querySelector('[data-oo-staff-queue="1"]');
+  const staffSelfBubbles = qPanel.querySelectorAll(".oo-chat-self");
+  const staffOtherBubbles = qPanel.querySelectorAll(".oo-chat-other");
+  assert.ok(staffSelfBubbles.some((n) => n.textContent.includes("周六晚上老地方见")));
+  assert.ok(staffOtherBubbles.some((n) => n.textContent.includes("周末聚餐吗")));
+});
+
+test("M2 Peer-Dispatch R1 ratchets: hide public SOP, auto-refresh role counts after write+back, chat topbar context & XSS-safe chat Markdown", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  let roleCount = 0;
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "dry_run_action") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "service",
+            card_id: "card_dry_1",
+            ontology: "demo_corp",
+            session_id: "s_mgr",
+            mode: "live",
+            clock_now: "2026-12-29T12:00:00Z",
+            actor: { actor_id: "human:mgr", display_name: "默认店长", role: "ManagerRole", rls_tags: {} },
+            title: "试算",
+            payload: { phase: "dry_run_preview", params_hash: "h1", diff_hash: "d1", target: { name: "DemoSvc.add_item" } },
+            interactions: [
+              {
+                id: "commit_add_item",
+                label: "确认提交",
+                execution: {
+                  tool: "invoke_action",
+                  params: { session_id: "s_mgr", action: "DemoSvc.add_item", params: {}, expected_params_hash: "h1", expected_diff_hash: "d1" },
+                },
+              },
+            ],
+          },
+        });
+      }
+      if (req.name === "invoke_action") {
+        roleCount = 2;
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "service",
+            card_id: "card_com_1",
+            ontology: "demo_corp",
+            session_id: "s_mgr",
+            mode: "live",
+            clock_now: "2026-12-29T12:00:01Z",
+            actor: { actor_id: "human:mgr", display_name: "默认店长", role: "ManagerRole", rls_tags: {} },
+            title: "已提交",
+            payload: { phase: "committed", target: { name: "DemoSvc.add_item" }, staged_outbox: [] },
+            interactions: [
+              {
+                id: "view_after_Item_I-1",
+                label: "查看详情",
+                execution: { tool: "query_objects", params: { session_id: "s_mgr", entity: "Item", where: { item_id: "I-1" } } },
+              },
+            ],
+          },
+        });
+      }
+      if (req.name === "query_objects") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "entity",
+            card_id: "card_ent_i1",
+            ontology: "demo_corp",
+            session_id: "s_mgr",
+            mode: "live",
+            clock_now: "2026-12-29T12:00:02Z",
+            actor: { actor_id: "human:mgr", display_name: "默认店长", role: "ManagerRole", rls_tags: {} },
+            title: "项目 · I-1",
+            payload: { view: "detail", entity_type: "Item", primary_key_field: "item_id", primary_key: "I-1", fields: [] },
+            interactions: [],
+          },
+        });
+      }
+      if (req.name === "get_role_handbook") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "role",
+            card_id: `card_role_refreshed_${roleCount}`,
+            ontology: "demo_corp",
+            session_id: "s_mgr",
+            mode: "live",
+            clock_now: "2026-12-29T12:00:03Z",
+            actor: { actor_id: "human:mgr", display_name: "默认店长", role: "ManagerRole", rls_tags: {} },
+            title: "店长岗位 · 上岗工作台",
+            payload: {
+              ontology_label: "星海门店",
+              role: { name: "ManagerRole", sops: [{ name: "s1", trigger: "内部排班规范", instructions: "仅内部可见" }] },
+              inbox: { items: [] },
+              shortcuts: {
+                entities: ["Item"],
+                entity_labels: { Item: "档案台账" },
+                entity_counts: { Item: roleCount },
+                write_ops: [],
+                readonly_ops: [],
+              },
+            },
+            interactions: [],
+          },
+        });
+      }
+      if (req.name === "world_ops" && req.arguments.op === "counter_open_thread") {
+        return wrapToolResult({
+          target_display_name: "张三",
+          thread: {
+            thread_id: "ct_md_1",
+            target_world_uri: "world://std_natural_person/P-ZHANG",
+            public_role: "PersonalReceptionRole",
+            public_role_label: "个人私聊与洽谈",
+            handler_mode: "ai",
+            status: "OPEN",
+          },
+          turns: [
+            {
+              turn_id: "t1",
+              seq: 1,
+              sender_side: "counter",
+              sender_display_name: "张三（AI 接待）",
+              text: "你好！以下是**今日菜单**（注意 <script>alert(1)</script> 绝不执行）：\n| 饮品 | 售价 |\n| --- | --- |\n| **美式** | 18元 |\n| 拿铁 | 24元 |",
+              receipts: [],
+            },
+          ],
+        });
+      }
+      if (req.name === "world_ops" && req.arguments.op === "society_overview") {
+        return wrapToolResult({
+          society: {
+            society_id: "default",
+            name: "默认虚拟社会",
+            individual_hosts: [],
+            individuals: [
+              {
+                instance_id: "P-ZHANG",
+                world_uri: "world://std_natural_person/P-ZHANG",
+                display_name: "张三",
+                status: "active",
+                public_roles: [{ name: "PersonalReceptionRole", label: "个人私聊与洽谈" }],
+              },
+            ],
+            enterprises: [],
+            institutions: [],
+            bindings: [],
+            revocations: [],
+            counts: { individuals: 1, individual_hosts: 0, enterprises: 0, institutions: 0, active_bindings: 0 },
+          },
+        });
+      }
+      return wrapToolResult({});
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. P1 #1: surface='public' MUST hide internal SOP banner ('岗位操作指引')
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        { session_id: "s_pub", ontology: "demo_corp", role: "__public__", role_label: "公开服务台", surface: "public", actor_id: "ext:guest", display_name: "公众访客", mode: "live", world_id: "live" },
+      ],
+      society: {
+        name: "默认虚拟社会",
+        individual_hosts: [],
+        individuals: [{ instance_id: "P-ZHANG", world_uri: "world://std_natural_person/P-ZHANG", display_name: "张三", status: "active", public_roles: [{ name: "PersonalReceptionRole", label: "个人私聊与洽谈" }] }],
+        enterprises: [],
+        institutions: [],
+        bindings: [],
+        revocations: [],
+        counts: { individuals: 1, individual_hosts: 0, enterprises: 0, institutions: 0, active_bindings: 0 },
+      },
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_pub_sop",
+        ontology: "demo_corp",
+        session_id: "s_pub",
+        mode: "live",
+        clock_now: "2026-12-29T12:00:00Z",
+        actor: { actor_id: "ext:guest", display_name: "公众访客", role: "__public__", rls_tags: {} },
+        title: "星海门店 · 公开服务台",
+        payload: {
+          ontology_label: "星海门店",
+          role: {
+            name: "公开服务台",
+            public: true,
+            world_display_name: "星海门店",
+            public_roles: [{ name: "CounterRole", label: "门店柜台接待", handler_mode: "ai" }],
+            sops: [{ name: "internal_sop", trigger: "内部员工接单细则", instructions: "禁止向顾客泄露 internal_method_xyz" }],
+          },
+          inbox: { items: [] },
+          shortcuts: { entities: [], write_ops: [], readonly_ops: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.equal(root.querySelector(".oo-sop-banner"), null, "Public self-service page must hide internal SOP banner");
+  assert.doesNotMatch(root.textContent, /内部员工接单细则/);
+
+  // 2. P1 #3 & P2 #4: Opening private chat from public session replaces top bar with real chat target & renders XSS-safe Markdown table + bold
+  await root.querySelector('[data-oo-society-toggle="1"]').dispatch("click");
+  await root.querySelector('[data-oo-chat-person="P-ZHANG"]').dispatch("click");
+  const topbar = root.querySelector('[data-oo-chat-topbar="1"]');
+  assert.ok(topbar, "Top bar must switch to dedicated chat context bar");
+  assert.match(topbar.textContent, /张三 · 个人私聊/);
+  assert.doesNotMatch(topbar.textContent, /公众访客/);
+  assert.doesNotMatch(topbar.textContent, /返回岗位/);
+  assert.ok(root.querySelector("strong"), "Markdown **bold** must render as <strong>");
+  assert.ok(root.querySelector(".oo-chat-table"), "Markdown pipe table must render as HTML table");
+  assert.equal(root.querySelector("script"), null, "Raw <script> tag must NEVER be parsed as DOM element");
+  assert.match(root.textContent, /<script>alert\(1\)<\/script>/);
+  await root.querySelector('[data-oo-chat-topbar-exit="1"]').dispatch("click");
+
+  // 3. P1 #2: Direct write action + view_after detail -> clicking ← 返回 MUST auto-refresh Role workbench counts (0 -> 2)!
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        { session_id: "s_mgr", ontology: "demo_corp", role: "ManagerRole", role_label: "店长岗位", surface: "role", actor_id: "human:mgr", display_name: "默认店长", mode: "live", world_id: "live" },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_role_0",
+        ontology: "demo_corp",
+        session_id: "s_mgr",
+        mode: "live",
+        clock_now: "2026-12-29T12:00:00Z",
+        actor: { actor_id: "human:mgr", display_name: "默认店长", role: "ManagerRole", rls_tags: {} },
+        title: "店长岗位 · 上岗工作台",
+        payload: {
+          ontology_label: "星海门店",
+          role: { name: "ManagerRole", sops: [{ name: "s1", trigger: "内部排班规范", instructions: "仅内部可见" }] },
+          inbox: { items: [] },
+          shortcuts: {
+            entities: ["Item"],
+            entity_labels: { Item: "档案台账" },
+            entity_counts: { Item: 0 },
+            write_ops: [{ name: "DemoSvc.add_item", kind: "service_op", description: "登记新记录", requires_confirm: false, input_schema: { type: "object", properties: {} } }],
+            readonly_ops: [],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.ok(root.querySelector(".oo-sop-banner"), "Internal Role workbench must still show SOP banner");
+  assert.match(root.textContent, /档案台账（0）/);
+  const addBtn = root.querySelectorAll("button").find((b) => b.textContent.includes("登记新记录"));
+  assert.ok(addBtn);
+  await addBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  // Now on entity detail card I-1; click ← 返回
+  const backBtn = root.querySelectorAll("button").find((b) => b.textContent === "← 返回");
+  assert.ok(backBtn);
+  await backBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(calls.some((c) => c.name === "get_role_handbook"), "Returning to Role home after write must call get_role_handbook");
+  assert.match(root.textContent, /档案台账（2）/);
+});
+
+test("Situation-First Workbench: compact single topbar, ? SOP drawer, Entity.kind sidebar, Onboarding->KPI, Action-in-Row & semantic styles", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "query_objects" && req.arguments.entity === "MasterCatalog") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "entity",
+            card_id: "card_cat_tbl",
+            ontology: "sit_demo",
+            session_id: "s_ops",
+            mode: "live",
+            clock_now: "2026-12-30T08:00:00Z",
+            actor: { actor_id: "human:lead", display_name: "林主管", role: "OpsLead", rls_tags: {} },
+            title: "基础目录列表",
+            payload: {
+              view: "table",
+              entity_type: "MasterCatalog",
+              entity_label: "基础目录",
+              primary_key_field: "catalog_id",
+              columns: [
+                { name: "catalog_id", label: "目录编号" },
+                { name: "title", label: "目录名称" },
+              ],
+              rows: [{ catalog_id: "CAT-01", title: "标准工位" }],
+              total: 1,
+              create_actions: [
+                { action: "OpsSvc.add_catalog", label: "新增目录项", style: "primary", requires_confirm: false, has_extra_required: true },
+              ],
+              row_actions: {
+                "CAT-01": [
+                  {
+                    action: "MasterCatalog.deactivate_catalog",
+                    label: "停用目录项",
+                    style: "danger",
+                    requires_confirm: true,
+                    prefill: { catalog_id: "CAT-01" },
+                    has_extra_required: false,
+                  },
+                ],
+              },
+            },
+            interactions: [],
+          },
+        });
+      }
+      return wrapToolResult({ ok: true });
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. Empty-world cold start: Onboarding Guide Card shown, KPI strip absent, SOP hidden behind ? 岗位指引 drawer, no redundant legacy Role header
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        {
+          session_id: "s_ops",
+          ontology: "sit_demo",
+          ontology_label: "通用演示世界",
+          role: "OpsLead",
+          role_label: "日常主管",
+          surface: "role",
+          actor_id: "human:lead",
+          display_name: "林主管",
+          mode: "live",
+          world_id: "live",
+        },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_sit_empty",
+        ontology: "sit_demo",
+        session_id: "s_ops",
+        mode: "live",
+        clock_now: "2026-12-30T08:00:00Z",
+        actor: { actor_id: "human:lead", display_name: "林主管", role: "OpsLead", rls_tags: {} },
+        title: "日常主管 · 上岗工作台",
+        payload: {
+          ontology_label: "通用演示世界",
+          role: {
+            name: "OpsLead",
+            managed_public_roles: [{ name: "FrontDesk", label: "对外接待", waiting_count: 1 }],
+            sops: [{ name: "daily_rule", trigger: "日常办理规程", instructions: "请先初始化经营台账再处理单据。" }],
+          },
+          inbox: { items: [] },
+          shortcuts: { entities: [], write_ops: [], readonly_ops: [] },
+          dashboard: {
+            world_display_name: "通用演示世界",
+            nav_groups: [
+              { key: "document", label: "日常业务", icon: "📄", items: [{ entity: "LiveRecord", label: "日常单据", count: 0, active_count: 0 }] },
+              { key: "ledger", label: "经营台账", icon: "📒", items: [{ entity: "CoreLedger", label: "核心台账", count: 0, active_count: 0 }] },
+              { key: "master", label: "基础配置", icon: "🗂", items: [{ entity: "MasterCatalog", label: "基础目录", count: 0, active_count: 0 }] },
+            ],
+            has_inbox_nav: true,
+            inbox_count: 0,
+            kpi_strip: [],
+            onboarding: {
+              title: "首次启用 · 通用演示世界",
+              subtitle: "先完成初始化建档",
+              actions: [{ name: "OpsSvc.init_ledger", label: "初始化台账", style: "primary", requires_confirm: false, has_extra_required: true }],
+            },
+            active_queues: [],
+            total_live_docs: 0,
+            primary_actions: [{ name: "OpsSvc.init_ledger", label: "初始化台账", style: "primary", requires_confirm: false, has_extra_required: true }],
+            other_write_actions: [],
+            secondary_readonly: [],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  assert.ok(root.querySelector('[data-oo-wb-layout="1"]'), "expected Situation-First 2-column layout");
+  assert.ok(root.querySelector('[data-oo-wb-sidebar="1"]'), "expected left Entity.kind sidebar");
+  assert.ok(root.querySelector('[data-oo-wb-onboarding="1"]'), "expected empty-world Onboarding Guide Card");
+  assert.equal(root.querySelector('[data-oo-wb-kpi-strip="1"]'), null, "KPI strip should be hidden when onboarding is active");
+  assert.equal(root.querySelector(".oo-sop-banner"), null, "hero SOP banner must stay off main screen in Situation-First mode");
+  assert.equal(root.querySelector('[data-oo-sop-drawer="1"]'), null, "SOP drawer must be collapsed by default");
+  assert.match(root.querySelector(".oo-switcher-current").textContent, /通用演示世界 · 林主管 · 日常主管/);
+
+  // Toggle ? 岗位指引 drawer in top bar
+  await root.querySelector('[data-oo-sop-toggle="1"]').dispatch("click");
+  assert.ok(root.querySelector('[data-oo-sop-drawer="1"]'), "clicking ? 岗位指引 must open SOP drawer");
+  assert.match(root.querySelector('[data-oo-sop-drawer="1"]').textContent, /日常办理规程/);
+  await root.querySelector('[data-oo-sop-drawer-close="1"]').dispatch("click");
+  assert.equal(root.querySelector('[data-oo-sop-drawer="1"]'), null);
+
+  // 2. Populated world: Onboarding disappears, KPI strip renders, active queue Action-in-Row works (confirm vs prefilled form) & semantic button colors respected
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_sit_live",
+        ontology: "sit_demo",
+        session_id: "s_ops",
+        mode: "live",
+        clock_now: "2026-12-30T08:05:00Z",
+        actor: { actor_id: "human:lead", display_name: "林主管", role: "OpsLead", rls_tags: {} },
+        title: "日常主管 · 上岗工作台",
+        payload: {
+          ontology_label: "通用演示世界",
+          role: {
+            name: "OpsLead",
+            managed_public_roles: [{ name: "FrontDesk", label: "对外接待", waiting_count: 1 }],
+            sops: [{ name: "daily_rule", trigger: "日常办理规程", instructions: "请先初始化经营台账再处理单据。" }],
+          },
+          inbox: { items: [] },
+          shortcuts: { entities: [], write_ops: [], readonly_ops: [] },
+          dashboard: {
+            world_display_name: "通用演示世界",
+            nav_groups: [
+              { key: "document", label: "日常业务", icon: "📄", items: [{ entity: "LiveRecord", label: "日常单据", count: 2, active_count: 2 }] },
+              { key: "ledger", label: "经营台账", icon: "📒", items: [{ entity: "CoreLedger", label: "核心台账", count: 1, active_count: 0 }] },
+              { key: "master", label: "基础配置", icon: "🗂", items: [{ entity: "MasterCatalog", label: "基础目录", count: 1, active_count: 0 }] },
+            ],
+            has_inbox_nav: true,
+            inbox_count: 0,
+            kpi_strip: [
+              { label: "可用资金余额", value: "12500.50", formatted_value: "¥12,500.50", kind: "money", entity: "CoreLedger", entity_label: "核心台账", where: { ledger_id: "LED-01" } },
+              { label: "活态待处理", value: "2", formatted_value: "2 笔", kind: "active_count", entity: "LiveRecord", entity_label: "日常单据", where: {} },
+            ],
+            onboarding: null,
+            active_queues: [
+              {
+                entity: "LiveRecord",
+                entity_label: "日常单据",
+                primary_key_field: "record_id",
+                status_field: "status",
+                state_labels: { queued: "待受理", processing: "处理中" },
+                columns: [
+                  { name: "record_id", label: "单据编号" },
+                  { name: "status", label: "状态" },
+                ],
+                ref_labels: {},
+                rows: [
+                  { record_id: "REC-1", status: "queued" },
+                  { record_id: "REC-2", status: "processing" },
+                ],
+                row_actions: {
+                  "REC-1": [
+                    {
+                      action: "OpsSvc.start_processing",
+                      label: "开始受理",
+                      style: "primary",
+                      requires_confirm: true,
+                      prefill: { record_id: "REC-1" },
+                      has_extra_required: false,
+                    },
+                    {
+                      action: "LiveRecord.cancel_record",
+                      label: "取消单据",
+                      style: "danger",
+                      requires_confirm: true,
+                      prefill: { record_id: "REC-1" },
+                      has_extra_required: true,
+                    },
+                  ],
+                  "REC-2": [
+                    {
+                      action: "OpsSvc.complete_record",
+                      label: "验收完结",
+                      style: "primary",
+                      requires_confirm: false,
+                      prefill: { record_id: "REC-2" },
+                      has_extra_required: true,
+                    },
+                  ],
+                },
+                total_live: 2,
+                has_actionable: true,
+              },
+            ],
+            total_live_docs: 2,
+            primary_actions: [{ name: "OpsSvc.create_record", label: "新建单据", style: "primary", requires_confirm: false, has_extra_required: true }],
+            other_write_actions: [],
+            secondary_readonly: [{ service: "OpsSvc", operation: "ledger_summary", display_label: "查询台账汇总", input_schema: { type: "object", properties: {} } }],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  assert.equal(root.querySelector('[data-oo-wb-onboarding="1"]'), null);
+  const kpiStrip = root.querySelector('[data-oo-wb-kpi-strip="1"]');
+  assert.ok(kpiStrip, "expected KPI strip when ledger is populated");
+  assert.match(kpiStrip.textContent, /¥12,500\.50/);
+
+  // Semantic button colors: start_processing (requires_confirm=true, style=primary) MUST be oo-btn-primary, cancel_record MUST be oo-btn-danger
+  const startBtn = root.querySelector('[data-oo-row-action="OpsSvc.start_processing"]');
+  const cancelBtn = root.querySelector('[data-oo-row-action="LiveRecord.cancel_record"]');
+  assert.ok(startBtn && startBtn.className.includes("oo-btn-primary") && !startBtn.className.includes("oo-btn-danger"));
+  assert.ok(cancelBtn && cancelBtn.className.includes("oo-btn-danger"));
+
+  // Click start_processing (no extra required, requires_confirm=true) -> dry_run_action with form_only: false & prefilled PK
+  await startBtn.dispatch("click");
+  const lastCall1 = calls[calls.length - 1];
+  assert.equal(lastCall1.name, "dry_run_action");
+  assert.equal(lastCall1.arguments.action, "OpsSvc.start_processing");
+  assert.equal(lastCall1.arguments.form_only, false);
+  assert.deepEqual(lastCall1.arguments.params, { record_id: "REC-1" });
+
+  // Click complete_record (has_extra_required=true) -> dry_run_action with form_only: true & prefilled PK
+  await root.querySelector('[data-oo-row-action="OpsSvc.complete_record"]').dispatch("click");
+  const lastCall2 = calls[calls.length - 1];
+  assert.equal(lastCall2.name, "dry_run_action");
+  assert.equal(lastCall2.arguments.action, "OpsSvc.complete_record");
+  assert.equal(lastCall2.arguments.form_only, true);
+  assert.deepEqual(lastCall2.arguments.params, { record_id: "REC-2" });
+
+  // Click sidebar MasterCatalog -> entity table keeps left sidebar + top reception queue + renders [+ 新增目录项] & row danger button
+  await root.querySelector('[data-oo-wb-nav-entity="MasterCatalog"]').dispatch("click");
+  assert.ok(root.querySelector('[data-oo-wb-sidebar="1"]'), "left sidebar must persist across entity table drill-down");
+  assert.ok(root.querySelector('[data-oo-staff-queue-toggle="1"]'), "staff reception queue button must stay visible on entity table views");
+  const tblCreate = root.querySelector('[data-oo-table-create="OpsSvc.add_catalog"]');
+  assert.ok(tblCreate && tblCreate.className.includes("oo-btn-primary"), "entity table must show [+ 新增...] creation button");
+  const tblRowDanger = root.querySelector('[data-oo-row-action="MasterCatalog.deactivate_catalog"]');
+  assert.ok(tblRowDanger && tblRowDanger.className.includes("oo-btn-danger"), "entity table must render inline Action-in-Row");
+
+  // Round-1 ratchets:
+  // (a) Non-destructive Service form with requires_confirm=true & target.style='primary' MUST render calm blue oo-btn-primary (NOT red oo-btn-danger)
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_form_calm_confirm",
+        ontology: "sit_demo",
+        session_id: "s_ops",
+        mode: "live",
+        clock_now: "2026-12-30T08:10:00Z",
+        actor: { actor_id: "human:lead", display_name: "林主管", role: "OpsLead", rls_tags: {} },
+        title: "填写表单 · 发起常规协作",
+        payload: {
+          phase: "form",
+          requires_confirm: true,
+          target: { name: "OpsSvc.start_processing", readonly: false, description: "开始受理", style: "primary" },
+          input_schema: { type: "object", properties: { record_id: { type: "string", description: "单号" } }, required: ["record_id"] },
+          params: { record_id: "REC-1" },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const calmSubmit = root.querySelector("form").querySelectorAll("button").find((b) => b.type === "submit");
+  assert.ok(calmSubmit && calmSubmit.className.includes("oo-btn-primary") && !calmSubmit.className.includes("oo-btn-danger"));
+  assert.match(calmSubmit.textContent, /✓ 预演并确认/);
+
+  // (b) Cold F5 reload restoring entity table via get_workbench_focus with role_dashboard_meta MUST retain left sidebar & deduplicate identical world/actor name
+  const { doc: doc2, root: root2 } = createFakeDoc();
+  const ctrl2 = createM0CardController({ root: root2, doc: doc2, bridge });
+  ctrl2.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        {
+          session_id: "s_person",
+          ontology: "std_natural_person",
+          ontology_label: "王小明",
+          role: "PersonalOwnerRole",
+          role_label: "自然人自主岗",
+          surface: "role",
+          actor_id: "person:p1",
+          display_name: "王小明",
+          mode: "live",
+          world_id: "live",
+        },
+      ],
+      role_dashboard_meta: {
+        dashboard: {
+          world_display_name: "王小明",
+          nav_groups: [{ key: "ledger", label: "经营台账", icon: "📒", items: [{ entity: "Balance", label: "个人资产负债表", count: 1, active_count: 0 }] }],
+          has_inbox_nav: false,
+          inbox_count: 0,
+          total_live_docs: 0,
+        },
+        sops: [{ name: "s1", trigger: "个人资产指引", instructions: "安全管理个人资产。" }],
+        managed_public_roles: [],
+      },
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_reload_ent",
+        ontology: "std_natural_person",
+        session_id: "s_person",
+        mode: "live",
+        clock_now: "2026-12-30T08:11:00Z",
+        actor: { actor_id: "person:p1", display_name: "王小明", role: "PersonalOwnerRole", rls_tags: {} },
+        title: "个人资产负债表 列表",
+        payload: { view: "table", entity_type: "Balance", primary_key_field: "id", columns: [{ name: "id", label: "编号" }], rows: [], total: 0 },
+        interactions: [],
+      },
+    })
+  );
+  assert.ok(root2.querySelector('[data-oo-wb-sidebar="1"]'), "F5 reload with role_dashboard_meta must retain left sidebar");
+  assert.ok(root2.querySelector('[data-oo-sop-toggle="1"]'), "F5 reload must retain ? 岗位指引 button");
+  const curNameText = root2.querySelector(".oo-switcher-current").textContent;
+  assert.doesNotMatch(curNameText, /王小明 · 王小明/, "Top bar must not duplicate world name when display_name matches it");
+
+  // (c) oo-team facility ratchets: WorkItem.REJECTED -> 已退回, FSM negative terminal has no trailing '→' & no green oo-fsm-next,
+  //     Mailbox CANCELLED badge is neutral, and write commit returning role_dashboard_meta updates left sidebar counts live!
+  let committedOnce = false;
+  const liveBridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      if (req.name === "dry_run_action") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "service",
+            card_id: "card_live_dry",
+            ontology: "sit_demo",
+            session_id: "s_live",
+            mode: "live",
+            clock_now: "2026-12-30T08:15:00Z",
+            actor: { actor_id: "human:c", display_name: "调度员", role: "Coord", rls_tags: {} },
+            title: "试算",
+            payload: { phase: "dry_run_preview", params_hash: "ph1", diff_hash: "dh1", target: { name: "register_unit" } },
+            interactions: [
+              {
+                id: "commit_register_unit",
+                label: "确认提交",
+                execution: {
+                  tool: "invoke_action",
+                  params: { session_id: "s_live", action: "register_unit", params: {}, expected_params_hash: "ph1", expected_diff_hash: "dh1" },
+                },
+              },
+            ],
+          },
+        });
+      }
+      if (req.name === "invoke_action") {
+        committedOnce = true;
+        return wrapToolResult({
+          role_dashboard_meta: {
+            dashboard: {
+              world_display_name: "演示园区",
+              nav_groups: [{ key: "master", label: "基础配置", icon: "🗂", items: [{ entity: "Unit", label: "单元档案", count: 1, active_count: 0 }] }],
+              has_inbox_nav: false,
+              inbox_count: 0,
+              total_live_docs: 0,
+            },
+            sops: [],
+            managed_public_roles: [],
+          },
+          card: {
+            schema: "oo.card/v1",
+            card_type: "service",
+            card_id: "card_live_com",
+            ontology: "sit_demo",
+            session_id: "s_live",
+            mode: "live",
+            clock_now: "2026-12-30T08:15:01Z",
+            actor: { actor_id: "human:c", display_name: "调度员", role: "Coord", rls_tags: {} },
+            title: "执行成功",
+            payload: { phase: "committed", target: { name: "register_unit" }, staged_outbox: [] },
+            interactions: [],
+          },
+        });
+      }
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const { doc: doc3, root: root3 } = createFakeDoc();
+  const ctrl3 = createM0CardController({ root: root3, doc: doc3, bridge: liveBridge });
+  ctrl3.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [{ session_id: "s_live", ontology: "sit_demo", role: "Coord", role_label: "调度员", surface: "role", actor_id: "human:c", display_name: "调度员", mode: "live", world_id: "live" }],
+      role_dashboard_meta: {
+        dashboard: {
+          world_display_name: "演示园区",
+          nav_groups: [{ key: "master", label: "基础配置", icon: "🗂", items: [{ entity: "Unit", label: "单元档案", count: 0, active_count: 0 }] }],
+          has_inbox_nav: false,
+          inbox_count: 0,
+          total_live_docs: 0,
+        },
+        sops: [],
+        managed_public_roles: [],
+      },
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_fsm_detail",
+        ontology: "sit_demo",
+        session_id: "s_live",
+        mode: "live",
+        clock_now: "2026-12-30T08:14:00Z",
+        actor: { actor_id: "human:c", display_name: "调度员", role: "Coord", rls_tags: {} },
+        title: "工单 · T-1",
+        payload: {
+          view: "detail",
+          entity_type: "Ticket",
+          primary_key_field: "ticket_id",
+          primary_key: "T-1",
+          fsm: {
+            current: "open",
+            legal_next: ["dispatched", "cancelled"],
+            transitions: { open: ["dispatched", "cancelled"], dispatched: ["closed"], closed: [], cancelled: [] },
+          },
+          state_labels: { open: "待处理", dispatched: "已派单", closed: "已关单", cancelled: "已取消" },
+          fields: [{ name: "ticket_id", label: "单号", value: "T-1" }],
+          available_actions: [{ action: "register_unit", description: "登记单元", style: "primary", requires_confirm: false, prefill: {}, input_schema: { type: "object", properties: {} } }],
+        },
+        interactions: [],
+      },
+    })
+  );
+  const fsmBadges = root3.querySelectorAll(".oo-fsm-st");
+  const cancelBadge = fsmBadges.find((b) => b.textContent.includes("已取消"));
+  assert.ok(cancelBadge, "expected cancelled badge in FSM rail");
+  assert.equal(cancelBadge.textContent, "已取消", "cancelled terminal state must NOT show trailing ' →'");
+  assert.ok(!cancelBadge.className.includes("oo-fsm-next"), "negative terminal state must NOT highlight green oo-fsm-next");
+  assert.match(root3.querySelector('[data-oo-wb-nav-entity="Unit"]').textContent, /0/);
+  // Trigger write commit -> left sidebar badge MUST immediately jump 0 -> 1 without leaving sub-page!
+  const actBtn = root3.querySelectorAll("button").find((b) => b.textContent.includes("登记单元"));
+  await actBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(committedOnce, true);
+  assert.match(root3.querySelector('[data-oo-wb-nav-entity="Unit"]').textContent, /1/);
+
+  // Mailbox history: REJECTED -> 已退回 & CANCELLED -> neutral badge (not green oo-badge-ok)
+  ctrl3.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "mailbox",
+        card_id: "card_mb_hist",
+        ontology: "sit_demo",
+        session_id: "s_mb",
+        mode: "live",
+        clock_now: "2026-12-30T08:16:00Z",
+        actor: { actor_id: "organ:w", display_name: "王师傅", role: "FieldOrgan", rls_tags: {} },
+        title: "外勤任务收件箱",
+        payload: {
+          target: { name: "FieldOrgan", display_name: "外勤终端" },
+          active: { items: [] },
+          history: {
+            items: [
+              { item_id: "WI-1", status: "REJECTED", summary: "退回任务", resolution: "缺件" },
+              { item_id: "WI-2", status: "CANCELLED", summary: "业主撤销", resolution: "已撤销" },
+            ],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const histTab = root3.querySelectorAll("button").find((b) => b.textContent.includes("我的已办"));
+  await histTab.dispatch("click");
+  assert.match(root3.textContent, /已退回/, "WorkItem REJECTED must render uniformly as 已退回");
+  assert.doesNotMatch(root3.textContent, /已驳回/, "WorkItem REJECTED must not split into 已驳回");
+  const cancelPill = root3.querySelectorAll(".oo-badge").find((b) => b.textContent === "已取消");
+  assert.ok(cancelPill && !cancelPill.className.includes("oo-badge-ok"), "CANCELLED history badge must not be green oo-badge-ok");
+  assert.match(root3.textContent, /取消原因：已撤销/, "CANCELLED history item should label resolution as 取消原因");
+});
+
+test("Scenario 3 M2 UI ratchets: SANDBOX_INTERCEPTED amber pill, sandbox preview banner, sidebar breadcrumb reset, inline Ref jump & reply badge", async () => {
+  const toolCalls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      toolCalls.push(req);
+      if (req.name === "query_objects" && req.arguments?.entity === "HubMaster") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "entity",
+            card_id: "card_hub_tbl",
+            ontology: "anon_doc",
+            session_id: "s_s3",
+            mode: "live",
+            clock_now: "2026-12-30T08:20:00Z",
+            actor: { actor_id: "human:op", display_name: "林专员", role: "OperatorRole", rls_tags: {} },
+            title: "站点档案 列表（2 条）",
+            payload: {
+              view: "table",
+              entity_type: "HubMaster",
+              entity_label: "站点档案",
+              primary_key_field: "hub_id",
+              columns: [{ name: "hub_id", label: "站点编号" }],
+              rows: [{ hub_id: "HB-1" }],
+              role_labels: { OperatorRole: "单据专员" },
+            },
+            interactions: [],
+          },
+        });
+      }
+      if (req.name === "query_objects" && req.arguments?.entity === "OrderDoc") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_type: "entity",
+            card_id: "card_doc_det",
+            ontology: "anon_doc",
+            session_id: "s_s3",
+            mode: "live",
+            clock_now: "2026-12-30T08:21:00Z",
+            actor: { actor_id: "human:op", display_name: "林专员", role: "OperatorRole", rls_tags: {} },
+            title: "业务单据主表 · DOC-1",
+            payload: {
+              view: "detail",
+              entity_type: "OrderDoc",
+              entity_label: "业务单据主表",
+              primary_key_field: "doc_id",
+              primary_key: "DOC-1",
+              fields: [{ name: "doc_id", label: "单据编号", value: "DOC-1" }],
+            },
+            interactions: [],
+          },
+        });
+      }
+      return wrapToolResult({ ok: true });
+    },
+  };
+
+  const { doc, root } = createFakeDoc();
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. P1-1: Sandbox dry_run_preview with staged_outbox MUST warn non-external-write; committed SANDBOX_INTERCEPTED MUST render amber 沙盘已熔断 (NEVER green 已同步完成)
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_sb_prev",
+        ontology: "anon_doc",
+        session_id: "s_sb",
+        mode: "sandbox",
+        clock_now: "2026-12-30T08:18:00Z",
+        actor: { actor_id: "human:op", display_name: "陈主管", role: "OperatorRole", rls_tags: {} },
+        title: "变更预演 · 外发至外部台账",
+        payload: {
+          phase: "dry_run_preview",
+          target: { name: "DocOpsService.push_to_ext" },
+          staged_outbox: [{ service_label: "外部台账接口", operation_label: "创建外发单", call_id: "c1", params: { doc_id: "DOC-1" } }],
+        },
+        interactions: [{ id: "confirm_push", label: "确认提交执行", style: "primary", execution: { tool: "invoke_action", params: {} } }],
+      },
+    })
+  );
+  assert.match(root.textContent, /沙盘演练模式：确认提交后不会向真实外部系统写入/);
+  assert.doesNotMatch(root.textContent, /已同步完成/);
+
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_sb_com",
+        ontology: "anon_doc",
+        session_id: "s_sb",
+        mode: "sandbox",
+        clock_now: "2026-12-30T08:19:00Z",
+        actor: { actor_id: "human:op", display_name: "陈主管", role: "OperatorRole", rls_tags: {} },
+        title: "执行成功 · 外发至外部台账",
+        payload: {
+          phase: "committed",
+          target: { name: "DocOpsService.push_to_ext" },
+          staged_outbox: [
+            {
+              service_label: "外部台账接口",
+              operation_label: "创建外发单",
+              call_id: "c1",
+              outbox_status: "SANDBOX_INTERCEPTED",
+              outbox_result: { sandbox_intercepted: true, message: "blocked" },
+              params: { doc_id: "DOC-1" },
+            },
+          ],
+        },
+        interactions: [],
+      },
+    })
+  );
+  const pills = root.querySelectorAll(".oo-pill");
+  assert.ok(pills.some((p) => p.textContent === "沙盘已熔断" && p.className.includes("oo-pill-warn")), "SANDBOX_INTERCEPTED must show amber 沙盘已熔断 pill");
+  assert.doesNotMatch(root.textContent, /已同步完成/, "Sandbox intercepted outbox card must NEVER show green 已同步完成");
+
+  // 2. P1-4: Sidebar 📥 协作待办 shows unread reply count and decrements when ✓ 已知悉 is clicked
+  // 3. P1-3: Clicking sidebar entity from a deep form card resets breadcrumbs cleanly to RoleHome › TargetEntityTable
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [{ session_id: "s_s3", ontology: "anon_doc", role: "OperatorRole", role_label: "单据专员", surface: "role", actor_id: "human:op", display_name: "林专员", mode: "live", world_id: "live" }],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_role_s3",
+        ontology: "anon_doc",
+        session_id: "s_s3",
+        mode: "live",
+        clock_now: "2026-12-30T08:19:30Z",
+        actor: { actor_id: "human:op", display_name: "林专员", role: "OperatorRole", rls_tags: {} },
+        title: "单据专员",
+        payload: {
+          role: { name: "OperatorRole", display_name: "单据专员", sops: [] },
+          inbox: { items: [], open_count: 0, in_progress_count: 0 },
+          replies: [{ item_id: "WI-REP-1", status: "COMPLETED", summary: "复核完成", resolution: "同意放行", to_target: "ReviewerOrgan" }],
+          dashboard: {
+            world_display_name: "协同演示",
+            nav_groups: [{ key: "master", label: "基础配置", icon: "🗂", items: [{ entity: "HubMaster", label: "站点档案", count: 2, active_count: 0 }] }],
+            has_inbox_nav: true,
+            inbox_count: 1,
+            pending_work_items_count: 0,
+            reply_count: 1,
+            total_live_docs: 0,
+            active_queues: [],
+            primary_actions: [],
+            other_write_actions: [],
+            secondary_readonly: [],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  const ibNav = root.querySelector('[data-oo-wb-nav="inbox"]');
+  assert.ok(ibNav && ibNav.textContent.includes("1"), "Sidebar 协作待办 must light up numeric badge for unread reply");
+  const ackBtn = root.querySelectorAll("button").find((b) => b.textContent.includes("已知悉"));
+  assert.ok(ackBtn);
+  await ackBtn.dispatch("click");
+  assert.doesNotMatch(root.querySelector('[data-oo-wb-nav="inbox"]').textContent, /1/, "Dismissing reply must decrement sidebar inbox badge");
+
+  // Push a form card onto history, then click sidebar entity -> stale form MUST NOT remain in breadcrumbs!
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_form_s3",
+        ontology: "anon_doc",
+        session_id: "s_s3",
+        mode: "live",
+        clock_now: "2026-12-30T08:19:40Z",
+        actor: { actor_id: "human:op", display_name: "林专员", role: "OperatorRole", rls_tags: {} },
+        title: "填写表单 · 更新联系人",
+        payload: { phase: "form", target: { name: "PartnerMaster.update_contact" }, input_schema: { type: "object", properties: {} }, params: {} },
+        interactions: [],
+      },
+    })
+  );
+  const hubBtn = root.querySelector('[data-oo-wb-nav-entity="HubMaster"]');
+  await hubBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  const bcText = root.querySelector(".oo-breadcrumbs").textContent;
+  assert.doesNotMatch(bcText, /填写表单/, `Sidebar entity click must reset stale form breadcrumb, got: ${bcText}`);
+  assert.match(bcText, /单据专员/, `Breadcrumb root must retain role title, got: ${bcText}`);
+  assert.match(bcText, /站点档案/, `Breadcrumb tail must be target entity table, got: ${bcText}`);
+
+  // 4. P1-2B: Inline Ref badge (.oo-ref-link) AND bottom follow button BOTH navigate via query_objects
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_line_det",
+        ontology: "anon_doc",
+        session_id: "s_s3",
+        mode: "live",
+        clock_now: "2026-12-30T08:20:30Z",
+        actor: { actor_id: "human:op", display_name: "林专员", role: "OperatorRole", rls_tags: {} },
+        title: "单据明细行 · LN-1",
+        payload: {
+          view: "detail",
+          entity_type: "OrderDocLine",
+          primary_key_field: "line_id",
+          primary_key: "LN-1",
+          fields: [
+            { name: "line_id", label: "明细编号", value: "LN-1" },
+            { name: "doc_id", label: "单据编号", value: "DOC-1", ref_target: "OrderDoc", ref_target_label: "业务单据主表" },
+          ],
+        },
+        interactions: [
+          {
+            id: "follow_doc_id_DOC-1",
+            label: "查看关联 业务单据主表 (DOC-1)",
+            style: "secondary",
+            execution: { tool: "query_objects", params: { session_id: "s_s3", entity: "OrderDoc", where: { doc_id: "DOC-1" }, limit: 1 } },
+          },
+        ],
+      },
+    })
+  );
+  const inlineRefBtn = root.querySelector(".oo-ref-link");
+  assert.ok(inlineRefBtn, "Ref field should render clickable .oo-ref-link badge");
+  await inlineRefBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(root.querySelector(".oo-title").textContent, "业务单据主表 · DOC-1");
+});
+
+test("Scenario 4 M2 UI ratchets: P0 public/mailbox topbar isolation, P1-1 all-default form guard, P1-2 readonly retry clears prior results", async () => {
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "call_readonly_service" && req.arguments?.params?.verify_code === "0000") {
+        return {
+          isError: true,
+          structuredContent: { ok: false, error: "AUTH_FAILED", message: "验证码不匹配，拒绝查询" },
+          content: [{ type: "text", text: "验证码不匹配，拒绝查询" }],
+        };
+      }
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const { doc, root } = createFakeDoc();
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. P0: Standalone public portal with internal sessions present MUST NOT expose 切换身份 ▾, 🌐 虚拟社会, or 正式库!
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        { session_id: "s_staff", ontology: "sd_demo", role: "StewardRole", role_label: "销售专员", surface: "role", actor_id: "human:lin", display_name: "林晓梅", mode: "live", world_id: "live" },
+        { session_id: "s_pub", ontology: "sd_demo", role: "__public__", role_label: "公开服务台", surface: "public", actor_id: "guest:pub", display_name: "公众访客", mode: "live", world_id: "live" },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_pub_iso",
+        ontology: "sd_demo",
+        session_id: "s_pub",
+        mode: "live",
+        clock_now: "2026-12-30T08:30:00Z",
+        actor: { actor_id: "guest:pub", display_name: "公众访客", role: "__public__", rls_tags: {} },
+        title: "企业销售 · 公开服务台",
+        payload: {
+          ontology_label: "企业销售",
+          role: { name: "公开服务台", public: true, sops: [] },
+          inbox: { items: [] },
+          shortcuts: { entities: [], write_ops: [], readonly_ops: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.equal(root.querySelector('[data-oo-switcher-toggle="1"]'), null, "Standalone public portal MUST NOT expose 切换身份 ▾");
+  assert.equal(root.querySelector('[data-oo-society-toggle="1"]'), null, "Standalone public portal MUST NOT expose 🌐 虚拟社会");
+  assert.doesNotMatch(root.textContent, /切换身份|虚拟社会|正式库/);
+
+  // 2. P0: External mailbox surface MUST NOT expose 切换身份 ▾ or 🌐 虚拟社会 either!
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        { session_id: "s_staff", ontology: "sd_demo", role: "StewardRole", role_label: "销售专员", surface: "role", actor_id: "human:lin", display_name: "林晓梅", mode: "live", world_id: "live" },
+        { session_id: "s_mb", ontology: "sd_demo", role: "AuditOrgan", role_label: "审计终端", surface: "mailbox", actor_id: "organ:sun", display_name: "孙明远", mode: "live", world_id: "live" },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "mailbox",
+        card_id: "card_mb_iso",
+        ontology: "sd_demo",
+        session_id: "s_mb",
+        mode: "live",
+        clock_now: "2026-12-30T08:31:00Z",
+        actor: { actor_id: "organ:sun", display_name: "孙明远", role: "AuditOrgan", rls_tags: {} },
+        title: "审计终端（收件箱）",
+        payload: { target: { name: "AuditOrgan", display_name: "审计终端" }, active: { items: [] }, history: { items: [] } },
+        interactions: [],
+      },
+    })
+  );
+  assert.equal(root.querySelector('[data-oo-switcher-toggle="1"]'), null, "Mailbox surface MUST NOT expose 切换身份 ▾");
+  assert.equal(root.querySelector('[data-oo-society-toggle="1"]'), null, "Mailbox surface MUST NOT expose 🌐 虚拟社会");
+
+  // 3. P1-1: All-default create button & row action (has_extra_required=false, has_editable_params=true) MUST open form (form_only: true), NEVER auto-commit!
+  calls.length = 0;
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "entity",
+        card_id: "card_pol_tbl",
+        ontology: "sd_demo",
+        session_id: "s_staff",
+        mode: "live",
+        clock_now: "2026-12-30T08:32:00Z",
+        actor: { actor_id: "human:lin", display_name: "林晓梅", role: "StewardRole", rls_tags: {} },
+        title: "策略参数 列表（1 条）",
+        payload: {
+          view: "table",
+          entity_type: "ControlPolicy",
+          primary_key_field: "policy_id",
+          columns: [{ name: "policy_id", label: "策略编号" }],
+          rows: [{ policy_id: "POL-001" }],
+          create_actions: [
+            { action: "PolicySvc.create_policy", label: "创建策略", style: "primary", requires_confirm: false, is_creation: true, has_extra_required: false, has_editable_params: true },
+          ],
+          row_actions: {
+            "POL-001": [
+              { action: "PolicySvc.update_policy", label: "调整策略", style: "primary", requires_confirm: false, prefill: { policy_id: "POL-001" }, has_extra_required: false, has_editable_params: true },
+            ],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  await root.querySelector('[data-oo-table-create="PolicySvc.create_policy"]').dispatch("click");
+  await root.querySelector('[data-oo-row-action="PolicySvc.update_policy"]').dispatch("click");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].name, "dry_run_action");
+  assert.equal(calls[0].arguments.form_only, true, "All-default [+ Create] MUST open form_only: true, never auto-commit");
+  assert.equal(calls[1].name, "dry_run_action");
+  assert.equal(calls[1].arguments.form_only, true, "All-default row action with editable defaults MUST open form_only: true");
+
+  // 4. P1-2: Readonly service '修改参数重试' failure MUST wipe prior customer's query result table immediately!
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_type: "service",
+        card_id: "card_ro_prev",
+        ontology: "sd_demo",
+        session_id: "s_pub",
+        mode: "live",
+        clock_now: "2026-12-30T08:33:00Z",
+        actor: { actor_id: "guest:pub", display_name: "公众访客", role: "__public__", rls_tags: {} },
+        title: "只读查询 · 客户账单查询",
+        payload: {
+          phase: "readonly_result",
+          target: { name: "PublicSvc.lookup_bill", readonly: true, description: "客户账单查询" },
+          params: { customer_code: "CUS-001", verify_code: "991A" },
+          input_schema: {
+            type: "object",
+            required: ["customer_code", "verify_code"],
+            properties: {
+              customer_code: { type: "string", description: "客户编号" },
+              verify_code: { type: "string", description: "核验码" },
+            },
+          },
+          return_value: [{ doc_no: "INV-SECRET-991A", amount: "88000.00" }],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.textContent, /INV-SECRET-991A/);
+  const retryBtn = root.querySelectorAll("button").find((b) => b.textContent.includes("修改参数重试"));
+  await retryBtn.dispatch("click");
+  const inputs = root.querySelector("form").querySelectorAll("input");
+  inputs[1].value = "0000";
+  await root.querySelector("form").dispatch("submit");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.doesNotMatch(root.textContent, /INV-SECRET-991A/, "Prior customer's query result MUST be wiped immediately on retry error!");
+  assert.match(root.textContent, /验证码不匹配/);
+});
+
+test("Virtual Society UI: restrained 🗑 删除 button requires 2-step confirmation and refreshes overview upon delete_society_world", async () => {
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "world_ops" && req.arguments?.op === "delete_society_world") {
+        return wrapToolResult({
+          deleted: { instance_id: "corp_huatai", display_name: "华泰智能", revoked_count: 2, removed_dir: true },
+          closed_sessions: [],
+          sessions: [],
+          society: {
+            society_id: "default",
+            name: "默认虚拟社会",
+            individual_hosts: [],
+            individuals: [],
+            enterprises: [],
+            institutions: [],
+            bindings: [],
+            revocations: [{ revocation_id: "CRL-1", binding_id: "B-1", reason: "主动注销" }],
+            counts: { individuals: 0, individual_hosts: 0, enterprises: 0, institutions: 0, active_bindings: 0 },
+          },
+        });
+      }
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const { doc, root } = createFakeDoc();
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [],
+      society: {
+        society_id: "default",
+        name: "默认虚拟社会",
+        individual_hosts: [],
+        individuals: [],
+        enterprises: [
+          {
+            instance_id: "corp_huatai",
+            world_uri: "world://erp_sd/corp_huatai",
+            display_name: "华泰智能",
+            category: "enterprise",
+            ontology_name: "erp_sd",
+            ontology_ids: ["workspace:erp_sd"],
+            roles: [{ name: "SdStewardRole", label: "销售专员" }],
+            public_roles: [],
+            public_services: [],
+            active_bindings_count: 2,
+          },
+        ],
+        institutions: [],
+        bindings: [],
+        revocations: [],
+        counts: { individuals: 0, individual_hosts: 0, enterprises: 1, institutions: 0, active_bindings: 2 },
+      },
+    })
+  );
+
+  // 1. Delete button exists, confirm box hidden initially
+  const delBtn = root.querySelector('[data-oo-delete-world="corp_huatai"]');
+  assert.ok(delBtn, "World card must expose restrained 🗑 删除 button");
+  assert.equal(root.querySelector('[data-oo-delete-confirm-box="corp_huatai"]'), null);
+
+  // 2. First click opens inline 2-step confirmation WITHOUT calling server yet
+  await delBtn.dispatch("click");
+  assert.equal(calls.length, 0, "Clicking 🗑 删除 must NOT delete immediately without confirmation");
+  const cBox = root.querySelector('[data-oo-delete-confirm-box="corp_huatai"]');
+  assert.ok(cBox && cBox.textContent.includes("华泰智能") && cBox.textContent.includes("自动吊销"));
+
+  // 3. Clicking 取消 dismisses confirm box with zero server calls
+  await root.querySelector('[data-oo-delete-cancel="corp_huatai"]').dispatch("click");
+  assert.equal(root.querySelector('[data-oo-delete-confirm-box="corp_huatai"]'), null);
+  assert.equal(calls.length, 0);
+
+  // 4. Click 🗑 删除 -> 确认永久删除 calls world_ops(op="delete_society_world") & updates overview immediately
+  await root.querySelector('[data-oo-delete-world="corp_huatai"]').dispatch("click");
+  await root.querySelector('[data-oo-delete-confirm="corp_huatai"]').dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "world_ops");
+  assert.equal(calls[0].arguments.op, "delete_society_world");
+  assert.equal(calls[0].arguments.instance_id, "corp_huatai");
+  assert.equal(root.querySelector('[data-oo-society-world="corp_huatai"]'), null, "Deleted world card must disappear immediately");
+  assert.match(root.textContent, /🏢 法人与企业 0/);
+  assert.match(root.textContent, /已永久删除「华泰智能」/);
+  assert.match(root.textContent, /已自动吊销 2 条跨世界绑定/);
+});
+
+test("Outer host society_overview push escapes sealed mailbox cleanly and pauses focus polling", async () => {
+  const { doc, root } = createFakeDoc();
+  const pollCalls = [];
+  const bridge = {
+    callServerTool: async (req) => {
+      pollCalls.push(req);
+      return wrapToolResult({
+        unchanged: false,
+        focus_seq: 99,
+        card: {
+          schema: "oo.card/v1",
+          card_id: "card-mb-yank",
+          card_type: "mailbox",
+          ontology: "demo",
+          mode: "live",
+          session_id: "sid-mb-1",
+          title: "受限收件箱",
+          actor: { actor_id: "organ:qc_1", role: "QCOrgan", display_name: "林致远" },
+          payload: { inbox: { open_count: 0, items: [] } },
+        },
+      });
+    },
+    canSendMessage: () => false,
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  // 1. Land inside a strictly sealed mailbox (society: null -> zero 🌐 虚拟社会 inside card!)
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      active_session_id: "sid-mb-1",
+      society: null,
+      sessions: [
+        { session_id: "sid-role-1", ontology: "demo", surface: "role", role: "Clerk", display_name: "内部员工", mode: "live" },
+        { session_id: "sid-mb-1", ontology: "demo", surface: "mailbox", role: "QCOrgan", display_name: "林致远", mode: "live" },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_id: "card-mb-1",
+        card_type: "mailbox",
+        ontology: "demo",
+        mode: "live",
+        session_id: "sid-mb-1",
+        title: "独立质检官终端",
+        actor: { actor_id: "organ:qc_1", role: "QCOrgan", display_name: "林致远" },
+        payload: { inbox: { open_count: 0, items: [] } },
+      },
+    })
+  );
+  assert.equal(root.querySelector('[data-oo-society-toggle="1"]'), null, "Sealed mailbox card MUST NOT expose 🌐 虚拟社会");
+
+  // 2. Outer --society-only host pushes session-less world_ops(op="society_overview") result (non-empty sessions, no card)
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        { session_id: "sid-role-1", ontology: "demo", surface: "role", role: "Clerk", display_name: "内部员工", mode: "live" },
+        { session_id: "sid-mb-1", ontology: "demo", surface: "mailbox", role: "QCOrgan", display_name: "林致远", mode: "live" },
+      ],
+      society: {
+        society_id: "default",
+        counts: { individuals: 0, individual_hosts: 0, enterprises: 1, institutions: 0, active_bindings: 0 },
+        individuals: [],
+        individual_hosts: [],
+        enterprises: [
+          { instance_id: "corp_a", display_name: "华泰智能", ontology_ids: ["workspace:demo"], world_uri: "world://demo/corp_a", status: "active" },
+        ],
+        institutions: [],
+        bindings: [],
+        revocations: [],
+      },
+    })
+  );
+  assert.ok(root.querySelector('[data-oo-society-panel="1"]'), "Outer society_overview push MUST open Virtual Society Console even when sessions > 0");
+  assert.equal(root.querySelector(".oo-switcher-wrap"), null, "No stale mailbox switcher bar may linger above society console");
+
+  // 3. Background focus polling MUST stay paused on Virtual Society Console so it never yanks back to mailbox!
+  const pollRes = await ctrl.pollFocus();
+  assert.equal(pollRes, null);
+  assert.equal(pollCalls.length, 0);
+  assert.ok(root.querySelector('[data-oo-society-panel="1"]'));
+});
+
+test("Declared KPI strip renders clickable button for kpi_entity and non-clickable static card without entity", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    callServerTool: async (req) => {
+      calls.push(req);
+      return wrapToolResult({ ok: true });
+    },
+    canSendMessage: () => false,
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      active_session_id: "sid-kpi-1",
+      sessions: [{ session_id: "sid-kpi-1", ontology: "demo", surface: "role", role: "Director", display_name: "主管", mode: "live" }],
+      card: {
+        schema: "oo.card/v1",
+        card_id: "card-kpi-1",
+        card_type: "role",
+        ontology: "demo",
+        mode: "live",
+        session_id: "sid-kpi-1",
+        title: "主管工作台",
+        actor: { actor_id: "human:dir", role: "Director", display_name: "主管" },
+        payload: {
+          role: { name: "Director", display_name: "主管", sops: [] },
+          dashboard: {
+            world_display_name: "指标测试域",
+            nav_groups: [],
+            has_inbox_nav: false,
+            inbox_count: 0,
+            onboarding: null,
+            kpi_strip: [
+              { label: "累计金额", value: "1022.00", formatted_value: "¥1,022.00", kind: "money", entity: "RegionCase", entity_label: "区域业务单", where: {}, subtitle: "查看区域业务单", source: "declared" },
+              { label: "完结率", value: "85", formatted_value: "85%", kind: "number", entity: "", entity_label: "", where: {}, subtitle: "", source: "declared" },
+            ],
+            active_queues: [],
+            total_live_docs: 0,
+            primary_actions: [],
+            other_write_actions: [],
+            secondary_readonly: [],
+          },
+        },
+      },
+    })
+  );
+
+  const clickCard = root.querySelector('[data-oo-wb-kpi="累计金额"]');
+  const staticCard = root.querySelector('[data-oo-wb-kpi="完结率"]');
+  assert.ok(clickCard && clickCard.tagName === "BUTTON" && clickCard.getAttribute("data-oo-wb-kpi-entity") === "RegionCase");
+  assert.ok(staticCard && staticCard.tagName === "DIV" && staticCard.className.includes("oo-wb-kpi-static"));
+
+  await staticCard.dispatch("click");
+  assert.equal(calls.length, 0, "Static KPI without kpi_entity must not invoke server tools on click");
+
+  await clickCard.dispatch("click");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "query_objects");
+  assert.equal(calls[0].arguments.entity, "RegionCase");
+  assert.equal(calls[0].arguments.view_mode, "table");
+});
+
+test("Virtual Society UI renders 4-column macro_kpis strip (with amber alert) and sanitized clearing_flows section", async () => {
+  const { doc, root } = createFakeDoc();
+  const bridge = { callServerTool: async () => wrapToolResult({ ok: true }), canSendMessage: () => false };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [],
+      society: {
+        society_id: "default",
+        name: "默认虚拟社会",
+        individual_hosts: [],
+        individuals: [],
+        enterprises: [
+          { instance_id: "ent_a", display_name: "星海实体", ontology_name: "demo", world_uri: "world://demo/ent_a" },
+        ],
+        institutions: [],
+        bindings: [],
+        revocations: [],
+        counts: { individuals: 1, individual_hosts: 0, enterprises: 1, institutions: 0, active_bindings: 1 },
+        macro_kpis: [
+          { label: "社会主体总数", value: "2", formatted_value: "2 个", subtitle: "1 企业 · 1 自然人 · 0 机构", kind: "number", alert: false },
+          { label: "活跃跨世界绑定", value: "1", formatted_value: "1 条", subtitle: "0 待确认 · 0 次权威吊销", kind: "number", alert: false },
+          { label: "跨世界已清算总额", value: "100.00", formatted_value: "¥100.00", subtitle: "2 笔资金 · 共 3 笔已达", kind: "money", alert: false },
+          { label: "在途清算金额", value: "120.00", formatted_value: "¥120.00", subtitle: "1 笔在途 · 0 笔拒收退回", kind: "money", alert: true },
+        ],
+        clearing_flows: [
+          {
+            message_id: "MSG-1",
+            from_world_uri: "world://demo/ent_a",
+            to_world_uri: "world://demo/p_1",
+            from_display_name: "星海实体",
+            to_display_name: "陈明远",
+            flow_direction: "push",
+            payer_world_uri: "world://demo/ent_a",
+            payee_world_uri: "world://demo/p_1",
+            payer_display_name: "星海实体",
+            payee_display_name: "陈明远",
+            operation: "settle",
+            status: "delivered",
+            amount: "68.50",
+            created_at: "2026-12-30T12:00:00+00:00",
+            updated_at: "2026-12-30T12:00:05+00:00",
+          },
+          {
+            message_id: "MSG-PULL",
+            from_world_uri: "world://demo/ent_a",
+            to_world_uri: "world://demo/p_1",
+            from_display_name: "星海实体",
+            to_display_name: "陈明远",
+            flow_direction: "pull",
+            payer_world_uri: "world://demo/p_1",
+            payee_world_uri: "world://demo/ent_a",
+            payer_display_name: "陈明远",
+            payee_display_name: "星海实体",
+            operation: "pull_debit",
+            status: "delivered",
+            amount: "31.50",
+            created_at: "2026-12-30T12:00:30+00:00",
+            updated_at: "2026-12-30T12:00:35+00:00",
+          },
+          {
+            message_id: "MSG-2",
+            from_world_uri: "world://demo/p_1",
+            to_world_uri: "world://demo/ent_a",
+            from_display_name: "陈明远",
+            to_display_name: "星海实体",
+            flow_direction: "push",
+            payer_world_uri: "world://demo/p_1",
+            payee_world_uri: "world://demo/ent_a",
+            payer_display_name: "陈明远",
+            payee_display_name: "星海实体",
+            operation: "settle",
+            status: "pending",
+            amount: "120.00",
+            created_at: "2026-12-30T12:01:00+00:00",
+            updated_at: "2026-12-30T12:01:00+00:00",
+          },
+        ],
+      },
+    })
+  );
+
+  const macroStrip = root.querySelector('[data-oo-society-macro-kpis="1"]');
+  assert.ok(macroStrip, "Society panel must render macro_kpis strip");
+  const kpiInTransit = root.querySelector('[data-oo-society-kpi="在途清算金额"]');
+  assert.ok(kpiInTransit && kpiInTransit.className.includes("oo-soc-kpi-alert"), "alert=true KPI must carry amber alert class");
+  assert.match(macroStrip.textContent, /¥100\.00/);
+  assert.match(macroStrip.textContent, /2 笔资金 · 共 3 笔已达/);
+  assert.match(macroStrip.textContent, /¥120\.00/);
+
+  const flowsSec = root.querySelector('[data-oo-society-clearing-flows="1"]');
+  assert.ok(flowsSec, "Society panel must render clearing flows section");
+  const f1 = root.querySelector('[data-oo-clearing-flow="MSG-1"]');
+  const fPull = root.querySelector('[data-oo-clearing-flow="MSG-PULL"]');
+  const f2 = root.querySelector('[data-oo-clearing-flow="MSG-2"]');
+  assert.ok(f1 && f1.textContent.includes("星海实体 → 陈明远") && f1.textContent.includes("¥68.50") && f1.textContent.includes("已清算"));
+  assert.ok(fPull && fPull.textContent.includes("陈明远 → 星海实体") && fPull.textContent.includes("¥31.50") && fPull.textContent.includes("已清算"), "Pull clearing flow MUST display net payer -> payee direction");
+  assert.ok(f2 && f2.textContent.includes("陈明远 → 星海实体") && f2.textContent.includes("¥120.00") && f2.textContent.includes("在途待清算"));
+});
+
+test("Virtual Society UI renders negotiation_threads section and opens exact thread on 查看/接管对话", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "world_ops" && req.arguments?.op === "counter_list_threads") {
+        return wrapToolResult({
+          target_display_name: "乙精密制造",
+          threads: [
+            {
+              thread_id: "CHAT-NEG-1",
+              target_world_uri: "world://beta/beta_co",
+              public_role: "BetaFrontDesk",
+              public_role_label: "对外接待柜台",
+              caller_world_uri: "world://alpha/alpha_co",
+              caller_display_name: "甲科技集团",
+              handler_mode: "ai",
+              status: "AGREED",
+              turns: [
+                { turn_id: "T1", seq: 1, sender_side: "caller", sender_display_name: "甲科技集团", text: "请问挂牌价是多少？", receipts: [] },
+                { turn_id: "T2", seq: 2, sender_side: "counter", sender_display_name: "对外接待柜台（AI 接待）", text: "**成交单号：`ASO-001`** 已确认成交并锁扣现货。", receipts: [] },
+              ],
+            },
+          ],
+        });
+      }
+      if (req.name === "world_ops" && req.arguments?.op === "counter_set_mode") {
+        const nextMode = req.arguments.handler_mode;
+        return wrapToolResult({
+          public_role: "BetaFrontDesk",
+          handler_mode: nextMode,
+          thread: {
+            thread_id: "CHAT-NEG-1",
+            target_world_uri: "world://beta/beta_co",
+            public_role: "BetaFrontDesk",
+            public_role_label: "对外接待柜台",
+            caller_world_uri: "world://alpha/alpha_co",
+            caller_display_name: "甲科技集团",
+            handler_mode: nextMode,
+            status: "AGREED",
+          },
+        });
+      }
+      return wrapToolResult({ ok: true });
+    },
+    canSendMessage: () => false,
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [],
+      society: {
+        society_id: "default",
+        name: "默认虚拟社会",
+        individual_hosts: [],
+        individuals: [],
+        enterprises: [{ instance_id: "beta_co", display_name: "乙精密制造", ontology_name: "beta", world_uri: "world://beta/beta_co" }],
+        institutions: [],
+        bindings: [],
+        revocations: [],
+        clearing_flows: [],
+        negotiation_threads: [
+          {
+            thread_id: "CHAT-NEG-1",
+            caller_world_uri: "world://alpha/alpha_co",
+            caller_display_name: "甲科技集团",
+            target_world_uri: "world://beta/beta_co",
+            target_display_name: "乙精密制造",
+            public_role: "BetaFrontDesk",
+            public_role_label: "对外接待柜台",
+            handler_mode: "ai",
+            status: "AGREED",
+            turn_count: 4,
+            receipts_count: 1,
+            last_sender_side: "counter",
+            last_text_preview: "### 成交确认 | **成交单号：`ASO-001`** 已确认成交并锁扣现货。",
+            updated_at: "2026-12-30T12:15:00+00:00",
+          },
+        ],
+        counts: { individuals: 0, individual_hosts: 0, enterprises: 1, institutions: 0, active_bindings: 0 },
+      },
+    })
+  );
+
+  const negSec = root.querySelector('[data-oo-society-negotiations="1"]');
+  assert.ok(negSec, "Society panel must render 💬 主体间洽谈实录 section when negotiation_threads non-empty");
+  const row = root.querySelector('[data-oo-negotiation-thread="CHAT-NEG-1"]');
+  assert.ok(row && row.textContent.includes("甲科技集团 ↔ 乙精密制造 · 对外接待柜台"));
+  assert.ok(row.textContent.includes("4 轮") && row.textContent.includes("1 份回执") && row.textContent.includes("已达成"));
+  const tidBadge = row.querySelector('[data-oo-thread-id-badge="CHAT-NEG-1"]');
+  assert.ok(tidBadge && tidBadge.textContent === "CHAT-NEG-1", "Thread ID must be explicitly displayed in society card");
+  const prevEl = row.querySelector(".oo-soc-neg-preview");
+  assert.ok(prevEl && prevEl.textContent.includes("成交单号：ASO-001") && !prevEl.textContent.includes("**") && !prevEl.textContent.includes("`") && !prevEl.textContent.includes("###") && !prevEl.textContent.includes("|"));
+
+  const inspectBtn = root.querySelector('[data-oo-inspect-negotiation="CHAT-NEG-1"]');
+  assert.ok(inspectBtn);
+  await inspectBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "world_ops");
+  assert.equal(calls[0].arguments.op, "counter_list_threads");
+  assert.equal(calls[0].arguments.thread_id, "CHAT-NEG-1");
+  assert.equal(calls[0].arguments.caller_world_uri, "world://alpha/alpha_co");
+  assert.ok(root.querySelector('[data-oo-counter-chat="1"]'), "Inspect button must open counter chat transcript view");
+  assert.ok(root.querySelector('[data-oo-chat-thread-id="CHAT-NEG-1"]'), "Chat header must explicitly show thread_id");
+  assert.match(root.textContent, /已达成/);
+  assert.match(root.textContent, /🤖 AI 接待/);
+  assert.match(root.textContent, /请问挂牌价是多少？/);
+  assert.equal(root.querySelector('[data-oo-counter-input="1"]').disabled, false, "AGREED thread must stay open for follow-up messages");
+
+  // Inline toggle button switches AI -> Human via counter_set_mode and updates header pill immediately!
+  const toggleBtn = root.querySelector('[data-oo-counter-mode-toggle="human"]');
+  assert.ok(toggleBtn && toggleBtn.textContent.includes("切换人工接管"));
+  await toggleBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].arguments.op, "counter_set_mode");
+  assert.equal(calls[1].arguments.world_uri, "world://beta/beta_co");
+  assert.equal(calls[1].arguments.public_role, "BetaFrontDesk");
+  assert.equal(calls[1].arguments.thread_id, "CHAT-NEG-1");
+  assert.equal(calls[1].arguments.handler_mode, "human");
+  assert.match(root.textContent, /👤 人工接管/);
+  assert.ok(root.querySelector('[data-oo-counter-mode-toggle="ai"]'), "Button must flip to 切回 AI 值守 after switching to human");
 });

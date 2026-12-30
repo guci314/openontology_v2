@@ -26,7 +26,7 @@ export const STATUS_LABELS = {
   OPEN: "待处理",
   IN_PROGRESS: "处理中",
   COMPLETED: "已完成",
-  REJECTED: "已驳回",
+  REJECTED: "已退回",
   CANCELLED: "已取消",
   open: "待处理",
   in_progress: "处理中",
