@@ -21,6 +21,7 @@ from examples.facility.domain.facility_domain import (
     AssetUnit,
     DispatcherRole,
     DispatchWorkOrder,
+    FacilityMetricsService,
     RepairTicket,
     facility,
 )
@@ -67,8 +68,9 @@ def test_facility_pim_2x2_shape_and_contracts() -> None:
         "DispatchWorkOrder",
     }
     assert RepairTicket.__oo_transitions__["dispatched"] == ("open", "in_progress", "resolved", "cancelled")
-    assert RepairTicket.__oo_transitions__["in_progress"] == ("dispatched", "resolved", "cancelled")
+    assert RepairTicket.__oo_transitions__["in_progress"] == ("open", "dispatched", "resolved", "cancelled")
     assert RepairTicket.__oo_transitions__["resolved"] == ("closed",)
+    assert AssetUnit.__oo_fields__["tenant_name"].description == "租户/管理部门"
     assert DispatchWorkOrder.__oo_parent_entity__ is not None
     assert DispatchWorkOrder.__oo_parent_entity__.__name__ == "WorkItem"
 
@@ -79,6 +81,15 @@ def test_facility_pim_2x2_shape_and_contracts() -> None:
     assert "RepairTicket.return_to_open" in role.allowed_actions
     assert "RepairTicket.close" in role.allowed_actions
     assert "RepairTicket.cancel" in role.allowed_actions
+    # Main progression actions appear before update_ticket on both RepairTicket and DispatcherRole.
+    allowed_order = list(role.allowed_actions)
+    for primary in ("RepairTicket.dispatch", "RepairTicket.reassign", "RepairTicket.close"):
+        assert allowed_order.index(primary) < allowed_order.index("RepairTicket.update_ticket")
+    ticket_actions = [
+        name for name in facility.actions if name.startswith("RepairTicket.")
+    ]
+    for primary in ("RepairTicket.dispatch", "RepairTicket.reassign", "RepairTicket.close"):
+        assert ticket_actions.index(primary) < ticket_actions.index("RepairTicket.update_ticket")
     assert "RepairTicket.start_repair" not in role.allowed_actions
     assert "RepairTicket.revert_after_rejection" not in role.allowed_actions
     assert "RepairTicket.revert_after_release" not in role.allowed_actions
@@ -632,25 +643,42 @@ def test_facility_reject_after_start_reverts_and_reassigns_end_to_end() -> None:
         )
     ) == "DISPATCH_OPEN_ORDER_REQUIRED"
 
-    # System reverts ticket from in_progress -> dispatched (preserving technician_name for audit).
+    # System reverts ticket from in_progress -> open and clears technician_name (history stays in DispatchWorkOrder).
     system.actions.invoke(
         "RepairTicket.revert_after_rejection",
         ticket_id="T-1",
         reason="外勤开工后拒单退回",
     )
     ticket = dispatcher.objects(RepairTicket).get("T-1")
-    assert ticket.status == "dispatched"
-    assert ticket.technician_name == "李师傅"
+    assert ticket.status == "open"
+    assert ticket.technician_name == ""
 
-    # Dispatcher one-step reassigns to a certified technician.
+    # Calling revert_after_rejection again on an open ticket is rejected.
+    assert _error_code(
+        lambda: system.actions.invoke(
+            "RepairTicket.revert_after_rejection",
+            ticket_id="T-1",
+            reason="重复回退",
+        )
+    ) == "TICKET_NOT_REVERTABLE"
+
+    # Dispatcher directly dispatches to a certified technician (no reassign/return needed).
     second_wi = dispatcher.actions.invoke(
-        "RepairTicket.reassign",
+        "RepairTicket.dispatch",
         ticket_id="T-1",
         technician_name="周师傅",
-        reason="改派持高空作业证师傅",
     ).return_value
     assert second_wi == "WI-T-1-2"
     assert dispatcher.work_items.get(first_wi).status == "REJECTED"
+
+    # While second_wi is OPEN (active), historical REJECTED first_wi cannot trigger revert_after_rejection.
+    assert _error_code(
+        lambda: system.actions.invoke(
+            "RepairTicket.revert_after_rejection",
+            ticket_id="T-1",
+            reason="历史拒单误回退",
+        )
+    ) == "DISPATCH_ORDER_STILL_OPEN"
 
     tech.work_items.start(second_wi)
     system.actions.invoke("RepairTicket.start_repair", ticket_id="T-1")
@@ -874,3 +902,212 @@ def test_facility_localization_labels_sop_and_chinese_errors() -> None:
     assert close_exc.value.code == "TICKET_NOT_RESOLVED"
     assert "待处理" in str(close_exc.value)
     assert "Ticket " not in str(close_exc.value)
+
+    # High-frequency dispatcher actions have concise 2-4 char leading Chinese verbs before '：'.
+    expected_prefixes = {
+        "register_asset_unit": "登记单元：",
+        "create_repair_ticket": "新建报修：",
+        "RepairTicket.dispatch": "派单：",
+        "RepairTicket.reassign": "改派：",
+        "RepairTicket.update_ticket": "修改报修：",
+        "RepairTicket.return_to_open": "退回待派：",
+        "RepairTicket.close": "验收关单：",
+        "RepairTicket.cancel": "取消报修：",
+    }
+    for action_name, prefix in expected_prefixes.items():
+        desc = facility.actions[action_name].description
+        assert desc.startswith(prefix), f"{action_name} description should start with {prefix!r}: {desc!r}"
+
+
+def test_facility_pre_start_rejection_reverts_to_open_and_redispatches() -> None:
+    runtime, dispatcher = _seeded()
+    tech = runtime.osdk(Actor(actor_id="organ:tech", role="FieldTechnicianOrgan"))
+    system = runtime.osdk(Actor(actor_id="system:receipt-relay", role="system"))
+
+    first_wi = dispatcher.actions.invoke(
+        "RepairTicket.dispatch",
+        ticket_id="T-1",
+        technician_name="李师傅",
+    ).return_value
+    assert first_wi == "WI-T-1"
+    assert dispatcher.objects(RepairTicket).get("T-1").status == "dispatched"
+
+    # Technician rejects before starting (OPEN -> REJECTED).
+    tech.work_items.reject(first_wi, reason="无高空作业证，无法接单")
+    assert dispatcher.work_items.get(first_wi).status == "REJECTED"
+
+    # System reverts dispatched -> open and clears technician_name.
+    system.actions.invoke(
+        "RepairTicket.revert_after_rejection",
+        ticket_id="T-1",
+        reason="无高空作业证，无法接单",
+    )
+    ticket = dispatcher.objects(RepairTicket).get("T-1")
+    assert ticket.status == "open"
+    assert ticket.technician_name == ""
+
+    # Historical rejected work order remains intact, and dispatcher directly dispatches a new technician.
+    assert dispatcher.work_items.get(first_wi).status == "REJECTED"
+    second_wi = dispatcher.actions.invoke(
+        "RepairTicket.dispatch",
+        ticket_id="T-1",
+        technician_name="王强",
+    ).return_value
+    assert second_wi == "WI-T-1-2"
+
+    tech.work_items.start(second_wi)
+    system.actions.invoke("RepairTicket.start_repair", ticket_id="T-1")
+    tech.work_items.complete(
+        second_wi,
+        resolution="完成检修并恢复供电",
+        result_payload={"technician_note": "完成检修并恢复供电", "parts_replaced": "断路器x1"},
+    )
+    system.actions.invoke("RepairTicket.resolve", ticket_id="T-1")
+    dispatcher.actions.invoke("RepairTicket.close", ticket_id="T-1")
+
+    ticket = dispatcher.objects(RepairTicket).get("T-1")
+    assert ticket.status == "closed"
+    assert ticket.technician_name == "王强"
+    assert dispatcher.work_items.get(first_wi).status == "REJECTED"
+    assert dispatcher.work_items.get(second_wi).status == "COMPLETED"
+
+
+def test_facility_equipment_unit_autofills_tenant_name_and_shop_requires_it() -> None:
+    _runtime_unused, dispatcher = _seeded()
+
+    # Public equipment unit without tenant_name auto-fills "物业公区".
+    dispatcher.actions.invoke(
+        "register_asset_unit",
+        unit_code="EQ-ELV-01",
+        building="Tower A",
+        floor="B1",
+        unit_type="equipment",
+    )
+    eq1 = dispatcher.objects(AssetUnit).get("EQ-ELV-01")
+    assert eq1 is not None
+    assert eq1.unit_type == "equipment"
+    assert eq1.tenant_name == "物业公区"
+
+    # Public equipment unit with whitespace tenant_name also auto-fills "物业公区".
+    dispatcher.actions.invoke(
+        "register_asset_unit",
+        unit_code="EQ-HVAC-02",
+        building="Tower B",
+        tenant_name="   ",
+        unit_type="equipment",
+    )
+    assert dispatcher.objects(AssetUnit).get("EQ-HVAC-02").tenant_name == "物业公区"
+
+    # Public equipment unit with explicit management department keeps its value.
+    dispatcher.actions.invoke(
+        "register_asset_unit",
+        unit_code="EQ-PUMP-03",
+        building="Tower B",
+        tenant_name="机电工程部",
+        unit_type="equipment",
+    )
+    assert dispatcher.objects(AssetUnit).get("EQ-PUMP-03").tenant_name == "机电工程部"
+
+    # Shop unit still enforces TENANT_NAME_REQUIRED when omitted or blank.
+    assert _error_code(
+        lambda: dispatcher.actions.invoke(
+            "register_asset_unit",
+            unit_code="S-201",
+            building="Tower A",
+            unit_type="shop",
+        )
+    ) == "TENANT_NAME_REQUIRED"
+    assert _error_code(
+        lambda: dispatcher.actions.invoke(
+            "register_asset_unit",
+            unit_code="S-202",
+            building="Tower A",
+            tenant_name="   ",
+            unit_type="shop",
+        )
+    ) == "TENANT_NAME_REQUIRED"
+
+
+def test_facility_declared_kpis_and_workbench_strip(tmp_path: Path) -> None:
+    """验证园区物业纯只读派生 KPI（无台账实体场景）：计算精确、权限隔离、可点击与静态百分比卡片清晰区分。"""
+    from decimal import Decimal
+    from openontology.mcp.m0_tools import create_m0_mcp_server
+
+    runtime, dispatcher = _seeded()
+    tech = runtime.osdk(Actor(actor_id="organ:tech", role="FieldTechnicianOrgan"))
+    system = runtime.osdk(Actor(actor_id="system:receipt-relay", role="system"))
+
+    # T-1 走完闭环 -> closed；T-2 派单中 -> dispatched；T-3 待派 -> open；T-4 取消 -> cancelled（不计入关单率分母）
+    dispatcher.actions.invoke("RepairTicket.dispatch", ticket_id="T-1", technician_name="王师傅")
+    tech.work_items.start("WI-T-1")
+    system.actions.invoke("RepairTicket.start_repair", ticket_id="T-1")
+    tech.work_items.complete(
+        "WI-T-1",
+        resolution="已更换阀门",
+        result_payload={"technician_note": "已更换阀门", "parts_replaced": "阀门x1"},
+    )
+    system.actions.invoke("RepairTicket.resolve", ticket_id="T-1")
+    dispatcher.actions.invoke("RepairTicket.close", ticket_id="T-1")
+
+    dispatcher.actions.invoke("create_repair_ticket", ticket_id="T-2", unit_id="A-101", description="空调异响")
+    dispatcher.actions.invoke("RepairTicket.dispatch", ticket_id="T-2", technician_name="李师傅")
+    dispatcher.actions.invoke("create_repair_ticket", ticket_id="T-3", unit_id="A-101", description="照明闪烁")
+    dispatcher.actions.invoke("create_repair_ticket", ticket_id="T-4", unit_id="A-101", description="误报取消")
+    dispatcher.actions.invoke("RepairTicket.cancel", ticket_id="T-4", reason="租户撤回")
+
+    assert dispatcher.services.invoke(FacilityMetricsService, "kpi_pending_dispatch_tickets") == 1
+    assert dispatcher.services.invoke(FacilityMetricsService, "kpi_active_tickets") == 1
+    assert dispatcher.services.invoke(FacilityMetricsService, "kpi_closed_tickets") == 1
+    # 1 closed / 3 non-cancelled = 33.3%
+    assert dispatcher.services.invoke(FacilityMetricsService, "kpi_closure_rate") == Decimal("33.3")
+
+    # 外部外勤终端无权调用调度员经营 KPI
+    with pytest.raises(PermissionDeniedError):
+        tech.services.invoke(FacilityMetricsService, "kpi_closure_rate")
+
+    # 工作台卡片端到端验证
+    from examples.facility.runtime.facility_runtime import build_runtime as build_facility_runtime
+
+    db_path = tmp_path / "fac_kpi.sqlite3"
+    rt_live = build_facility_runtime(brain_db_url=f"sqlite:///{db_path}")
+    try:
+        d_live = rt_live.osdk(Actor(actor_id="u:dispatcher", role="DispatcherRole"))
+        d_live.actions.invoke(
+            "register_asset_unit", unit_code="A-101", building="Tower A", tenant_name="瑞幸咖啡"
+        )
+        d_live.actions.invoke("create_repair_ticket", ticket_id="T-10", unit_id="A-101", description="漏水")
+        d_live.actions.invoke("create_repair_ticket", ticket_id="T-11", unit_id="A-101", description="门禁故障")
+        d_live.actions.invoke("RepairTicket.dispatch", ticket_id="T-11", technician_name="赵师傅")
+    finally:
+        rt_live.close()
+
+    rt_path = str(Path(__file__).resolve().parents[1] / "runtime" / "facility_runtime.py")
+    srv = create_m0_mcp_server(allow_admin=True, session_store_path=tmp_path / "fac_sessions.json")
+    try:
+        opened = srv.call_tool(
+            "open_session",
+            {
+                "runtime_module": rt_path,
+                "db_path": str(db_path),
+                "role": "DispatcherRole",
+                "actor_id": "human:dispatcher_default",
+                "mode": "live",
+                "emit_cards": True,
+            },
+        )
+        assert opened["ok"], opened
+        dash = opened["data"]["card"]["payload"]["dashboard"]
+        kpis = dash["kpi_strip"]
+        assert [k["label"] for k in kpis] == ["待派报修", "在办工单", "已验收关单", "闭环关单率"]
+        assert [k["formatted_value"] for k in kpis] == ["1 单", "1 单", "0 单", "0%"]
+        assert all(k.get("source") == "declared" for k in kpis)
+        assert [k["entity"] for k in kpis] == ["RepairTicket", "RepairTicket", "RepairTicket", ""]
+        sec_ops = {r["operation"] for r in dash["secondary_readonly"]}
+        assert not (sec_ops & {
+            "kpi_pending_dispatch_tickets",
+            "kpi_active_tickets",
+            "kpi_closed_tickets",
+            "kpi_closure_rate",
+        })
+    finally:
+        srv.session_manager.close_all()

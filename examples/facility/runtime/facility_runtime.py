@@ -34,6 +34,7 @@ Architectural red lines honoured here
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Sequence
 
 from examples.facility.domain.facility_domain import (
@@ -110,12 +111,19 @@ class _DispatcherRoleRunner(RoleRunner):
                             "RepairTicket.start_repair",
                             ticket_id=ticket_id,
                         )
-                    elif status == "REJECTED" and ticket.status == "in_progress":
-                        system_sdk.actions.invoke(
-                            "RepairTicket.revert_after_rejection",
-                            ticket_id=ticket_id,
-                            reason=str(work_item.get("resolution") or ""),
+                    elif status == "REJECTED" and ticket.status in ("dispatched", "in_progress"):
+                        orders = system_sdk.objects(DispatchWorkOrder).filter(ticket_id=ticket_id)
+                        has_active = any(
+                            str(getattr(item, "status", "") or "").strip().upper()
+                            in ("OPEN", "IN_PROGRESS")
+                            for item in orders
                         )
+                        if not has_active:
+                            system_sdk.actions.invoke(
+                                "RepairTicket.revert_after_rejection",
+                                ticket_id=ticket_id,
+                                reason=str(work_item.get("resolution") or ""),
+                            )
                     elif status == "COMPLETED" and ticket.status in ("dispatched", "in_progress"):
                         system_sdk.actions.invoke(
                             "RepairTicket.resolve",
@@ -211,13 +219,16 @@ def _relay_work_order_lifecycle_on_commit(runtime: OntologyRuntime, result: Acti
 def build_runtime(
     *,
     brain_db_url: str = "sqlite:///:memory:",
+    adapter_state_dir: str | Path | None = None,
 ) -> OntologyRuntime:
     """Assemble the complete facility Runtime (zero-arg factory for AI-FDE MCP verification).
 
     The zero-argument call keeps an isolated in-memory brain so repeated factory calls are
     side-effect free. Passing ``brain_db_url`` (e.g. a persistent ``sqlite:///.../brain.sqlite3``)
-    lets ``/oo-run`` / ``oo-m0`` operate on the same governed world.
+    lets ``/oo-run`` / ``oo-m0`` operate on the same governed world. ``adapter_state_dir`` is
+    accepted for runtime-factory compatibility (no stateful external adapter is attached here).
     """
+    _ = adapter_state_dir
     runtime = OntologyRuntime(facility, db_url=brain_db_url, auto_dispatch=True)
 
     # 1) Internal CNS Role -> receipt-relaying RoleRunner (actor-scoped OSDK only).
