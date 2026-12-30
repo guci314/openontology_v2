@@ -583,8 +583,14 @@ class DeepSeekOSDKPersonBrain:
         temperature: float = 0.2,
     ) -> None:
         self.model = model
-        self.base_url = (base_url or os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").rstrip("/")
-        self.api_key = api_key or os.environ.get("OO_SIM_API_KEY") or os.environ.get("DEEPSEEK_API_KEY") or ""
+        try:
+            from openontology.runtime.llm_provider import load_llm_env
+
+            _llm_env = load_llm_env()
+        except Exception:
+            _llm_env = dict(os.environ)
+        self.base_url = (base_url or _llm_env.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").rstrip("/")
+        self.api_key = api_key or _llm_env.get("OO_SIM_API_KEY") or _llm_env.get("DEEPSEEK_API_KEY") or ""
         self.timeout_seconds = timeout_seconds
         self.temperature = temperature
         self._fallback = BoundedRationalityPersonBrain(labor_grid_steps=6, spend_grid_steps=16)

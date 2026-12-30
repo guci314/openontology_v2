@@ -298,7 +298,7 @@ class _ReadOnlySessionContext:
 
     def get(self, entity_cls: type[TEntity], pk: Any) -> Any:
         obj = self._session.get(entity_cls, pk)
-        if obj is None or not self._runtime._rls_allows(self.actor, obj):
+        if obj is None or not self._runtime._rls_allows(self.actor, obj, session=self._session):
             return None
         return self._wrap(obj)
 
@@ -324,7 +324,7 @@ class _ReadOnlySessionContext:
         for col_name, val in filters.items():
             stmt = stmt.where(getattr(entity_cls, col_name) == val)
         rows = list(self._session.scalars(stmt).all())
-        return [self._wrap(r) for r in rows if self._runtime._rls_allows(self.actor, r)]
+        return [self._wrap(r) for r in rows if self._runtime._rls_allows(self.actor, r, session=self._session)]
 
 
 class _SessionTxContext:
@@ -344,7 +344,7 @@ class _SessionTxContext:
 
     def get(self, entity_cls: type[TEntity], pk: Any) -> TEntity | None:
         obj = self._session.get(entity_cls, pk)
-        if obj is not None and not self._runtime._rls_allows(self.actor, obj):
+        if obj is not None and not self._runtime._rls_allows(self.actor, obj, session=self._session):
             return None
         return obj
 
@@ -369,7 +369,7 @@ class _SessionTxContext:
         for col_name, val in filters.items():
             stmt = stmt.where(getattr(entity_cls, col_name) == val)
         rows = list(self._session.scalars(stmt).all())
-        return [r for r in rows if self._runtime._rls_allows(self.actor, r)]
+        return [r for r in rows if self._runtime._rls_allows(self.actor, r, session=self._session)]
 
     def next_id(self, entity_cls: type[Entity], *, prefix: str = "") -> str:
         """Generate a collision-free sequential ID (supports ``{YYYY}/{YY}/{MM}``) inside this transaction."""
@@ -412,7 +412,7 @@ class _SessionTxContext:
                 for k, v in self.actor.rls_tags.items():
                     scope.setdefault(str(k), str(v))
                 obj.rls_scope = scope
-            if not self._runtime._rls_allows(self.actor, obj):
+            if not self._runtime._rls_allows(self.actor, obj, session=self._session):
                 scope_desc = "，".join(f"{k}={v}" for k, v in self.actor.rls_tags.items()) if self.actor.rls_tags else "未分配"
                 raise PermissionDeniedError(
                     f"当前岗位无权写入数据范围之外的记录（当前数据范围：{scope_desc}），请核对所属区域/分部是否正确",
@@ -427,7 +427,7 @@ class _SessionTxContext:
 
     def delete(self, *entities: Entity) -> None:
         for obj in entities:
-            if not self._runtime._rls_allows(self.actor, obj):
+            if not self._runtime._rls_allows(self.actor, obj, session=self._session):
                 raise PermissionDeniedError(
                     f"Actor {self.actor.actor_id!r} cannot delete {type(obj).__name__} outside RLS scope {self.actor.rls_tags!r}",
                     code="RLS_WRITE_FORBIDDEN",

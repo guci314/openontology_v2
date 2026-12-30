@@ -6198,3 +6198,324 @@ test("Virtual Society UI renders negotiation_threads section and opens exact thr
   assert.match(root.textContent, /👤 人工接管/);
   assert.ok(root.querySelector('[data-oo-counter-mode-toggle="ai"]'), "Button must flip to 切回 AI 值守 after switching to human");
 });
+
+test("Enterprise 3-piece UI: CSV/Excel export, two-phase batch import, AttachmentRef upload/chip, and A4 Print button", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => true,
+    callServerTool: async (req) => {
+      calls.push(req);
+      const op = req.arguments && req.arguments.op;
+      if (req.name === "world_ops" && op === "export_tabular") {
+        return wrapToolResult({
+          entity: "Voucher",
+          format: req.arguments.format,
+          filename: `凭证.${req.arguments.format}`,
+          mime_type: "text/csv",
+          row_count: 1,
+          content_base64: Buffer.from("id,name\nV-1,测试\n", "utf8").toString("base64"),
+        });
+      }
+      if (req.name === "world_ops" && op === "import_tabular") {
+        if (req.arguments.dry_run) {
+          return wrapToolResult({
+            mode: "dry_run",
+            total: 1,
+            succeeded: 1,
+            failed: 0,
+            committed: false,
+            rows: [{ row_num: 2, ok: true, params: { vid: "V-2" } }],
+          });
+        }
+        return wrapToolResult({
+          mode: "commit",
+          total: 1,
+          succeeded: 1,
+          failed: 0,
+          committed: true,
+          rows: [{ row_num: 2, ok: true, params: { vid: "V-2" } }],
+        });
+      }
+      if (req.name === "world_ops" && op === "upload_attachment") {
+        return wrapToolResult({
+          attachment: {
+            attachment_id: "ATT-999",
+            filename: "receipt.png",
+            content_type: "image/png",
+            size_bytes: 2048,
+            sha256: "abc",
+          },
+        });
+      }
+      if (req.name === "world_ops" && op === "get_attachment") {
+        return wrapToolResult({
+          attachment_id: "ATT-999",
+          filename: "receipt.png",
+          content_type: "image/png",
+          size_bytes: 2048,
+          content_base64: "iVBORw0KGgo=",
+        });
+      }
+      if (req.name === "world_ops" && op === "render_print_doc") {
+        return wrapToolResult({
+          entity: "Voucher",
+          pk: "V-1",
+          title: "凭证 · V-1",
+          html: "<html><body><h1>凭证 V-1</h1></body></html>",
+        });
+      }
+      return wrapToolResult({ ok: true, data: {} });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. Entity Table card exposes CSV/Excel export & Batch Import drawer
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_id: "ent-tbl-1",
+        card_type: "entity",
+        title: "凭证列表",
+        ontology: "demo",
+        session_id: "s1",
+        mode: "live",
+        actor: { actor_id: "u1", role: "Clerk", rls_tags: {} },
+        payload: {
+          view: "table",
+          entity_type: "Voucher",
+          entity_label: "凭证",
+          primary_key_field: "vid",
+          columns: [
+            { name: "vid", label: "单号", type: "str", masked: false },
+            { name: "att", label: "附件", type: "AttachmentRef", masked: false },
+          ],
+          rows: [
+            {
+              vid: "V-1",
+              att: { attachment_id: "ATT-999", filename: "receipt.png", content_type: "image/png", size_bytes: 2048 },
+            },
+          ],
+          create_actions: [{ action: "create_voucher", label: "新建凭证", description: "新建凭证" }],
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  const csvBtn = root.querySelector('[data-oo-export-csv="Voucher"]');
+  const xlsxBtn = root.querySelector('[data-oo-export-xlsx="Voucher"]');
+  const impOpen = root.querySelector('[data-oo-import-open="Voucher"]');
+  const attChipTbl = root.querySelector('[data-oo-attachment-id="ATT-999"]');
+  assert.ok(csvBtn, "csvBtn missing");
+  assert.ok(xlsxBtn, "xlsxBtn missing");
+  assert.ok(impOpen, "impOpen missing");
+  assert.ok(attChipTbl, "attChipTbl missing");
+
+  await csvBtn.dispatch("click");
+  await xlsxBtn.dispatch("click");
+  assert.ok(calls.some((c) => c.arguments.op === "export_tabular" && c.arguments.format === "csv"));
+  assert.ok(calls.some((c) => c.arguments.op === "export_tabular" && c.arguments.format === "xlsx"));
+
+  // Open import drawer, attach fake CSV file, run dry_run preview, then atomic commit
+  await impOpen.dispatch("click");
+  const fileInp = root.querySelector('[data-oo-import-file="Voucher"]');
+  fileInp.files = [{ name: "batch.csv", text: async () => "单号\nV-2\n" }];
+  await fileInp.dispatch("change");
+  await new Promise((r) => setTimeout(r, 0));
+  const prevBtn = root.querySelector('[data-oo-import-preview="Voucher"]');
+  const commitBtn = root.querySelector('[data-oo-import-commit="Voucher"]');
+  assert.equal(commitBtn.disabled, true, "Commit button must remain disabled until dry_run preview passes");
+  await prevBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(commitBtn.disabled, false, "Commit button unlocks after clean dry_run preview");
+  await commitBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(calls.some((c) => c.arguments.op === "import_tabular" && c.arguments.dry_run === false && c.arguments.atomic === true));
+
+  // 2. Entity Detail card renders AttachmentRef preview modal & A4 Print button
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_id: "ent-det-1",
+        card_type: "entity",
+        title: "凭证 · V-1",
+        ontology: "demo",
+        session_id: "s1",
+        mode: "live",
+        actor: { actor_id: "u1", role: "Clerk", rls_tags: {} },
+        payload: {
+          view: "detail",
+          entity_type: "Voucher",
+          entity_label: "凭证",
+          primary_key_field: "vid",
+          primary_key: "V-1",
+          fields: [
+            { name: "vid", label: "单号", value: "V-1", masked: false },
+            {
+              name: "att",
+              label: "附件",
+              value: { attachment_id: "ATT-999", filename: "receipt.png", content_type: "image/png", size_bytes: 2048 },
+              masked: false,
+            },
+          ],
+          available_actions: [],
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  const detChip = root.querySelector('[data-oo-attachment-id="ATT-999"]');
+  assert.ok(detChip);
+  await detChip.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(root.querySelector('[data-oo-att-preview-modal="ATT-999"]'), "Clicking image attachment chip opens inline preview modal");
+
+  const printBtn = root.querySelector('[data-oo-print-doc="Voucher:V-1"]');
+  assert.ok(printBtn, "Detail card must render 🖨 打印 / 导出 PDF button");
+  await printBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(calls.some((c) => c.arguments.op === "render_print_doc" && c.arguments.pk === "V-1"));
+  assert.ok(root.querySelector('[data-oo-print-modal="V-1"]'), "Print button renders preview modal fallback in headless env");
+
+  // 3. Service form renders x-oo-attachment upload widget & uploads via world_ops
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_id: "svc-att-1",
+        card_type: "service",
+        title: "上传附件表单",
+        ontology: "demo",
+        session_id: "s1",
+        mode: "live",
+        actor: { actor_id: "u1", role: "Clerk", rls_tags: {} },
+        payload: {
+          phase: "form",
+          target: { name: "create_voucher", description: "新建凭证", readonly: false },
+          input_schema: {
+            type: "object",
+            properties: {
+              receipt_file: { type: "object", description: "发票附件", "x-oo-attachment": true, format: "oo-attachment" },
+            },
+          },
+          params: {},
+        },
+        interactions: [],
+      },
+    })
+  );
+  const attInp = root.querySelector('[data-oo-att-file="receipt_file"]');
+  assert.ok(attInp, "x-oo-attachment field must render file upload input");
+  attInp.files = [{ name: "receipt.png", type: "image/png", text: async () => "fake" }];
+  await attInp.dispatch("change");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(calls.some((c) => c.arguments.op === "upload_attachment" && c.arguments.filename === "receipt.png"));
+  assert.match(root.textContent, /receipt\.png/);
+});
+
+test("Standalone prod web ratchet: SOP drawer opens even when hideSessionBar=true and hides live-DB jargon badge", async () => {
+  const { doc, root } = createFakeDoc();
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async () => wrapToolResult({ ok: true, data: {} }),
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.setHostOptions({ hideSessionBar: true });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_id: "role-prod-1",
+        card_type: "role",
+        title: "财务专员工作台",
+        ontology: "expense",
+        ontology_label: "费用报销",
+        session_id: "s-prod",
+        mode: "live",
+        actor: { actor_id: "emp:1", role: "Clerk", display_name: "张华", rls_tags: {} },
+        payload: {
+          role: {
+            name: "Clerk",
+            display_name: "财务专员",
+            sops: [{ name: "guide", trigger: "日常费用报销", instructions: "请先上传发票附件再提交审核。" }],
+          },
+          dashboard: { kpis: [], pending_table: null, global_actions: [], secondary_readonly: [] },
+          entities: ["Voucher"],
+          entity_labels: { Voucher: "报销单" },
+          entity_counts: { Voucher: 0 },
+          inbox: { count: 0, items: [] },
+          write_ops: [],
+          readonly_ops: [],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.doesNotMatch(root.textContent, /正式库/, "Standalone prod host with hideSessionBar=true must not expose 正式库 badge");
+  assert.doesNotMatch(root.textContent, /同步当前状态到对话/, "Standalone prod host without message capability must hide chat sync button");
+  const sopBtn = root.querySelector('[data-oo-sop-toggle="1"]');
+  assert.ok(sopBtn, "Home card must render ? 岗位指引 button");
+  await sopBtn.dispatch("click");
+  assert.match(root.textContent, /请先上传发票附件再提交审核/, "Clicking ? 岗位指引 must render SOP drawer even when hideSessionBar=true");
+});
+
+test("R2 print modal ratchet: Print button never spawns ghost window.open tab and renders single clean modal", async () => {
+  const { doc, root } = createFakeDoc();
+  const prevOpen = globalThis.open;
+  let openCalls = 0;
+  globalThis.open = () => {
+    openCalls += 1;
+    return null;
+  };
+  try {
+    const bridge = {
+      canSendMessage: () => false,
+      callServerTool: async ({ name, arguments: args }) => {
+        if (name === "world_ops" && args.op === "render_print_doc") {
+          return wrapToolResult({ title: "费用报销单 · EXP-002", html: "<html><body>A4</body></html>" });
+        }
+        return wrapToolResult({ ok: true, data: {} });
+      },
+    };
+    const ctrl = createM0CardController({ root, doc, bridge });
+    ctrl.applyToolResult(
+      wrapToolResult({
+        card: {
+          schema: "oo.card/v1",
+          card_id: "ent-detail-print",
+          card_type: "entity",
+          title: "报销单详情",
+          ontology: "expense",
+          session_id: "s1",
+          mode: "live",
+          actor: { actor_id: "u1", role: "FinanceClerk", rls_tags: { branch: "SH" } },
+          payload: {
+            view: "detail",
+            entity_type: "ExpenseVoucher",
+            primary_key: "EXP-002",
+            fields: [{ name: "voucher_id", label: "单号" }],
+            item: { voucher_id: "EXP-002" },
+            related_tables: [],
+            available_actions: [],
+          },
+          interactions: [],
+        },
+      })
+    );
+    const prBtn = root.querySelector('[data-oo-print-doc="ExpenseVoucher:EXP-002"]');
+    assert.ok(prBtn);
+    await prBtn.dispatch("click");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(openCalls, 0, "Print button must NOT call window.open('', '_blank') which spawns a ghost blank tab");
+    const modal = root.querySelector('[data-oo-print-modal="EXP-002"]');
+    assert.ok(modal, "Must open inline print preview modal");
+    assert.match(modal.textContent, /立即打印/);
+    assert.match(modal.textContent, /下载打印页/);
+  } finally {
+    globalThis.open = prevOpen;
+  }
+});

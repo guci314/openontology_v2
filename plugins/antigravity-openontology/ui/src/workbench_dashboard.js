@@ -73,13 +73,23 @@ export function clearStaleReadonlyResult(state, err = null, submittedParams = nu
 
 export function attachTableScrollCue(el, wrapEl) {
   if (!wrapEl || typeof requestAnimationFrame !== "function") return;
-  requestAnimationFrame(() => {
-    if (!wrapEl.isConnected) return;
-    if (wrapEl.scrollWidth > wrapEl.clientWidth + 6 && !wrapEl.querySelector(".oo-table-scroll-cue")) {
-      const cue = el("div", "oo-table-scroll-cue", "↔ 表格列较多，可左右滑动查看全部字段");
-      wrapEl.parentNode && wrapEl.parentNode.insertBefore(cue, wrapEl);
+  const syncCue = () => {
+    if (!wrapEl.isConnected || !wrapEl.parentNode) return;
+    const prev = wrapEl.previousElementSibling;
+    const existing = prev && prev.classList && prev.classList.contains("oo-table-scroll-cue") ? prev : null;
+    const needsCue = wrapEl.scrollWidth > wrapEl.clientWidth + 6;
+    if (needsCue && !existing) {
+      const cue = el("div", "oo-table-scroll-cue", "↔ 表格列较多，可左右滑动查看全部字段与操作");
+      wrapEl.parentNode.insertBefore(cue, wrapEl);
+    } else if (!needsCue && existing) {
+      existing.remove();
     }
-  });
+  };
+  requestAnimationFrame(syncCue);
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(() => syncCue());
+    ro.observe(wrapEl);
+  }
 }
 
 export function ingestRoleDashboardMeta(state, parsed) {
@@ -615,7 +625,7 @@ export function renderSituationHome(
     el(
       "span",
       d.total_live_docs > 0 ? "oo-pill oo-pill-warn" : "oo-pill oo-pill-ok",
-      d.total_live_docs > 0 ? `${d.total_live_docs} 笔活态单据` : "已全部清零"
+      d.total_live_docs > 0 ? `${d.total_live_docs} 笔进行中单据` : "已全部清零"
     )
   );
   qHead.appendChild(qTitleWrap);

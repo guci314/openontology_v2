@@ -782,6 +782,9 @@ _FEEDBACK_HIGH_HINTS = ("comment", "reason", "feedback", "resolution", "reject")
 _FEEDBACK_LOW_HINTS = ("remark", "note", "memo")
 
 
+_TITLE_HINTS = ("title", "subject", "summary", "name", "reason", "description", "memo")
+
+
 def _select_queue_columns(
     ecls: type[Any],
     actor_unmasked: bool,
@@ -817,6 +820,21 @@ def _select_queue_columns(
     _add(pk_name)
     if st_field in ecls.__oo_fields__:
         _add(st_field)
+
+    # Prioritize 1 primary human-readable title/subject/summary column so operators can recognize each row immediately
+    title_field: str | None = None
+    for tok in _TITLE_HINTS:
+        for fname in ecls.__oo_fields__:
+            if fname in seen or fname in masked or fname in skip_cols:
+                continue
+            fl = fname.lower()
+            if fl == tok or fl.endswith(f"_{tok}") or tok in fl:
+                title_field = fname
+                break
+        if title_field:
+            break
+    if title_field:
+        _add(title_field)
 
     # Prioritize 1 populated feedback/comment/reason field (e.g. approval/rejection opinion)
     feedback_field: str | None = None

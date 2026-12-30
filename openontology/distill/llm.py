@@ -34,27 +34,9 @@ _PYTHON_BLOCK_RE = re.compile(r"```(?:python|py)?\s*([\s\S]*?)```", re.IGNORECAS
 
 
 def _load_env_with_dotenv() -> dict[str, str]:
-    env: dict[str, str] = {}
-    for p in (
-        Path.home() / ".dsh" / ".env",
-        Path.home() / ".openontology" / ".env",
-        Path.home() / ".gemini" / "config" / "plugins" / "openontology" / ".env",
-    ):
-        if not p.is_file():
-            continue
-        try:
-            for line in p.read_text(encoding="utf-8").splitlines():
-                s = line.strip()
-                if not s or s.startswith("#") or "=" not in s:
-                    continue
-                k, v = s.split("=", 1)
-                k, v = k.strip(), v.strip().strip('"').strip("'")
-                if k and v:
-                    env[k] = v
-        except OSError:
-            continue
-    env.update({k: v for k, v in os.environ.items() if v})
-    return env
+    from openontology.runtime.llm_provider import load_llm_env
+
+    return load_llm_env()
 
 
 @dataclass(frozen=True)
@@ -67,45 +49,17 @@ class ModelEndpointConfig:
 
 
 def resolve_role_endpoint(slot: RoleSlot) -> ModelEndpointConfig:
-    """Resolve model/endpoint for a distillation role slot from env vars."""
-    env = _load_env_with_dotenv()
-    prefix = f"OO_DISTILL_{slot.upper()}_"
+    """Resolve model/endpoint for a distillation role slot via unified ``llm_provider``."""
+    from openontology.runtime.llm_provider import resolve_llm_endpoint
 
-    custom_key = env.get(f"{prefix}API_KEY")
-    custom_base = env.get(f"{prefix}BASE_URL")
-    custom_model = env.get(f"{prefix}MODEL")
-
-    # Default to DeepSeek (chat for fast generation/simulation, reasoner for red_team/blind_judge)
-    fallback_key = env.get("OO_SIM_API_KEY") or env.get("DEEPSEEK_API_KEY") or env.get("OPENAI_API_KEY") or ""
-    api_key = custom_key or fallback_key
-    if not api_key:
-        raise ValueError(
-            f"No API key configured for distillation slot {slot!r}. "
-            "Set DEEPSEEK_API_KEY, OO_SIM_API_KEY, OPENAI_API_KEY, or OO_DISTILL_<ROLE>_API_KEY."
-        )
-
-    using_deepseek = not custom_base and bool(env.get("DEEPSEEK_API_KEY") or env.get("OO_SIM_API_KEY"))
-    if custom_base:
-        base_url = custom_base
-    elif using_deepseek:
-        base_url = env.get("DEEPSEEK_BASE_URL") or env.get("OO_SIM_BASE_URL") or "https://api.deepseek.com/v1"
-    else:
-        base_url = env.get("OPENAI_BASE_URL") or "https://api.openai.com/v1"
-
-    if custom_model:
-        model = custom_model
-    elif using_deepseek:
-        if slot in ("red_team", "blind_judge"):
-            model = env.get("DEEPSEEK_REASONER_MODEL") or "deepseek-v4-pro"
-        else:
-            model = env.get("DEEPSEEK_MODEL") or "deepseek-flash"
-    else:
-        model = env.get("OPENAI_MODEL") or "gpt-4o-mini"
-
-    ml = model.lower()
-    is_reasoner = any(tok in ml for tok in ("reasoner", "deepseek-flash", "deepseek-v4-pro")) or ml.startswith(("o1", "o3"))
-    temp = None if is_reasoner else (0.4 if slot == "generator" else 0.15)
-    return ModelEndpointConfig(model=model, base_url=base_url, api_key=api_key, temperature=temp)
+    ep = resolve_llm_endpoint(profile=f"distill_{slot}")
+    return ModelEndpointConfig(
+        model=ep.model,
+        base_url=ep.base_url or "https://api.openai.com/v1",
+        api_key=ep.api_key,
+        temperature=ep.temperature,
+        max_tokens=ep.max_tokens if ep.max_tokens is not None else 8192,
+    )
 
 
 def extract_json_payload(raw_text: str) -> Any:

@@ -41,6 +41,7 @@ from .counter_chat import (
     has_configured_counter_llm,
     set_counter_default_mode,
 )
+from .attachments import AttachmentStore, StoredAttachment, sanitize_filename, sniff_verified_mime
 from .bindings import (
     ObjectWorldInstance,
     OntologyWorldInstance,
@@ -70,8 +71,33 @@ from .falsifier import (
 )
 from .gateway import GatewayCallResult, RuntimeGateway
 from .inter_world_chat import run_agent_to_counter_negotiation
+from .llm_provider import (
+    ParsedToolCall,
+    ResolvedLLMEndpoint,
+    build_agents_sdk_model,
+    build_async_openai_client,
+    build_sync_openai_client,
+    encode_tool_name,
+    has_configured_llm,
+    invoke_openai_chat,
+    load_llm_env,
+    resolve_llm_endpoint,
+)
+from .migrations import (
+    AdditiveColumnOp,
+    AdditiveIndexOp,
+    BackupRecord,
+    MigrationPlan,
+    apply_safe_schema_migration,
+    backup_sqlite_db,
+    list_schema_migrations,
+    list_sqlite_backups,
+    plan_schema_migration,
+    restore_sqlite_db,
+)
 from .openai_agents import OpenAIAgentsRoleRunner, OpenAICompatibleLLMClient
 from .osdk import OSDK, ActionsClient, ObjectProxy, ObjectSet, ServicesClient, WorkItemsClient
+from .print_doc import render_entity_print_html
 from .runner import LLMClient, LLMResponse, RoleRunner, RunnerTrace, StepRecord, ToolCall
 from .society import (
     OntologyRegistry,
@@ -84,6 +110,13 @@ from .society import (
     resolve_default_society_dir,
 )
 from .sync_rules import SyncContext, SyncRule
+from .tabular import (
+    export_entity_tabular,
+    export_rows_to_csv_bytes,
+    export_rows_to_xlsx_bytes,
+    parse_tabular_bytes,
+    run_batch_import,
+)
 
 __all__ = [
     "OntologyRuntime",
@@ -123,6 +156,36 @@ __all__ = [
     "RuntimeGateway",
     "GatewayCallResult",
     "run_agent_to_counter_negotiation",
+    "ParsedToolCall",
+    "ResolvedLLMEndpoint",
+    "build_agents_sdk_model",
+    "build_async_openai_client",
+    "build_sync_openai_client",
+    "encode_tool_name",
+    "has_configured_llm",
+    "invoke_openai_chat",
+    "load_llm_env",
+    "resolve_llm_endpoint",
+    "AdditiveColumnOp",
+    "AdditiveIndexOp",
+    "BackupRecord",
+    "MigrationPlan",
+    "apply_safe_schema_migration",
+    "backup_sqlite_db",
+    "list_schema_migrations",
+    "list_sqlite_backups",
+    "plan_schema_migration",
+    "restore_sqlite_db",
+    "AttachmentStore",
+    "StoredAttachment",
+    "sanitize_filename",
+    "sniff_verified_mime",
+    "render_entity_print_html",
+    "export_entity_tabular",
+    "export_rows_to_csv_bytes",
+    "export_rows_to_xlsx_bytes",
+    "parse_tabular_bytes",
+    "run_batch_import",
     "Clock",
     "ScheduledJob",
     "CounterChatManager",

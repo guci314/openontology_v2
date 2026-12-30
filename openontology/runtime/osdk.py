@@ -218,6 +218,7 @@ class ObjectSet(Generic[TEntity]):
             offset_val=self._offset if include_paging else None,
             actor=self._sdk.actor,
             rls_unscoped=self._sdk._runtime._is_rls_unscoped(self._sdk.actor),
+            entities=self._sdk._runtime.ontology.entities,
         )
 
     def _needs_work_item_rls_filter(self) -> bool:
@@ -235,6 +236,7 @@ class ObjectSet(Generic[TEntity]):
                 offset_val=None,
                 actor=self._sdk.actor,
                 rls_unscoped=self._sdk._runtime._is_rls_unscoped(self._sdk.actor),
+                entities=self._sdk._runtime.ontology.entities,
             )
             with self._sdk._runtime._session_factory() as session:
                 rows = [
@@ -305,6 +307,7 @@ class ObjectSet(Generic[TEntity]):
                 specs=specs,
                 allowed_pks=allowed_pks,
                 rls_unscoped=self._sdk._runtime._is_rls_unscoped(self._sdk.actor),
+                entities=self._sdk._runtime.ontology.entities,
             )
 
     def get(self, pk: Any) -> ObjectProxy[TEntity] | None:

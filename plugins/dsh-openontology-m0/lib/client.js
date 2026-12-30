@@ -3754,14 +3754,24 @@ function clearStaleReadonlyResult(state, err = null, submittedParams = null) {
 function attachTableScrollCue(el, wrapEl) {
   if (!wrapEl || typeof requestAnimationFrame !== "function")
     return;
-  requestAnimationFrame(() => {
-    if (!wrapEl.isConnected)
+  const syncCue = () => {
+    if (!wrapEl.isConnected || !wrapEl.parentNode)
       return;
-    if (wrapEl.scrollWidth > wrapEl.clientWidth + 6 && !wrapEl.querySelector(".oo-table-scroll-cue")) {
-      const cue = el("div", "oo-table-scroll-cue", "↔ 表格列较多，可左右滑动查看全部字段");
-      wrapEl.parentNode && wrapEl.parentNode.insertBefore(cue, wrapEl);
+    const prev = wrapEl.previousElementSibling;
+    const existing = prev && prev.classList && prev.classList.contains("oo-table-scroll-cue") ? prev : null;
+    const needsCue = wrapEl.scrollWidth > wrapEl.clientWidth + 6;
+    if (needsCue && !existing) {
+      const cue = el("div", "oo-table-scroll-cue", "↔ 表格列较多，可左右滑动查看全部字段与操作");
+      wrapEl.parentNode.insertBefore(cue, wrapEl);
+    } else if (!needsCue && existing) {
+      existing.remove();
     }
-  });
+  };
+  requestAnimationFrame(syncCue);
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(() => syncCue());
+    ro.observe(wrapEl);
+  }
 }
 function ingestRoleDashboardMeta(state, parsed) {
   if (!parsed || !parsed.data || !parsed.data.role_dashboard_meta)
@@ -4205,7 +4215,7 @@ function renderSituationHome(el, card, state, { invokeServerTool, executeWriteAc
   const qHead = el("div", "oo-wb-section-head");
   const qTitleWrap = el("div", "oo-wb-section-title-wrap");
   qTitleWrap.appendChild(el("span", "oo-wb-section-title", "⚡ 此刻待处理"));
-  qTitleWrap.appendChild(el("span", d.total_live_docs > 0 ? "oo-pill oo-pill-warn" : "oo-pill oo-pill-ok", d.total_live_docs > 0 ? `${d.total_live_docs} 笔活态单据` : "已全部清零"));
+  qTitleWrap.appendChild(el("span", d.total_live_docs > 0 ? "oo-pill oo-pill-warn" : "oo-pill oo-pill-ok", d.total_live_docs > 0 ? `${d.total_live_docs} 笔进行中单据` : "已全部清零"));
   qHead.appendChild(qTitleWrap);
   const globalBar = el("div", "oo-actions oo-actions-inline oo-wb-global-actions");
   globalBar.setAttribute("data-oo-wb-primary-actions", "1");
@@ -4356,6 +4366,1519 @@ function renderSituationHome(el, card, state, { invokeServerTool, executeWriteAc
     renderInboxSection(wrap, card);
   }
   return wrap;
+}
+
+// ../antigravity-openontology/ui/src/schema_form.js
+function buildSchemaFormWithCtx(ctx, {
+  sessionId,
+  targetName,
+  displayLabel,
+  readonly,
+  inputSchema,
+  initialParams,
+  lockedFields,
+  description,
+  requiresConfirm = false,
+  actionStyle = null,
+  mode = "live",
+  onClose
+}) {
+  const { documentRef, root, state, el, invokeServerTool, executeWriteAction, renderAttachmentInput } = ctx;
+  const schema = inputSchema && inputSchema.properties && Object.keys(inputSchema.properties).length > 0 ? inputSchema : inferSchemaFromParams(initialParams);
+  const props = schema.properties || {};
+  const requiredSet = new Set(Array.isArray(schema.required) ? schema.required : []);
+  const locked = lockedFields && typeof lockedFields === "object" ? lockedFields : {};
+  const init = { ...initialParams && typeof initialParams === "object" ? initialParams : {}, ...locked };
+  const form = el("form", "oo-form");
+  form.setAttribute("data-oo-form-target", targetName);
+  form.addEventListener("input", () => {
+    state.isFormDirty = true;
+  });
+  form.addEventListener("change", () => {
+    state.isFormDirty = true;
+  });
+  const niceLabel = displayLabel || formatActionLabel(targetName, description);
+  const head = el("div", "oo-form-head");
+  head.appendChild(el("span", "", `${readonly ? "\uD83D\uDD0D 查询条件" : "⚡ 填写信息"} · ${niceLabel}`));
+  if (description && description !== niceLabel && description !== targetName && !description.includes("->")) {
+    head.appendChild(el("span", "oo-badge", description));
+  }
+  form.appendChild(head);
+  const grid = el("div", "oo-form-grid");
+  const advGrid = el("div", "oo-form-grid");
+  const controls = new Map;
+  const hiddenLockedValues = {};
+  let advCount = 0;
+  const errBox = el("div", "oo-form-err", "");
+  errBox.style.display = "none";
+  const clearFormErr = () => {
+    errBox.textContent = "";
+    errBox.style.display = "none";
+  };
+  for (const [fname, fschema] of Object.entries(props)) {
+    const isLocked = fname in locked && locked[fname] !== undefined && locked[fname] !== null;
+    if (isLocked && typeof onClose === "function") {
+      hiddenLockedValues[fname] = locked[fname];
+      continue;
+    }
+    const fieldBox = el("div", "oo-field");
+    const lbl = documentRef.createElement("label");
+    const rawDescOrTitle = fschema && fschema.description && /[\u4e00-\u9fff]/.test(String(fschema.description)) && String(fschema.description) || fschema && fschema.title && /[\u4e00-\u9fff]/.test(String(fschema.title)) && String(fschema.title) || "";
+    const cleanRawTitle = rawDescOrTitle ? rawDescOrTitle.split(/[：:。，,\n]/)[0].replace(/[（(][^）)]*[）)]?/g, "").trim() : "";
+    const fieldTitle = cleanRawTitle ? cleanRawTitle.slice(0, 16) : formatFieldLabel(fname);
+    lbl.textContent = fieldTitle;
+    lbl.title = rawDescOrTitle || fname;
+    if (requiredSet.has(fname))
+      lbl.appendChild(el("span", "oo-req", "*"));
+    if (isLocked)
+      lbl.appendChild(el("span", "oo-badge oo-badge-mask", "\uD83D\uDD12 已锁定"));
+    if (fschema && fschema["x-oo-auto-generated"])
+      lbl.appendChild(el("span", "oo-badge", "自动生成"));
+    fieldBox.appendChild(lbl);
+    const ftype = resolvePropType(fschema);
+    const isAttachmentField = Boolean(fschema && (fschema["x-oo-attachment"] || fschema.format === "oo-attachment" || Array.isArray(fschema.anyOf) && fschema.anyOf.some((s) => s && (s["x-oo-attachment"] || s.format === "oo-attachment"))));
+    const itemObjSchema = resolveArrayItemObjectSchema(fschema, schema);
+    const isMaskedField = Boolean(fschema && fschema["x-oo-masked"]);
+    const rawInitCandidate = fname in init ? init[fname] : fschema.default;
+    const maskedRedactedInit = isMaskedField && rawInitCandidate === "***";
+    const rawInit = maskedRedactedInit ? "" : rawInitCandidate;
+    if (isAttachmentField && typeof renderAttachmentInput === "function") {
+      fieldBox.className = "oo-field oo-field-wide";
+      const attHandle = renderAttachmentInput({
+        fname,
+        fieldTitle,
+        initialValue: rawInit,
+        disabled: isLocked,
+        sessionId: sessionId || state.activeSessionId
+      });
+      fieldBox.appendChild(attHandle.node);
+      controls.set(fname, {
+        ctrl: attHandle.node,
+        ftype: "attachment",
+        required: requiredSet.has(fname),
+        label: fieldTitle,
+        getValue: attHandle.getValue
+      });
+      grid.appendChild(fieldBox);
+      continue;
+    }
+    if (itemObjSchema) {
+      fieldBox.className = "oo-field oo-field-wide";
+      const itemProps = itemObjSchema.properties || {};
+      const itemReqSet = new Set(Array.isArray(itemObjSchema.required) ? itemObjSchema.required : []);
+      const editorWrap = el("div", "oo-line-editor");
+      editorWrap.setAttribute("data-oo-line-editor", fname);
+      const tbl = el("table", "oo-table oo-line-table");
+      const thead = documentRef.createElement("thead");
+      const trH = documentRef.createElement("tr");
+      for (const [subK, subS] of Object.entries(itemProps)) {
+        let subLabel = subK;
+        if (subS && subS.description && /[\u4e00-\u9fff]/.test(String(subS.description))) {
+          const rawD = String(subS.description).split(/[：:。，,\n]/)[0].trim();
+          subLabel = rawD.replace(/[（(][^）)]*[）)]?/g, "").trim().slice(0, 12) || rawD.slice(0, 12);
+        }
+        const th = el("th", "", subLabel + (itemReqSet.has(subK) ? " *" : ""));
+        th.title = subS && subS.description || subK;
+        trH.appendChild(th);
+      }
+      trH.appendChild(el("th", "", "操作"));
+      thead.appendChild(trH);
+      tbl.appendChild(thead);
+      const tbody = documentRef.createElement("tbody");
+      const rowEntries = [];
+      const qtyKey = Object.keys(itemProps).find((k) => /^(?:qty|quantity|count|num|units|pieces)$/i.test(k) || /^(?:qty|quantity)_/i.test(k) || /_(?:qty|quantity|count|units|pieces)$/i.test(k)) || Object.keys(itemProps).find((k) => {
+        const sc = itemProps[k];
+        if (!sc || typeof sc !== "object")
+          return false;
+        const t = resolvePropType(sc);
+        if (t !== "integer" && t !== "number" && t !== "decimal")
+          return false;
+        const desc = String(sc.description || sc.title || "");
+        return /(?:数量|吨数|件数|台数|套数|重量)/.test(desc) && !/(?:单价|价格|金额|税率|费率|合计)/.test(desc);
+      }) || null;
+      const priceKey = Object.keys(itemProps).find((k) => /(unit_price|price|unit_cost|unit_fee)/i.test(k) && !RATE_FIELD_RE.test(k));
+      const taxKey = Object.keys(itemProps).find((k) => /^(?:tax_amount|vat_amount|tax)$/i.test(k) || /_tax_amount$/i.test(k));
+      const taxRateKey = Object.keys(itemProps).find((k) => /(?:^tax_rate$|_tax_rate$|^vat_rate$|^rate$)/i.test(k));
+      const amountKey = Object.keys(itemProps).find((k) => k !== taxKey && k !== taxRateKey && /(?:amount|subtotal|net_value|unit_price|price|cost|fee|total)/i.test(k) && !RATE_FIELD_RE.test(k) && !COUNT_FIELD_RE.test(k)) || null;
+      const summaryLine = el("div", "oo-line-summary", "");
+      const currencySym = resolveCurrencySymbol(init.currency || fschema && fschema["x-oo-currency"] || "");
+      const updateLineSummary = () => {
+        if (rowEntries.length === 0) {
+          summaryLine.textContent = "共 0 行明细";
+          return;
+        }
+        if (qtyKey && priceKey) {
+          let amtScaled = 0n;
+          let taxScaled = 0n;
+          for (const re of rowEntries) {
+            const q = _parseScaledDecimal(re.cellCtrls.get(qtyKey)?.ctrl?.value ?? "0", 4);
+            const p = _parseScaledDecimal(re.cellCtrls.get(priceKey)?.ctrl?.value ?? "0", 4);
+            let lineScaled = 0n;
+            if (q !== null && p !== null && q > 0n && p > 0n) {
+              lineScaled = q * p / 10000n;
+              amtScaled += lineScaled;
+            }
+            if (taxKey) {
+              const t = _parseScaledDecimal(re.cellCtrls.get(taxKey)?.ctrl?.value ?? "0", 4);
+              if (t !== null)
+                taxScaled += t;
+            } else if (taxRateKey && lineScaled > 0n) {
+              const r = _parseScaledDecimal(re.cellCtrls.get(taxRateKey)?.ctrl?.value ?? "0", 4);
+              if (r !== null && r > 0n) {
+                taxScaled += (lineScaled * r + 5000n) / 10000n;
+              }
+            }
+          }
+          if (taxKey || taxRateKey) {
+            const grand = amtScaled + taxScaled;
+            summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 不含税合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)} · 预估税额：${currencySym}${_formatScaledDecimal(taxScaled, 4)} · 价税合计：${currencySym}${_formatScaledDecimal(grand, 4)}`;
+          } else {
+            summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)}`;
+          }
+        } else if (amountKey) {
+          let amtScaled = 0n;
+          let taxScaled = 0n;
+          for (const re of rowEntries) {
+            const a = _parseScaledDecimal(re.cellCtrls.get(amountKey)?.ctrl?.value ?? "0", 4);
+            if (a !== null)
+              amtScaled += a;
+            if (taxKey) {
+              const t = _parseScaledDecimal(re.cellCtrls.get(taxKey)?.ctrl?.value ?? "0", 4);
+              if (t !== null)
+                taxScaled += t;
+            } else if (taxRateKey && a !== null) {
+              const r = _parseScaledDecimal(re.cellCtrls.get(taxRateKey)?.ctrl?.value ?? "0", 4);
+              if (r !== null && r > 0n) {
+                taxScaled += (a * r + 5000n) / 10000n;
+              }
+            }
+          }
+          if (taxKey || taxRateKey) {
+            const grand = amtScaled + taxScaled;
+            summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 不含税合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)} · 预估税额：${currencySym}${_formatScaledDecimal(taxScaled, 4)} · 价税合计：${currencySym}${_formatScaledDecimal(grand, 4)}`;
+          } else {
+            summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)}`;
+          }
+        } else {
+          summaryLine.textContent = `共 ${rowEntries.length} 行明细`;
+        }
+      };
+      const addLineRow = (seedObj = {}) => {
+        clearFormErr();
+        const tr = documentRef.createElement("tr");
+        const cellCtrls = new Map;
+        for (const [subK, subS] of Object.entries(itemProps)) {
+          const td = documentRef.createElement("td");
+          const subType = resolvePropType(subS);
+          const subChoiceLabels = subS && subS["x-oo-choice-labels"] || null;
+          let subCtrl;
+          if (subType === "ref_select") {
+            subCtrl = el("select", "oo-input oo-line-input");
+            const opts = subS["x-oo-options"] || [];
+            const hasSeed = seedObj && seedObj[subK] !== undefined && seedObj[subK] !== null && String(seedObj[subK]) !== "";
+            const autoSelectSoleSub = !hasSeed && itemReqSet.has(subK) && opts.length === 1;
+            if (!autoSelectSoleSub) {
+              const blank = el("option", "", "-- 请选择 --");
+              blank.value = "";
+              subCtrl.appendChild(blank);
+            }
+            for (const item of opts) {
+              const o = el("option", "", String(item.label || item.value));
+              o.value = String(item.value);
+              if (item.meta && item.meta.unit_price !== undefined)
+                o.dataset.ooUnitPrice = String(item.meta.unit_price);
+              if (hasSeed && String(seedObj[subK]) === String(item.value) || autoSelectSoleSub) {
+                o.selected = true;
+                subCtrl.value = String(item.value);
+              }
+              subCtrl.appendChild(o);
+            }
+            subCtrl.addEventListener("change", () => {
+              const sel = subCtrl.options && subCtrl.options[subCtrl.selectedIndex];
+              const autoP = sel && sel.dataset ? sel.dataset.ooUnitPrice : "";
+              const pEntry = priceKey ? cellCtrls.get(priceKey) : null;
+              if (autoP && pEntry && pEntry.ctrl && (!pEntry.ctrl.value.trim() || pEntry.ctrl.dataset.ooAutoPrice === pEntry.ctrl.value.trim())) {
+                pEntry.ctrl.value = autoP;
+                pEntry.ctrl.dataset.ooAutoPrice = autoP;
+                updateLineSummary();
+              }
+            });
+          } else if (subType === "enum") {
+            subCtrl = el("select", "oo-input oo-line-input");
+            for (const ov of subS.enum) {
+              const o = el("option", "", formatStatus(ov, subChoiceLabels));
+              o.value = String(ov);
+              if (seedObj && seedObj[subK] !== undefined && String(seedObj[subK]) === String(ov))
+                o.selected = true;
+              subCtrl.appendChild(o);
+            }
+          } else {
+            subCtrl = el("input", "oo-input oo-line-input");
+            if (subType === "decimal") {
+              subCtrl.type = "text";
+              subCtrl.setAttribute("inputmode", "decimal");
+            } else {
+              subCtrl.type = subType === "integer" || subType === "number" ? "number" : "text";
+              if (subType === "integer")
+                subCtrl.step = "1";
+              else if (subType === "number")
+                subCtrl.step = "any";
+            }
+            const initCell = seedObj && seedObj[subK] !== undefined ? seedObj[subK] : subS.default;
+            if (initCell !== undefined && initCell !== null)
+              subCtrl.value = String(initCell);
+            if (subS && subS.description)
+              subCtrl.placeholder = String(subS.description);
+          }
+          subCtrl.setAttribute("data-oo-sub-field", subK);
+          if (subK === qtyKey || subK === priceKey || subK === amountKey || subK === taxKey || subK === taxRateKey) {
+            subCtrl.addEventListener("input", () => updateLineSummary());
+            subCtrl.addEventListener("change", () => updateLineSummary());
+          }
+          if (isLocked)
+            subCtrl.disabled = true;
+          cellCtrls.set(subK, { ctrl: subCtrl, ftype: subType, required: itemReqSet.has(subK), label: subS.description || subK });
+          td.appendChild(subCtrl);
+          tr.appendChild(td);
+        }
+        const tdAct = documentRef.createElement("td");
+        const delBtn = el("button", "oo-btn oo-btn-danger", "删除");
+        delBtn.type = "button";
+        delBtn.disabled = isLocked;
+        const entryObj = { tr, cellCtrls };
+        delBtn.addEventListener("click", () => {
+          const idx = rowEntries.indexOf(entryObj);
+          if (idx >= 0)
+            rowEntries.splice(idx, 1);
+          tr.remove();
+          clearFormErr();
+          updateLineSummary();
+        });
+        tdAct.appendChild(delBtn);
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
+        rowEntries.push(entryObj);
+        updateLineSummary();
+      };
+      const isNullableArr = Array.isArray(fschema.anyOf) && fschema.anyOf.some((s) => s && s.type === "null");
+      const isOptionalArray = !requiredSet.has(fname) || isNullableArr || fschema.default === null || Array.isArray(fschema.default) && fschema.default.length === 0;
+      const seedRows = Array.isArray(rawInit) && rawInit.length > 0 ? rawInit : isOptionalArray ? [] : [{}];
+      for (const sr of seedRows)
+        addLineRow(sr && typeof sr === "object" ? sr : {});
+      updateLineSummary();
+      tbl.appendChild(tbody);
+      const tblWrap = el("div", "oo-table-wrap");
+      tblWrap.appendChild(tbl);
+      editorWrap.appendChild(tblWrap);
+      editorWrap.appendChild(summaryLine);
+      if (!isLocked) {
+        const addBar = el("div", "oo-actions");
+        const addBtn = el("button", "oo-btn", "+ 添加明细行");
+        addBtn.type = "button";
+        addBtn.setAttribute("data-oo-add-line", fname);
+        addBtn.addEventListener("click", () => addLineRow({}));
+        addBar.appendChild(addBtn);
+        editorWrap.appendChild(addBar);
+      }
+      controls.set(fname, {
+        ctrl: editorWrap,
+        ftype: "object_array",
+        required: requiredSet.has(fname) && !isOptionalArray,
+        optional: isOptionalArray,
+        label: fieldTitle,
+        rowEntries
+      });
+      fieldBox.appendChild(editorWrap);
+      grid.appendChild(fieldBox);
+      continue;
+    }
+    let ctrl;
+    if (ftype === "ref_select") {
+      ctrl = el("select", "oo-input");
+      const opts = fschema["x-oo-options"] || [];
+      const hasMatch = rawInit !== undefined && rawInit !== null && opts.some((o) => String(o.value) === String(rawInit));
+      const autoSelectSole = !hasMatch && requiredSet.has(fname) && opts.length === 1;
+      if (!hasMatch && !autoSelectSole) {
+        const curHint = fschema["x-oo-current-value"] ? `（当前：${fschema["x-oo-current-value"]}）` : "";
+        const blankOpt = el("option", "", `-- 请选择${curHint} --`);
+        blankOpt.value = "";
+        blankOpt.selected = true;
+        ctrl.appendChild(blankOpt);
+      }
+      for (const item of opts) {
+        const opt = el("option", "", String(item.label || item.value));
+        opt.value = String(item.value);
+        if (rawInit !== undefined && rawInit !== null && String(rawInit) === String(item.value) || autoSelectSole) {
+          opt.selected = true;
+          ctrl.value = String(item.value);
+        }
+        ctrl.appendChild(opt);
+      }
+      if (isLocked)
+        ctrl.disabled = true;
+    } else if (ftype === "enum") {
+      ctrl = el("select", "oo-input");
+      const chLabels = fschema && fschema["x-oo-choice-labels"] || null;
+      for (const optVal of fschema.enum) {
+        const opt = el("option", "", formatStatus(optVal, chLabels));
+        opt.value = String(optVal);
+        if (rawInit !== undefined && String(rawInit) === String(optVal))
+          opt.selected = true;
+        ctrl.appendChild(opt);
+      }
+      if (isLocked)
+        ctrl.disabled = true;
+    } else if (ftype === "boolean") {
+      ctrl = el("input", "oo-checkbox");
+      ctrl.type = "checkbox";
+      ctrl.checked = Boolean(rawInit);
+      if (isLocked)
+        ctrl.disabled = true;
+    } else if (ftype === "decimal") {
+      ctrl = el("input", "oo-input");
+      ctrl.type = "text";
+      ctrl.setAttribute("inputmode", "decimal");
+      if (rawInit !== undefined && rawInit !== null)
+        ctrl.value = String(rawInit);
+      if (isLocked) {
+        ctrl.readOnly = true;
+        ctrl.setAttribute("readonly", "readonly");
+      }
+    } else if (ftype === "integer" || ftype === "number") {
+      ctrl = el("input", "oo-input");
+      ctrl.type = "number";
+      ctrl.step = ftype === "integer" ? "1" : "any";
+      if (rawInit !== undefined && rawInit !== null)
+        ctrl.value = String(rawInit);
+      if (isLocked) {
+        ctrl.readOnly = true;
+        ctrl.setAttribute("readonly", "readonly");
+      }
+    } else {
+      const isDateTimeField = Boolean(fschema && (fschema.format === "date-time" || Array.isArray(fschema.anyOf) && fschema.anyOf.some((s) => s && s.format === "date-time")));
+      const initText = rawInit !== undefined && rawInit !== null ? typeof rawInit === "object" ? JSON.stringify(rawInit) : String(rawInit) : "";
+      if (isDateTimeField && !isLocked) {
+        ctrl = el("input", "oo-input");
+        ctrl.type = "datetime-local";
+        if (initText) {
+          const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/.test(initText);
+          if (hasTz) {
+            const dtObj = new Date(initText);
+            if (!Number.isNaN(dtObj.getTime())) {
+              const pad = (n) => String(n).padStart(2, "0");
+              ctrl.value = `${dtObj.getFullYear()}-${pad(dtObj.getMonth() + 1)}-${pad(dtObj.getDate())}T${pad(dtObj.getHours())}:${pad(dtObj.getMinutes())}`;
+            }
+          }
+          if (!ctrl.value) {
+            const mDt = initText.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+            ctrl.value = mDt ? `${mDt[1]}T${mDt[2]}` : initText;
+          }
+        }
+      } else {
+        const useTextarea = !isLocked && (LONG_TEXT_FIELD_RE.test(fname) || initText.length > 24);
+        if (useTextarea) {
+          fieldBox.className = "oo-field oo-field-wide";
+          ctrl = el("textarea", "oo-input oo-textarea");
+          ctrl.rows = 3;
+          if (initText)
+            ctrl.value = initText;
+        } else {
+          ctrl = el("input", "oo-input");
+          ctrl.type = "text";
+          if (initText)
+            ctrl.value = initText;
+        }
+      }
+      if (isLocked) {
+        ctrl.readOnly = true;
+        ctrl.setAttribute("readonly", "readonly");
+      }
+    }
+    ctrl.name = fname;
+    ctrl.setAttribute("data-oo-field", fname);
+    if (ctrl.tagName === "INPUT" && ctrl.type !== "checkbox" || ctrl.tagName === "TEXTAREA") {
+      if (fschema && fschema["x-oo-auto-generated"]) {
+        const rawPfx = String(fschema["x-oo-auto-prefix"] || "").replace(/\{YYYY\}/g, "2026").replace(/\{YY\}/g, "26").replace(/\{MM\}/g, "01");
+        const stem = rawPfx ? rawPfx.endsWith("-") || rawPfx.endsWith("_") ? rawPfx : `${rawPfx}-` : "";
+        const pfx = stem ? `${stem}001` : "自动编号";
+        ctrl.placeholder = `留空则系统自动生成（如 ${pfx}）`;
+      } else if (maskedRedactedInit) {
+        ctrl.placeholder = "为保障数据安全，请重新输入新值";
+      } else if (fschema && fschema["x-oo-ref-entity"] && (!fschema["x-oo-options"] || fschema["x-oo-options"].length === 0)) {
+        const isCurPublic = Boolean(state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__");
+        const curEntLabels = state.currentCard && state.currentCard.payload && state.currentCard.payload.entity_labels || {};
+        const refLabelRaw = formatEntityLabel(fschema["x-oo-ref-entity"], curEntLabels);
+        const refLabel = /^[A-Za-z][A-Za-z0-9_]*$/.test(String(refLabelRaw || "")) ? fieldTitle : refLabelRaw;
+        ctrl.placeholder = isCurPublic ? "请输入编号（可先通过上方公开查询获取或联系对接人员）" : `当前暂无可用的${refLabel}，请先在工作台新增或直接填写编号`;
+      } else if (fschema && fschema["x-oo-current-value"]) {
+        ctrl.placeholder = `当前值：${fschema["x-oo-current-value"]}，请输入新${fieldTitle}`;
+      } else if (fschema && fschema.description) {
+        ctrl.placeholder = `请输入${fieldTitle}`;
+      }
+    }
+    controls.set(fname, { ctrl, ftype, required: requiredSet.has(fname), label: fieldTitle });
+    fieldBox.appendChild(ctrl);
+    const isAdv = Boolean(fschema && fschema["x-oo-advanced"] && !requiredSet.has(fname) && !isLocked && (rawInit === undefined || rawInit === null || rawInit === ""));
+    if (isAdv) {
+      advGrid.appendChild(fieldBox);
+      advCount += 1;
+    } else {
+      grid.appendChild(fieldBox);
+    }
+  }
+  form.appendChild(grid);
+  if (advCount > 0) {
+    const advWrap = el("div", "oo-adv-wrap");
+    const advToggle = el("button", "oo-btn oo-adv-toggle", `⚙ 高级选项（可选，${advCount} 项） ▸`);
+    advToggle.type = "button";
+    advGrid.style.display = "none";
+    advGrid.className = "oo-form-grid oo-adv-grid";
+    let advOpen = false;
+    advToggle.addEventListener("click", () => {
+      advOpen = !advOpen;
+      advGrid.style.display = advOpen ? "" : "none";
+      advToggle.textContent = `⚙ 高级选项（可选，${advCount} 项） ${advOpen ? "▾" : "▸"}`;
+    });
+    advWrap.append(advToggle, advGrid);
+    form.appendChild(advWrap);
+  }
+  form.appendChild(errBox);
+  const bar = el("div", "oo-actions");
+  const isDangerStyle = actionStyle ? actionStyle === "danger" : Boolean(requiresConfirm);
+  const submitLabel = readonly ? "执行查询" : requiresConfirm ? isDangerStyle ? "⚠ 预演并确认" : "✓ 预演并确认" : mode === "sandbox" ? "✓ 沙盘提交" : "✓ 提交";
+  const submitBtn = el("button", isDangerStyle ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", submitLabel);
+  submitBtn.type = "submit";
+  bar.appendChild(submitBtn);
+  let wantPreviewOnly = Boolean(requiresConfirm);
+  if (!readonly && !requiresConfirm) {
+    const previewBtn = el("button", "oo-btn", "预览结果");
+    previewBtn.type = "button";
+    previewBtn.setAttribute("data-oo-preview-btn", "true");
+    previewBtn.addEventListener("click", () => {
+      wantPreviewOnly = true;
+      if (typeof form.requestSubmit === "function")
+        form.requestSubmit();
+      else if (form.dispatchEvent)
+        form.dispatchEvent(new Event("submit", { cancelable: true }));
+    });
+    bar.appendChild(previewBtn);
+  }
+  if (typeof onClose === "function") {
+    const closeBtn = el("button", "oo-btn", "收起");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", () => onClose());
+    bar.appendChild(closeBtn);
+  }
+  form.appendChild(bar);
+  form.addEventListener("submit", async (ev) => {
+    if (ev && typeof ev.preventDefault === "function")
+      ev.preventDefault();
+    if (readonly) {
+      for (const n of root.querySelectorAll('[data-oo-readonly-result="1"]'))
+        n.remove();
+    }
+    const doPreviewOnly = wantPreviewOnly || Boolean(requiresConfirm);
+    wantPreviewOnly = Boolean(requiresConfirm);
+    errBox.style.display = "none";
+    errBox.textContent = "";
+    const values = { ...hiddenLockedValues };
+    for (const [fname, meta] of controls.entries()) {
+      if (meta.ftype === "attachment" && typeof meta.getValue === "function") {
+        const attVal = meta.getValue();
+        if (!attVal) {
+          if (meta.required) {
+            errBox.textContent = `请上传必填附件：${meta.label}`;
+            errBox.style.display = "";
+            return;
+          }
+          continue;
+        }
+        values[fname] = attVal;
+        continue;
+      }
+      if (meta.ftype === "object_array") {
+        const arrOut = [];
+        for (let rIdx = 0;rIdx < meta.rowEntries.length; rIdx += 1) {
+          const cellEntries = [...meta.rowEntries[rIdx].cellCtrls.entries()];
+          if (meta.optional && cellEntries.every(([, sm]) => String(sm.ctrl.value ?? "").trim() === "")) {
+            continue;
+          }
+          const rowObj = {};
+          let rowHasAny = false;
+          for (const [subK, sm] of cellEntries) {
+            const sRaw = String(sm.ctrl.value ?? "").trim();
+            if (sRaw === "") {
+              if (sm.required) {
+                errBox.textContent = `${meta.label} 第 ${rIdx + 1} 行缺少必填项：${sm.label}`;
+                errBox.style.display = "";
+                return;
+              }
+              continue;
+            }
+            rowHasAny = true;
+            if (sm.ftype === "integer") {
+              const n = parseInt(sRaw, 10);
+              if (Number.isNaN(n)) {
+                errBox.textContent = `${meta.label} 第 ${rIdx + 1} 行「${sm.label}」必须填写整数`;
+                errBox.style.display = "";
+                return;
+              }
+              rowObj[subK] = n;
+            } else if (sm.ftype === "decimal") {
+              if (!DECIMAL_STR_RE.test(sRaw)) {
+                errBox.textContent = `${meta.label} 第 ${rIdx + 1} 行「${sm.label}」必须填写合法数字`;
+                errBox.style.display = "";
+                return;
+              }
+              rowObj[subK] = sRaw;
+            } else if (sm.ftype === "number") {
+              const n = parseFloat(sRaw);
+              if (Number.isNaN(n)) {
+                errBox.textContent = `${meta.label} 第 ${rIdx + 1} 行「${sm.label}」必须填写数字`;
+                errBox.style.display = "";
+                return;
+              }
+              rowObj[subK] = n;
+            } else {
+              rowObj[subK] = sRaw;
+            }
+          }
+          if (rowHasAny)
+            arrOut.push(rowObj);
+        }
+        if (arrOut.length === 0 && meta.required) {
+          errBox.textContent = `请至少填写一条「${meta.label}」`;
+          errBox.style.display = "";
+          return;
+        }
+        values[fname] = arrOut;
+        continue;
+      }
+      if (meta.ftype === "boolean") {
+        values[fname] = Boolean(meta.ctrl.checked);
+        continue;
+      }
+      const rawStr = String(meta.ctrl.value ?? "").trim();
+      if (rawStr === "") {
+        if (meta.required) {
+          errBox.textContent = `请填写必填项：${meta.label}`;
+          errBox.style.display = "";
+          return;
+        }
+        continue;
+      }
+      if (meta.ctrl.type === "datetime-local" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(rawStr)) {
+        const localDt = new Date(rawStr);
+        if (!Number.isNaN(localDt.getTime())) {
+          const offMin = -localDt.getTimezoneOffset();
+          const sign = offMin >= 0 ? "+" : "-";
+          const absM = Math.abs(offMin);
+          const hh = String(Math.floor(absM / 60)).padStart(2, "0");
+          const mm = String(absM % 60).padStart(2, "0");
+          const withSec = rawStr.length === 16 ? `${rawStr}:00` : rawStr;
+          values[fname] = `${withSec}${sign}${hh}:${mm}`;
+          continue;
+        }
+      }
+      if (meta.ftype === "integer") {
+        const parsed = parseInt(rawStr, 10);
+        if (Number.isNaN(parsed)) {
+          errBox.textContent = `${meta.label} 必须填写整数`;
+          errBox.style.display = "";
+          return;
+        }
+        values[fname] = parsed;
+      } else if (meta.ftype === "decimal") {
+        if (!DECIMAL_STR_RE.test(rawStr)) {
+          errBox.textContent = `${meta.label} 必须填写合法数字`;
+          errBox.style.display = "";
+          return;
+        }
+        values[fname] = rawStr;
+      } else if (meta.ftype === "number") {
+        const parsed = parseFloat(rawStr);
+        if (Number.isNaN(parsed)) {
+          errBox.textContent = `${meta.label} 必须填写数字`;
+          errBox.style.display = "";
+          return;
+        }
+        values[fname] = parsed;
+      } else if (meta.ftype === "object" || meta.ftype === "array") {
+        try {
+          values[fname] = JSON.parse(rawStr);
+        } catch {
+          errBox.textContent = `${meta.label} 格式不正确，请检查数据结构`;
+          errBox.style.display = "";
+          return;
+        }
+      } else {
+        values[fname] = rawStr;
+      }
+    }
+    const sid = sessionId || state.activeSessionId;
+    if (readonly) {
+      clearStaleReadonlyResult(state, null, values);
+      const { service, operation } = splitServiceTarget(targetName);
+      await invokeServerTool("call_readonly_service", { session_id: sid, service, operation, params: values, form_only: false }, `正在查询「${niceLabel}」...`);
+    } else {
+      await executeWriteAction({
+        sessionId: sid,
+        action: targetName,
+        params: values,
+        niceLabel,
+        directCommit: !doPreviewOnly
+      });
+    }
+  });
+  return form;
+}
+
+// ../antigravity-openontology/ui/src/service_card.js
+function renderServicePayloadWithCtx(ctx, body, card) {
+  const { documentRef, state, el, clearNode, buildSchemaForm } = ctx;
+  const p = card.payload || {};
+  const phase = p.phase || "readonly_result";
+  const sid = card.session_id || state.activeSessionId;
+  const strip = el("div", "oo-item-top");
+  const phaseCls = phase === "rejected" ? "oo-badge oo-badge-err" : phase === "dry_run_preview" ? "oo-badge oo-badge-warn" : "oo-badge oo-badge-service";
+  strip.appendChild(el("span", phaseCls, phase === "rejected" ? "校验未通过" : PHASE_LABELS[phase] || phase));
+  if (p.invariants_passed === true)
+    strip.appendChild(el("span", "oo-badge oo-badge-live", "✓ 业务规则校验通过"));
+  if (p.run_id && state.showDebugJson)
+    strip.appendChild(el("span", "oo-badge oo-badge-mask", `流水号：${p.run_id}`));
+  body.appendChild(strip);
+  if (p.error) {
+    const errBox = el("div", "oo-item oo-item-err");
+    errBox.appendChild(el("strong", "", "提示："));
+    errBox.appendChild(el("span", "", p.error.message || p.error.code || "请检查参数后重试"));
+    body.appendChild(errBox);
+  }
+  const targetInfo = p.target || {};
+  const targetName = String(targetInfo.name || card.title || "业务服务");
+  const displayLabel = formatActionLabel(targetName, targetInfo.description);
+  const isReadonly = Boolean(targetInfo.readonly || phase === "readonly_result");
+  const reqConfirm = Boolean(p.requires_confirm || targetInfo.requires_confirm);
+  const actStyle = targetInfo.style === "primary" || targetInfo.style === "danger" ? targetInfo.style : null;
+  const svcStateLabels = p.state_labels && typeof p.state_labels === "object" ? p.state_labels : null;
+  const rlsLocks = card.actor && card.actor.rls_tags && typeof card.actor.rls_tags === "object" ? card.actor.rls_tags : {};
+  if (phase === "form") {
+    body.appendChild(buildSchemaForm({
+      sessionId: sid,
+      targetName,
+      displayLabel,
+      readonly: isReadonly,
+      inputSchema: p.input_schema,
+      initialParams: p.params || {},
+      lockedFields: rlsLocks,
+      description: targetInfo.description || "",
+      requiresConfirm: reqConfirm,
+      actionStyle: actStyle,
+      mode: card.mode || "live"
+    }));
+    return;
+  }
+  const hasParams = p.params && Object.keys(p.params).length > 0;
+  const hasSchemaProps = p.input_schema && p.input_schema.properties && Object.keys(p.input_schema.properties).length > 0;
+  if (phase === "rejected" && (hasParams || hasSchemaProps)) {
+    body.appendChild(buildSchemaForm({
+      sessionId: sid,
+      targetName,
+      displayLabel,
+      readonly: isReadonly,
+      inputSchema: p.input_schema,
+      initialParams: p.params || {},
+      lockedFields: rlsLocks,
+      description: targetInfo.description || "",
+      requiresConfirm: reqConfirm,
+      actionStyle: actStyle,
+      mode: card.mode || "live"
+    }));
+    return;
+  }
+  if (hasParams) {
+    body.appendChild(el("div", "oo-sec-title", "已填参数"));
+    const grid = el("div", "oo-grid");
+    const schemaProps = p.input_schema && p.input_schema.properties || {};
+    for (const [k, v] of orderedParamEntries(p.params, p.input_schema)) {
+      const kv = el("div", "oo-kv");
+      const pDesc = schemaProps[k] && (schemaProps[k].description || schemaProps[k].title) || "";
+      const kLbl = formatFieldLabel(k, pDesc);
+      kv.appendChild(el("div", "oo-kv-k", kLbl));
+      const chLbls = schemaProps[k] && schemaProps[k]["x-oo-choice-labels"] || svcStateLabels;
+      const vTxt = chLbls && typeof v === "string" && chLbls[v] ? String(chLbls[v]) : ENUM_VALUE_FIELDS.has(k) && typeof v === "string" ? formatStatus(v, svcStateLabels) : formatValue(v, k, kLbl);
+      kv.appendChild(el("div", "oo-kv-v", vTxt));
+      grid.appendChild(kv);
+    }
+    body.appendChild(grid);
+  }
+  const isPublicSvcCard = Boolean(card.actor && card.actor.role === "__public__");
+  const retFieldLabels = p.return_field_labels && typeof p.return_field_labels === "object" ? p.return_field_labels : {};
+  const retChoiceLabels = p.return_choice_labels && typeof p.return_choice_labels === "object" ? p.return_choice_labels : {};
+  const formatReturnCell = (key, rawVal, fieldLbl) => {
+    const fMap = retChoiceLabels[key];
+    if (fMap && typeof rawVal === "string" && Object.prototype.hasOwnProperty.call(fMap, rawVal)) {
+      return fMap[rawVal];
+    }
+    if (ENUM_VALUE_FIELDS.has(key) && typeof rawVal === "string") {
+      return formatStatus(rawVal, svcStateLabels);
+    }
+    return formatValue(rawVal, key, fieldLbl || "");
+  };
+  if ((hasParams || hasSchemaProps) && p.phase !== "committed") {
+    const editBar = el("div", "oo-actions");
+    const editBtn = el("button", "oo-btn", "✎ 修改参数重试");
+    editBtn.type = "button";
+    const editHost = el("div", "oo-inline-form-host");
+    let isOpen = false;
+    editBtn.addEventListener("click", () => {
+      isOpen = !isOpen;
+      clearNode(editHost);
+      if (isOpen) {
+        const fEl = buildSchemaForm({
+          sessionId: sid,
+          targetName,
+          displayLabel,
+          readonly: isReadonly,
+          inputSchema: p.input_schema,
+          initialParams: p.params || {},
+          lockedFields: rlsLocks,
+          description: targetInfo.description || "",
+          requiresConfirm: reqConfirm,
+          mode: card.mode || "live",
+          onClose: () => {
+            isOpen = false;
+            clearNode(editHost);
+          }
+        });
+        editHost.appendChild(fEl);
+        if (typeof fEl.scrollIntoView === "function")
+          fEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+    editBar.appendChild(editBtn);
+    body.appendChild(editBar);
+    body.appendChild(editHost);
+  }
+  const stagedOutbox = Array.isArray(p.staged_outbox) ? p.staged_outbox : [];
+  const syncRejectOutcomes = phase === "committed" ? stagedOutbox.map((ob) => ob && ob.outbox_result && typeof ob.outbox_result === "object" ? ob.outbox_result : null).filter((r) => r && (r.rejected || String(r.outcome || "").startsWith("rejected"))) : [];
+  if (syncRejectOutcomes.length > 0 && !isPublicSvcCard) {
+    for (const ro of syncRejectOutcomes) {
+      const sumTxt = ro.summary || ro["处理结果"] || "对端明确拒收，已完成本地回滚/关单";
+      body.appendChild(el("div", "oo-status-banner oo-status-err", `⚠ 同步联动回执：${sumTxt}`));
+      const det = ro.details && typeof ro.details === "object" ? ro.details : ro;
+      const detEntries = Object.entries(det).filter(([dk, dv]) => dv !== null && dv !== undefined && dv !== "" && !["outcome", "rejected", "summary", "details"].includes(dk));
+      if (detEntries.length > 0) {
+        body.appendChild(el("div", "oo-sec-title", "同步联动最终结果（账本真实终态）"));
+        const rGrid = el("div", "oo-grid");
+        for (const [dk, dv] of detEntries) {
+          const kv = el("div", "oo-kv");
+          const dLbl = retFieldLabels[dk] || formatFieldLabel(dk);
+          kv.appendChild(el("div", "oo-kv-k", dLbl));
+          kv.appendChild(el("div", "oo-kv-v", formatReturnCell(dk, dv, dLbl)));
+          rGrid.appendChild(kv);
+        }
+        body.appendChild(rGrid);
+      }
+    }
+  }
+  if (p.return_value !== null && p.return_value !== undefined) {
+    const retStart = body.children.length;
+    body.appendChild(el("div", "oo-sec-title", syncRejectOutcomes.length > 0 ? "初始提交快照（已由上方同步联动结果冲正/更新）" : "执行结果"));
+    if (Array.isArray(p.return_value) && p.return_value.length > 0 && p.return_value.every((it) => it && typeof it === "object" && !Array.isArray(it))) {
+      const keys = Array.from(new Set(p.return_value.flatMap((it) => Object.keys(it))));
+      const tbl = el("table", "oo-table");
+      const thead = documentRef.createElement("thead");
+      const trH = documentRef.createElement("tr");
+      for (const k of keys) {
+        const th = el("th", "", retFieldLabels[k] || formatFieldLabel(k));
+        if (retFieldLabels[k])
+          th.title = retFieldLabels[k];
+        trH.appendChild(th);
+      }
+      thead.appendChild(trH);
+      tbl.appendChild(thead);
+      const tbody = documentRef.createElement("tbody");
+      for (const row of p.return_value) {
+        const tr = documentRef.createElement("tr");
+        for (const k of keys) {
+          tr.appendChild(el("td", "", formatReturnCell(k, row[k], retFieldLabels[k] || "")));
+        }
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      const wrapTbl = el("div", "oo-table-wrap");
+      wrapTbl.appendChild(tbl);
+      body.appendChild(wrapTbl);
+    } else if (typeof p.return_value === "object" && !Array.isArray(p.return_value)) {
+      const scalarEntries = [];
+      const nestedObjEntries = [];
+      const tableEntries = [];
+      for (const [k, v] of Object.entries(p.return_value)) {
+        if (Array.isArray(v) && v.length > 0 && v.every((it) => it && typeof it === "object" && !Array.isArray(it))) {
+          tableEntries.push([k, v]);
+        } else if (v && typeof v === "object" && !Array.isArray(v)) {
+          nestedObjEntries.push([k, v]);
+        } else {
+          scalarEntries.push([k, v]);
+        }
+      }
+      if (scalarEntries.length > 0) {
+        const grid = el("div", "oo-grid");
+        for (const [k, v] of scalarEntries) {
+          const kv = el("div", "oo-kv");
+          const lbl = retFieldLabels[k] || formatFieldLabel(k);
+          const kEl = el("div", "oo-kv-k", lbl);
+          if (lbl !== k)
+            kEl.title = lbl;
+          kv.appendChild(kEl);
+          kv.appendChild(el("div", "oo-kv-v", formatReturnCell(k, v, lbl)));
+          grid.appendChild(kv);
+        }
+        body.appendChild(grid);
+      }
+      for (const [ok, objVal] of nestedObjEntries) {
+        const entries = Object.entries(objVal).filter(([, ov]) => ov !== null && ov !== undefined && ov !== "");
+        if (entries.length === 0)
+          continue;
+        body.appendChild(el("div", "oo-sec-title", retFieldLabels[ok] || formatFieldLabel(ok)));
+        const subGrid = el("div", "oo-grid");
+        for (const [sk, sv] of entries) {
+          const kv = el("div", "oo-kv");
+          const sLbl = retFieldLabels[sk] || formatFieldLabel(sk);
+          kv.appendChild(el("div", "oo-kv-k", sLbl));
+          kv.appendChild(el("div", "oo-kv-v", formatReturnCell(sk, sv, sLbl)));
+          subGrid.appendChild(kv);
+        }
+        body.appendChild(subGrid);
+      }
+      for (const [tk, rows] of tableEntries) {
+        body.appendChild(el("div", "oo-sec-title", `${retFieldLabels[tk] || formatFieldLabel(tk)}（${rows.length} 条）`));
+        const cols = Array.from(new Set(rows.flatMap((it) => Object.keys(it))));
+        const tbl = el("table", "oo-table oo-table-related");
+        const thead = documentRef.createElement("thead");
+        const trH = documentRef.createElement("tr");
+        for (const ck of cols)
+          trH.appendChild(el("th", "", retFieldLabels[ck] || formatFieldLabel(ck)));
+        thead.appendChild(trH);
+        tbl.appendChild(thead);
+        const tbody = documentRef.createElement("tbody");
+        for (const row of rows) {
+          const tr = documentRef.createElement("tr");
+          for (const ck of cols)
+            tr.appendChild(el("td", "", formatReturnCell(ck, row[ck], retFieldLabels[ck] || "")));
+          tbody.appendChild(tr);
+        }
+        tbl.appendChild(tbody);
+        const wrapTbl = el("div", "oo-table-wrap");
+        wrapTbl.appendChild(tbl);
+        body.appendChild(wrapTbl);
+      }
+    } else if (Array.isArray(p.return_value) && p.return_value.length === 0) {
+      body.appendChild(el("div", "oo-kv", "当前暂无符合条件的记录"));
+    } else {
+      body.appendChild(el("div", "oo-kv", formatValue(p.return_value)));
+    }
+    for (let i = retStart;i < body.children.length; i += 1) {
+      body.children[i].setAttribute("data-oo-readonly-result", "1");
+    }
+  }
+  if (stagedOutbox.length > 0 && !isPublicSvcCard) {
+    const isSandboxCommitted = card.mode === "sandbox" && phase === "committed";
+    const isSandboxPreview = card.mode === "sandbox" && phase === "dry_run_preview";
+    if (isSandboxCommitted) {
+      body.appendChild(el("div", "oo-banner", `\uD83E\uDDEA 沙盘演练模式：已自动熔断 ${stagedOutbox.length} 条外部系统写指令，未向真实外部系统写入任何单据。`));
+    } else if (isSandboxPreview) {
+      body.appendChild(el("div", "oo-banner", `\uD83E\uDDEA 沙盘演练模式：确认提交后不会向真实外部系统写入，以下 ${stagedOutbox.length} 条外发指令将被自动熔断。`));
+    }
+    const obTitle = isSandboxPreview ? `\uD83E\uDDEA 沙盘预演 · 即将自动熔断的外部指令（${stagedOutbox.length} 条 · 不会外写）` : phase === "dry_run_preview" ? `⚠ 即将外发的外部系统指令（${stagedOutbox.length} 条）` : isSandboxCommitted ? `\uD83E\uDDEA 已熔断的外部系统指令（${stagedOutbox.length} 条 · 仅沙盘记录）` : `外部系统指令队列（${stagedOutbox.length} 条）`;
+    body.appendChild(el("div", "oo-sec-title", obTitle));
+    for (const ob of stagedOutbox) {
+      const obBox = el("div", "oo-outbox-card");
+      const obHead = el("div", "oo-item-top");
+      const svcDisp = ob.service_label || ob.target || ob.service_name || "外部系统";
+      const opDisp = ob.operation_label || ob.operation || "";
+      obHead.appendChild(el("span", "oo-badge oo-badge-warn", svcDisp));
+      if (opDisp)
+        obHead.appendChild(el("strong", "", opDisp));
+      const hasIdemHead = Boolean(ob.idempotency_key || ob.call_id);
+      if (hasIdemHead)
+        obHead.appendChild(el("span", "oo-badge", `防重编号：${ob.idempotency_key || ob.call_id}`));
+      const obPill = resolveOutboxStatusPill(ob, isSandboxCommitted);
+      if (obPill)
+        obHead.appendChild(el("span", obPill.cls, obPill.text));
+      obBox.appendChild(obHead);
+      if (ob.params && typeof ob.params === "object" && Object.keys(ob.params).length > 0) {
+        const obParamLabels = ob.param_labels && typeof ob.param_labels === "object" ? ob.param_labels : {};
+        const kv = el("div", "oo-kv oo-kv-badges");
+        for (const [pk, pv] of Object.entries(ob.params)) {
+          if (pv === null || pv === undefined || pv === "")
+            continue;
+          if (hasIdemHead && pk === "idempotency_key")
+            continue;
+          const pLbl = formatFieldLabel(pk, obParamLabels[pk] || retFieldLabels[pk] || "");
+          if (Array.isArray(pv) && pv.length > 0 && pv.every((x) => x && typeof x === "object")) {
+            const lineStrs = pv.slice(0, 5).map((ln) => {
+              const nameKey = Object.keys(ln).find((k) => /(?:^name$|_name$|^title$|^label$)/i.test(k));
+              const name = nameKey && ln[nameKey] || Object.values(ln).find((v) => typeof v === "string" && v.trim()) || "明细";
+              const q = ln.qty ?? ln.quantity ?? "";
+              const up = ln.unit_price ?? ln.price ?? "";
+              const amt = ln.line_amount ?? ln.amount ?? "";
+              if (q !== "" && up !== "") {
+                const obSym = resolveCurrencySymbol(ln.currency || ob.params.currency || "");
+                return `${name} × ${q} @ ${obSym}${up}${amt !== "" ? ` = ${obSym}${amt}` : ""}`;
+              }
+              return Object.entries(ln).slice(0, 4).map(([lk, lv]) => `${formatFieldLabel(lk, obParamLabels[lk] || "")}:${lv}`).join(" ");
+            });
+            const more = pv.length > 5 ? ` 等共 ${pv.length} 行` : "";
+            kv.appendChild(el("span", "oo-badge", `${pLbl}：${lineStrs.join("；")}${more}`));
+          } else {
+            kv.appendChild(el("span", "oo-badge", `${pLbl}：${formatReturnCell(pk, pv, pLbl)}`));
+          }
+        }
+        if (kv.children.length > 0)
+          obBox.appendChild(kv);
+      }
+      body.appendChild(obBox);
+    }
+  }
+  const disp = Array.isArray(p.dispatched) ? p.dispatched : [];
+  const roleLabels = p.role_labels && typeof p.role_labels === "object" ? p.role_labels : {};
+  if (disp.length > 0 && !isPublicSvcCard) {
+    body.appendChild(el("div", "oo-sec-title", `自动派发与下游执行状态（${disp.length}）`));
+    for (const d of disp) {
+      const wiSt = d.work_item_status || d.status || "";
+      const stLabel = wiSt ? ` · ${formatStatus(wiSt)}` : "";
+      const resSuffix = d.resolution ? `（${d.resolution}）` : "";
+      const tgtDisp = formatRoleLabel(d.to_target, roleLabels);
+      body.appendChild(el("div", "oo-kv", `${d.item_id} → 「${tgtDisp}」${stLabel}${resSuffix}`));
+    }
+  }
+  const diffs = Array.isArray(p.diffs) ? p.diffs : [];
+  if (diffs.length > 0 && !isPublicSvcCard) {
+    body.appendChild(el("div", "oo-sec-title", `变动明细（${diffs.length} 项）`));
+    const tbl = el("table", "oo-table oo-table-diff");
+    const thead = documentRef.createElement("thead");
+    const trH = documentRef.createElement("tr");
+    for (const h of ["操作", "对象", "字段", "变更前 → 变更后"])
+      trH.appendChild(el("th", "", h));
+    thead.appendChild(trH);
+    tbl.appendChild(thead);
+    const tbody = documentRef.createElement("tbody");
+    for (const d of diffs) {
+      const changes = Array.isArray(d.changes) && d.changes.length > 0 ? d.changes : [{ field: "—", before: null, after: null, masked: false }];
+      for (const ch of changes) {
+        const tr = documentRef.createElement("tr");
+        tr.appendChild(el("td", "", DIFF_OP_LABELS[d.op] || d.op || "修改"));
+        const dispObjType = formatEntityLabel(d.entity_type, { [d.entity_type]: d.entity_label });
+        tr.appendChild(el("td", "oo-cell-wrap", `${dispObjType} · ${d.entity_id}`));
+        const dispField = formatFieldLabel(ch.field, ch.label);
+        const tdField = el("td", "", ch.masked ? `\uD83D\uDD12 ${dispField}` : dispField);
+        if (ch.field && dispField !== ch.field)
+          tdField.title = ch.field;
+        tr.appendChild(tdField);
+        const tdVal = el("td", "oo-cell-wrap oo-diff-cell");
+        const dStateLabels = d.state_labels && typeof d.state_labels === "object" && Object.keys(d.state_labels).length > 0 ? d.state_labels : svcStateLabels;
+        const dFieldChoices = d.choice_labels && d.choice_labels[ch.field] ? d.choice_labels[ch.field] : null;
+        const svcActorLabels = p.actor_labels && typeof p.actor_labels === "object" ? p.actor_labels : {};
+        const fmtDiffVal = (raw) => {
+          if (dFieldChoices && raw !== null && raw !== undefined && dFieldChoices[String(raw)]) {
+            return String(dFieldChoices[String(raw)]);
+          }
+          if (ch.field === "status")
+            return formatStatus(raw, dStateLabels);
+          if (typeof raw === "string" && raw) {
+            if (ch.field === "from_role" || ch.field === "reply_role" || ch.field === "to_target") {
+              return formatRoleLabel(raw, roleLabels);
+            }
+            if (Object.prototype.hasOwnProperty.call(svcActorLabels, raw)) {
+              return String(svcActorLabels[raw]);
+            }
+            if (/^(?:human|organ|agent_ext|mailbox|m0):/.test(raw)) {
+              return formatRoleLabel(raw.split(":")[1] || raw, roleLabels);
+            }
+          }
+          return formatValue(raw, ch.field, dispField);
+        };
+        const beforeStr = fmtDiffVal(ch.before);
+        const afterStr = fmtDiffVal(ch.after);
+        if (d.op === "CREATE") {
+          tdVal.appendChild(el("span", "oo-diff-add", afterStr));
+        } else if (d.op === "DELETE") {
+          tdVal.appendChild(el("span", "oo-diff-del", beforeStr));
+        } else {
+          tdVal.appendChild(el("span", "oo-diff-del", beforeStr));
+          tdVal.appendChild(el("span", "oo-diff-arrow", "→"));
+          tdVal.appendChild(el("span", "oo-diff-add", afterStr));
+        }
+        tr.appendChild(tdVal);
+        tbody.appendChild(tr);
+      }
+    }
+    tbl.appendChild(tbody);
+    const diffWrap = el("div", "oo-table-wrap");
+    diffWrap.appendChild(tbl);
+    body.appendChild(diffWrap);
+  }
+}
+
+// ../antigravity-openontology/ui/src/enterprise_tools.js
+function _base64ToBytes(b64) {
+  if (typeof atob === "function") {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0;i < bin.length; i += 1)
+      out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  if (typeof Buffer !== "undefined") {
+    return new Uint8Array(Buffer.from(b64, "base64"));
+  }
+  return new Uint8Array(0);
+}
+function _triggerBrowserDownload(doc, filename, mimeType, base64Data) {
+  if (typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+    return false;
+  }
+  const bytes = _base64ToBytes(base64Data);
+  const blob = new Blob([bytes], { type: mimeType || "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const a = doc.createElement("a");
+  a.href = url;
+  a.download = filename || "download.bin";
+  a.style.display = "none";
+  if (doc.body && typeof doc.body.appendChild === "function")
+    doc.body.appendChild(a);
+  if (typeof a.click === "function")
+    a.click();
+  if (typeof a.remove === "function")
+    a.remove();
+  if (typeof setTimeout === "function")
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return true;
+}
+function _fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    if (typeof FileReader !== "undefined") {
+      const reader = new FileReader;
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        const idx = res.indexOf(",");
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(new Error("读取本地文件失败"));
+      reader.readAsDataURL(file);
+      return;
+    }
+    if (file && typeof file.text === "function") {
+      file.text().then((t) => {
+        resolve(typeof Buffer !== "undefined" ? Buffer.from(t, "utf8").toString("base64") : "");
+      }, reject);
+      return;
+    }
+    reject(new Error("当前环境不支持读取本地文件"));
+  });
+}
+function _formatFileSize(sizeBytes) {
+  const n = Number(sizeBytes || 0);
+  if (!Number.isFinite(n) || n <= 0)
+    return "";
+  if (n >= 1024 * 1024)
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024)
+    return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${n} B`;
+}
+function isAttachmentRefObj(val) {
+  return Boolean(val && typeof val === "object" && !Array.isArray(val) && typeof val.attachment_id === "string" && val.attachment_id.trim() !== "" && typeof val.filename === "string");
+}
+function createAttachmentInputWithCtx(ctx, { fname, fieldTitle, initialValue, disabled, sessionId }) {
+  const { documentRef, el, bridge, setBanner } = ctx;
+  const wrap = el("div", "oo-att-box");
+  wrap.setAttribute("data-oo-attachment-input", fname);
+  let currentRef = isAttachmentRefObj(initialValue) ? { ...initialValue } : null;
+  const statusRow = el("div", "oo-att-status");
+  const previewRow = el("div", "oo-att-preview");
+  const fileInp = el("input", "oo-att-file");
+  fileInp.type = "file";
+  fileInp.accept = ".png,.jpg,.jpeg,.webp,.pdf,.csv,.xlsx,.txt";
+  fileInp.disabled = Boolean(disabled);
+  fileInp.setAttribute("data-oo-att-file", fname);
+  const renderState = () => {
+    statusRow.textContent = "";
+    previewRow.textContent = "";
+    if (currentRef) {
+      const sz = _formatFileSize(currentRef.size_bytes);
+      const badge = el("span", "oo-badge oo-badge-ok", `\uD83D\uDCCE ${currentRef.filename}${sz ? ` · ${sz}` : ""}`);
+      statusRow.appendChild(badge);
+      if (!disabled) {
+        const clr = el("button", "oo-btn oo-btn-xs", "移除");
+        clr.type = "button";
+        clr.addEventListener("click", () => {
+          currentRef = null;
+          fileInp.value = "";
+          renderState();
+        });
+        statusRow.appendChild(clr);
+      }
+    } else {
+      statusRow.appendChild(el("span", "oo-att-hint", `支持 PNG/JPG/WebP 图片、PDF 或 CSV/Excel 表格（上限 10MB）`));
+    }
+  };
+  fileInp.addEventListener("change", async () => {
+    const file = fileInp.files && fileInp.files[0];
+    if (!file)
+      return;
+    if (ctx.state)
+      ctx.state.isFormDirty = true;
+    statusRow.textContent = `正在上传 ${file.name}...`;
+    try {
+      const b64 = await _fileToBase64(file);
+      const rawRes = await bridge.callServerTool({
+        name: "world_ops",
+        arguments: {
+          session_id: sessionId,
+          op: "upload_attachment",
+          filename: file.name,
+          content_base64: b64,
+          content_type: file.type || ""
+        }
+      });
+      const parsed = extractToolPayload(rawRes);
+      if (!parsed || parsed.ok === false || !parsed.data || !parsed.data.attachment) {
+        const msg = parsed && parsed.message || "附件上传失败";
+        statusRow.textContent = "";
+        statusRow.appendChild(el("span", "oo-badge oo-badge-err", `⚠ ${msg}`));
+        if (typeof setBanner === "function")
+          setBanner(`附件上传失败：${msg}`, true);
+        return;
+      }
+      currentRef = parsed.data.attachment;
+      renderState();
+      if (String(currentRef.content_type || "").startsWith("image/")) {
+        const img = documentRef.createElement("img");
+        img.className = "oo-att-thumb";
+        img.alt = currentRef.filename;
+        img.src = `data:${currentRef.content_type};base64,${b64}`;
+        previewRow.appendChild(img);
+      }
+      if (typeof setBanner === "function")
+        setBanner(`已上传附件：${currentRef.filename}`, false);
+    } catch (err) {
+      statusRow.textContent = "";
+      statusRow.appendChild(el("span", "oo-badge oo-badge-err", `⚠ ${err && err.message ? err.message : "上传失败"}`));
+    }
+  });
+  renderState();
+  wrap.append(fileInp, statusRow, previewRow);
+  return {
+    node: wrap,
+    getValue: () => currentRef ? { ...currentRef } : null,
+    setValue: (refObj) => {
+      currentRef = isAttachmentRefObj(refObj) ? { ...refObj } : null;
+      renderState();
+    }
+  };
+}
+function renderAttachmentChipWithCtx(ctx, refObj, sessionId) {
+  const { documentRef, root, el, bridge, setBanner } = ctx;
+  const isImg = String(refObj.content_type || "").startsWith("image/");
+  const icon = isImg ? "\uD83D\uDDBC" : String(refObj.content_type || "") === "application/pdf" ? "\uD83D\uDCC4" : "\uD83D\uDCCE";
+  const sz = _formatFileSize(refObj.size_bytes);
+  const btn = el("button", "oo-btn oo-btn-xs oo-att-chip", `${icon} ${refObj.filename}${sz ? ` (${sz})` : ""}`);
+  btn.type = "button";
+  btn.setAttribute("data-oo-attachment-id", refObj.attachment_id);
+  btn.title = `点击预览或下载附件：${refObj.filename}`;
+  btn.addEventListener("click", async (ev) => {
+    if (ev && typeof ev.stopPropagation === "function")
+      ev.stopPropagation();
+    try {
+      const rawRes = await bridge.callServerTool({
+        name: "world_ops",
+        arguments: {
+          session_id: sessionId,
+          op: "get_attachment",
+          attachment_id: refObj.attachment_id
+        }
+      });
+      const parsed = extractToolPayload(rawRes);
+      if (!parsed || parsed.ok === false || !parsed.data) {
+        if (typeof setBanner === "function")
+          setBanner(parsed && parsed.message || "无法读取附件", true);
+        return;
+      }
+      const d = parsed.data;
+      const mime = String(d.content_type || "application/octet-stream");
+      if (mime.startsWith("image/")) {
+        const modal = el("div", "oo-att-modal");
+        modal.setAttribute("data-oo-att-preview-modal", refObj.attachment_id);
+        const box = el("div", "oo-att-modal-box");
+        const head = el("div", "oo-item-top");
+        head.appendChild(el("strong", "", d.filename || refObj.filename));
+        const dlBtn = el("button", "oo-btn oo-btn-xs oo-btn-primary", "⬇ 下载原图");
+        dlBtn.type = "button";
+        dlBtn.addEventListener("click", () => _triggerBrowserDownload(documentRef, d.filename, mime, d.content_base64));
+        const closeBtn = el("button", "oo-btn oo-btn-xs", "关闭");
+        closeBtn.type = "button";
+        closeBtn.addEventListener("click", () => modal.remove());
+        head.append(dlBtn, closeBtn);
+        const img = documentRef.createElement("img");
+        img.className = "oo-att-modal-img";
+        img.alt = d.filename || refObj.filename;
+        img.src = `data:${mime};base64,${d.content_base64}`;
+        box.append(head, img);
+        modal.appendChild(box);
+        root.appendChild(modal);
+      } else {
+        _triggerBrowserDownload(documentRef, d.filename || refObj.filename, mime, d.content_base64);
+        if (typeof setBanner === "function")
+          setBanner(`已下载附件：${d.filename || refObj.filename}`, false);
+      }
+    } catch (err) {
+      if (typeof setBanner === "function")
+        setBanner(`读取附件失败：${err && err.message ? err.message : err}`, true);
+    }
+  });
+  return btn;
+}
+function mountTableExportImportBar(ctx, hostEl, card, { requeryTable }) {
+  const { documentRef, el, bridge, setBanner } = ctx;
+  const p = card.payload || {};
+  const isPublic = Boolean(card.actor && card.actor.role === "__public__");
+  const entityName = p.entity_type || p.entity;
+  if (isPublic || !entityName)
+    return;
+  const sid = card.session_id || ctx.state.activeSessionId;
+  const bar = el("div", "oo-enterprise-bar");
+  bar.setAttribute("data-oo-enterprise-table-bar", entityName);
+  const runExport = async (fmt) => {
+    try {
+      const rawRes = await bridge.callServerTool({
+        name: "world_ops",
+        arguments: {
+          session_id: sid,
+          op: "export_tabular",
+          entity: entityName,
+          format: fmt,
+          where: p.applied_filters && typeof p.applied_filters === "object" ? p.applied_filters : undefined
+        }
+      });
+      const parsed = extractToolPayload(rawRes);
+      if (!parsed || parsed.ok === false || !parsed.data) {
+        if (typeof setBanner === "function")
+          setBanner(parsed && parsed.message || "导出失败", true);
+        return;
+      }
+      const d = parsed.data;
+      _triggerBrowserDownload(documentRef, d.filename, d.mime_type, d.content_base64);
+      if (typeof setBanner === "function") {
+        setBanner(`已导出 ${d.row_count} 条记录（${d.filename}，已按权限自动脱敏）`, false);
+      }
+    } catch (err) {
+      if (typeof setBanner === "function")
+        setBanner(`导出失败：${err && err.message ? err.message : err}`, true);
+    }
+  };
+  const csvBtn = el("button", "oo-btn oo-btn-xs", "⬇ 导出 CSV");
+  csvBtn.type = "button";
+  csvBtn.setAttribute("data-oo-export-csv", entityName);
+  csvBtn.addEventListener("click", () => runExport("csv"));
+  const xlsxBtn = el("button", "oo-btn oo-btn-xs", "⬇ 导出 Excel");
+  xlsxBtn.type = "button";
+  xlsxBtn.setAttribute("data-oo-export-xlsx", entityName);
+  xlsxBtn.addEventListener("click", () => runExport("xlsx"));
+  bar.append(csvBtn, xlsxBtn);
+  const createOps = Array.isArray(p.create_actions) ? p.create_actions.map((a) => a ? { ...a, _opName: a.action || a.name || "" } : null).filter((a) => a && a._opName) : [];
+  let importDrawer = null;
+  if (createOps.length > 0) {
+    const impBtn = el("button", "oo-btn oo-btn-xs", "⬆ 批量导入");
+    impBtn.type = "button";
+    impBtn.setAttribute("data-oo-import-open", entityName);
+    importDrawer = el("div", "oo-import-drawer");
+    importDrawer.style.display = "none";
+    importDrawer.setAttribute("data-oo-import-drawer", entityName);
+    let selectedB64 = "";
+    let selectedName = "";
+    let lastPreviewOk = false;
+    const head = el("div", "oo-item-top");
+    head.appendChild(el("strong", "", `批量导入（支持 CSV / Excel .xlsx，全量走业务红线校验）`));
+    const closeImp = el("button", "oo-btn oo-btn-xs", "收起");
+    closeImp.type = "button";
+    closeImp.addEventListener("click", () => {
+      importDrawer.style.display = "none";
+    });
+    head.appendChild(closeImp);
+    const ctrlRow = el("div", "oo-actions");
+    const actSel = el("select", "oo-input");
+    for (const op of createOps) {
+      const o = el("option", "", op.label || formatActionLabel(op._opName, op.description));
+      o.value = op._opName;
+      actSel.appendChild(o);
+    }
+    if (createOps.length > 0)
+      actSel.value = createOps[0]._opName;
+    const fileInp = el("input", "oo-input");
+    fileInp.type = "file";
+    fileInp.accept = ".csv,.xlsx";
+    fileInp.setAttribute("data-oo-import-file", entityName);
+    const previewBtn = el("button", "oo-btn oo-btn-primary oo-btn-xs", "1. 预演校验");
+    previewBtn.type = "button";
+    previewBtn.setAttribute("data-oo-import-preview", entityName);
+    const commitBtn = el("button", "oo-btn oo-btn-xs", "2. 确认原子导入");
+    commitBtn.type = "button";
+    commitBtn.disabled = true;
+    commitBtn.setAttribute("data-oo-import-commit", entityName);
+    const resultBox = el("div", "oo-import-result");
+    fileInp.addEventListener("change", async () => {
+      const f = fileInp.files && fileInp.files[0];
+      lastPreviewOk = false;
+      commitBtn.disabled = true;
+      resultBox.textContent = "";
+      if (!f) {
+        selectedB64 = "";
+        selectedName = "";
+        return;
+      }
+      selectedName = f.name;
+      selectedB64 = await _fileToBase64(f);
+      resultBox.appendChild(el("div", "oo-kv", `已选择文件：${f.name}，请点击「1. 预演校验」。`));
+    });
+    const runImport = async (isDryRun) => {
+      if (!selectedB64) {
+        resultBox.textContent = "";
+        resultBox.appendChild(el("div", "oo-item oo-item-err", "请先选择要导入的 CSV 或 Excel (.xlsx) 文件"));
+        return;
+      }
+      const rawRes = await bridge.callServerTool({
+        name: "world_ops",
+        arguments: {
+          session_id: sid,
+          op: "import_tabular",
+          action: actSel.value,
+          filename: selectedName || "import.csv",
+          content_base64: selectedB64,
+          dry_run: isDryRun,
+          atomic: true
+        }
+      });
+      const parsed = extractToolPayload(rawRes);
+      resultBox.textContent = "";
+      if (!parsed || parsed.ok === false || !parsed.data) {
+        resultBox.appendChild(el("div", "oo-item oo-item-err", parsed && parsed.message || "批量导入执行失败"));
+        return;
+      }
+      const rep = parsed.data;
+      const summaryCls = rep.failed > 0 ? "oo-status-banner oo-status-err" : "oo-status-banner";
+      const verb = isDryRun ? "预演完成" : rep.committed ? "导入成功" : "已全部回滚";
+      resultBox.appendChild(el("div", summaryCls, `${verb}：共 ${rep.total} 行 · 通过 ${rep.succeeded} 行 · 失败 ${rep.failed} 行`));
+      const rowsList = Array.isArray(rep.rows) ? rep.rows.slice(0, 20) : [];
+      for (const rr of rowsList) {
+        const line = el("div", rr.ok ? "oo-kv" : "oo-item oo-item-err");
+        line.textContent = rr.ok ? `✅ 第 ${rr.row_num} 行：校验通过` : `❌ 第 ${rr.row_num} 行：${rr.error_message || rr.error_code || "校验失败"}`;
+        resultBox.appendChild(line);
+      }
+      if (isDryRun) {
+        lastPreviewOk = rep.total > 0 && rep.failed === 0;
+        commitBtn.disabled = !lastPreviewOk;
+        if (lastPreviewOk)
+          commitBtn.className = "oo-btn oo-btn-primary oo-btn-xs";
+      } else if (rep.committed) {
+        commitBtn.disabled = true;
+        if (typeof setBanner === "function")
+          setBanner(`批量导入完成：成功写入 ${rep.succeeded} 条记录`, false);
+        if (typeof requeryTable === "function")
+          requeryTable({ offset: 0 });
+      }
+    };
+    previewBtn.addEventListener("click", () => runImport(true));
+    commitBtn.addEventListener("click", () => runImport(false));
+    if (createOps.length > 1)
+      ctrlRow.appendChild(actSel);
+    ctrlRow.append(fileInp, previewBtn, commitBtn);
+    importDrawer.append(head, ctrlRow, resultBox);
+    impBtn.addEventListener("click", () => {
+      importDrawer.style.display = importDrawer.style.display === "none" ? "" : "none";
+    });
+    bar.appendChild(impBtn);
+  }
+  hostEl.appendChild(bar);
+  if (importDrawer)
+    hostEl.appendChild(importDrawer);
+}
+function mountEntityPrintButton(ctx, hostEl, card) {
+  const { documentRef, root, el, bridge, setBanner } = ctx;
+  const p = card.payload || {};
+  const isPublic = Boolean(card.actor && card.actor.role === "__public__");
+  if (isPublic || p.view !== "detail" || !p.entity_type || p.primary_key === undefined || p.primary_key === null) {
+    return;
+  }
+  const sid = card.session_id || ctx.state.activeSessionId;
+  const bar = el("div", "oo-enterprise-bar oo-enterprise-bar-detail");
+  const printBtn = el("button", "oo-btn oo-btn-xs", "\uD83D\uDDA8 打印 / 导出 PDF");
+  printBtn.type = "button";
+  printBtn.setAttribute("data-oo-print-doc", `${p.entity_type}:${p.primary_key}`);
+  printBtn.addEventListener("click", async () => {
+    try {
+      const rawRes = await bridge.callServerTool({
+        name: "world_ops",
+        arguments: {
+          session_id: sid,
+          op: "render_print_doc",
+          entity: p.entity_type,
+          pk: p.primary_key
+        }
+      });
+      const parsed = extractToolPayload(rawRes);
+      if (!parsed || parsed.ok === false || !parsed.data || !parsed.data.html) {
+        if (typeof setBanner === "function")
+          setBanner(parsed && parsed.message || "生成打印单据失败", true);
+        return;
+      }
+      const htmlStr = String(parsed.data.html);
+      if (typeof setBanner === "function")
+        setBanner(`已生成可打印单据：${parsed.data.title || p.primary_key}`, false);
+      const modal = el("div", "oo-att-modal");
+      modal.setAttribute("data-oo-print-modal", String(p.primary_key));
+      const box = el("div", "oo-att-modal-box");
+      const head = el("div", "oo-item-top");
+      head.appendChild(el("strong", "", `打印单据预览 · ${parsed.data.title || p.primary_key}`));
+      const iframe = documentRef.createElement("iframe");
+      iframe.className = "oo-print-iframe";
+      iframe.setAttribute("srcdoc", htmlStr);
+      const actGroup = el("div", "oo-actions oo-actions-inline");
+      const doPrintBtn = el("button", "oo-btn oo-btn-xs oo-btn-primary", "\uD83D\uDDA8 立即打印 / 另存 PDF");
+      doPrintBtn.type = "button";
+      doPrintBtn.addEventListener("click", () => {
+        try {
+          if (iframe.contentWindow && typeof iframe.contentWindow.print === "function") {
+            iframe.contentWindow.focus();
+            iframe.contentWindow.print();
+          }
+        } catch {
+          if (typeof setBanner === "function")
+            setBanner("请点击右侧下载打印页后用浏览器打印", false);
+        }
+      });
+      const dlBtn = el("button", "oo-btn oo-btn-xs", "⬇ 下载打印页");
+      dlBtn.type = "button";
+      dlBtn.addEventListener("click", () => {
+        const b64 = typeof btoa === "function" ? btoa(unescape(encodeURIComponent(htmlStr))) : typeof Buffer !== "undefined" ? Buffer.from(htmlStr, "utf8").toString("base64") : "";
+        _triggerBrowserDownload(documentRef, `${p.entity_type}_${p.primary_key}.html`, "text/html; charset=utf-8", b64);
+      });
+      const closeBtn = el("button", "oo-btn oo-btn-xs", "关闭");
+      closeBtn.type = "button";
+      closeBtn.addEventListener("click", () => modal.remove());
+      actGroup.append(doPrintBtn, dlBtn, closeBtn);
+      head.append(actGroup);
+      box.append(head, iframe);
+      modal.appendChild(box);
+      root.appendChild(modal);
+    } catch (err) {
+      if (typeof setBanner === "function")
+        setBanner(`打印预览失败：${err && err.message ? err.message : err}`, true);
+    }
+  });
+  bar.appendChild(printBtn);
+  hostEl.appendChild(bar);
 }
 
 // ../antigravity-openontology/ui/src/renderer.js
@@ -4701,633 +6224,16 @@ function createM0CardController({ root, doc, bridge }) {
       return false;
     }
   }
-  function buildSchemaForm({
-    sessionId,
-    targetName,
-    displayLabel,
-    readonly,
-    inputSchema,
-    initialParams,
-    lockedFields,
-    description,
-    requiresConfirm = false,
-    actionStyle = null,
-    mode = "live",
-    onClose
-  }) {
-    const schema = inputSchema && inputSchema.properties && Object.keys(inputSchema.properties).length > 0 ? inputSchema : inferSchemaFromParams(initialParams);
-    const props = schema.properties || {};
-    const requiredSet = new Set(Array.isArray(schema.required) ? schema.required : []);
-    const locked = lockedFields && typeof lockedFields === "object" ? lockedFields : {};
-    const init = { ...initialParams && typeof initialParams === "object" ? initialParams : {}, ...locked };
-    const form = el("form", "oo-form");
-    form.setAttribute("data-oo-form-target", targetName);
-    form.addEventListener("input", () => {
-      state.isFormDirty = true;
-    });
-    form.addEventListener("change", () => {
-      state.isFormDirty = true;
-    });
-    const niceLabel = displayLabel || formatActionLabel(targetName, description);
-    const head = el("div", "oo-form-head");
-    head.appendChild(el("span", "", `${readonly ? "\uD83D\uDD0D 查询条件" : "⚡ 填写信息"} · ${niceLabel}`));
-    if (description && description !== niceLabel && description !== targetName && !description.includes("->")) {
-      head.appendChild(el("span", "oo-badge", description));
-    }
-    form.appendChild(head);
-    const grid = el("div", "oo-form-grid");
-    const advGrid = el("div", "oo-form-grid");
-    const controls = new Map;
-    const hiddenLockedValues = {};
-    let advCount = 0;
-    const errBox = el("div", "oo-form-err", "");
-    errBox.style.display = "none";
-    const clearFormErr = () => {
-      errBox.textContent = "";
-      errBox.style.display = "none";
-    };
-    for (const [fname, fschema] of Object.entries(props)) {
-      const isLocked = fname in locked && locked[fname] !== undefined && locked[fname] !== null;
-      if (isLocked && typeof onClose === "function") {
-        hiddenLockedValues[fname] = locked[fname];
-        continue;
-      }
-      const fieldBox = el("div", "oo-field");
-      const lbl = documentRef.createElement("label");
-      const rawDescOrTitle = fschema && fschema.description && /[\u4e00-\u9fff]/.test(String(fschema.description)) && String(fschema.description) || fschema && fschema.title && /[\u4e00-\u9fff]/.test(String(fschema.title)) && String(fschema.title) || "";
-      const cleanRawTitle = rawDescOrTitle ? rawDescOrTitle.split(/[：:。，,\n]/)[0].replace(/[（(][^）)]*[）)]?/g, "").trim() : "";
-      const fieldTitle = cleanRawTitle ? cleanRawTitle.slice(0, 16) : formatFieldLabel(fname);
-      lbl.textContent = fieldTitle;
-      lbl.title = rawDescOrTitle || fname;
-      if (requiredSet.has(fname))
-        lbl.appendChild(el("span", "oo-req", "*"));
-      if (isLocked)
-        lbl.appendChild(el("span", "oo-badge oo-badge-mask", "\uD83D\uDD12 已锁定"));
-      if (fschema && fschema["x-oo-auto-generated"])
-        lbl.appendChild(el("span", "oo-badge", "自动生成"));
-      fieldBox.appendChild(lbl);
-      const ftype = resolvePropType(fschema);
-      const itemObjSchema = resolveArrayItemObjectSchema(fschema, schema);
-      const isMaskedField = Boolean(fschema && fschema["x-oo-masked"]);
-      const rawInitCandidate = fname in init ? init[fname] : fschema.default;
-      const maskedRedactedInit = isMaskedField && rawInitCandidate === "***";
-      const rawInit = maskedRedactedInit ? "" : rawInitCandidate;
-      if (itemObjSchema) {
-        fieldBox.className = "oo-field oo-field-wide";
-        const itemProps = itemObjSchema.properties || {};
-        const itemReqSet = new Set(Array.isArray(itemObjSchema.required) ? itemObjSchema.required : []);
-        const editorWrap = el("div", "oo-line-editor");
-        editorWrap.setAttribute("data-oo-line-editor", fname);
-        const tbl = el("table", "oo-table oo-line-table");
-        const thead = documentRef.createElement("thead");
-        const trH = documentRef.createElement("tr");
-        for (const [subK, subS] of Object.entries(itemProps)) {
-          let subLabel = subK;
-          if (subS && subS.description && /[\u4e00-\u9fff]/.test(String(subS.description))) {
-            const rawD = String(subS.description).split(/[：:。，,\n]/)[0].trim();
-            subLabel = rawD.replace(/[（(][^）)]*[）)]?/g, "").trim().slice(0, 12) || rawD.slice(0, 12);
-          }
-          const th = el("th", "", subLabel + (itemReqSet.has(subK) ? " *" : ""));
-          th.title = subS && subS.description || subK;
-          trH.appendChild(th);
-        }
-        trH.appendChild(el("th", "", "操作"));
-        thead.appendChild(trH);
-        tbl.appendChild(thead);
-        const tbody = documentRef.createElement("tbody");
-        const rowEntries = [];
-        const qtyKey = Object.keys(itemProps).find((k) => /^(?:qty|quantity|count|num|units|pieces)$/i.test(k) || /^(?:qty|quantity)_/i.test(k) || /_(?:qty|quantity|count|units|pieces)$/i.test(k)) || Object.keys(itemProps).find((k) => {
-          const sc = itemProps[k];
-          if (!sc || typeof sc !== "object")
-            return false;
-          const t = resolvePropType(sc);
-          if (t !== "integer" && t !== "number" && t !== "decimal")
-            return false;
-          const desc = String(sc.description || sc.title || "");
-          return /(?:数量|吨数|件数|台数|套数|重量)/.test(desc) && !/(?:单价|价格|金额|税率|费率|合计)/.test(desc);
-        }) || null;
-        const priceKey = Object.keys(itemProps).find((k) => /(unit_price|price|unit_cost|unit_fee)/i.test(k) && !RATE_FIELD_RE.test(k));
-        const taxKey = Object.keys(itemProps).find((k) => /^(?:tax_amount|vat_amount|tax)$/i.test(k) || /_tax_amount$/i.test(k));
-        const taxRateKey = Object.keys(itemProps).find((k) => /(?:^tax_rate$|_tax_rate$|^vat_rate$|^rate$)/i.test(k));
-        const amountKey = Object.keys(itemProps).find((k) => k !== taxKey && k !== taxRateKey && /(?:amount|subtotal|net_value|unit_price|price|cost|fee|total)/i.test(k) && !RATE_FIELD_RE.test(k) && !COUNT_FIELD_RE.test(k)) || null;
-        const summaryLine = el("div", "oo-line-summary", "");
-        const currencySym = resolveCurrencySymbol(init.currency || fschema && fschema["x-oo-currency"] || "");
-        const updateLineSummary = () => {
-          if (rowEntries.length === 0) {
-            summaryLine.textContent = "共 0 行明细";
-            return;
-          }
-          if (qtyKey && priceKey) {
-            let amtScaled = 0n;
-            let taxScaled = 0n;
-            for (const re of rowEntries) {
-              const q = _parseScaledDecimal(re.cellCtrls.get(qtyKey)?.ctrl?.value ?? "0", 4);
-              const p = _parseScaledDecimal(re.cellCtrls.get(priceKey)?.ctrl?.value ?? "0", 4);
-              let lineScaled = 0n;
-              if (q !== null && p !== null && q > 0n && p > 0n) {
-                lineScaled = q * p / 10000n;
-                amtScaled += lineScaled;
-              }
-              if (taxKey) {
-                const t = _parseScaledDecimal(re.cellCtrls.get(taxKey)?.ctrl?.value ?? "0", 4);
-                if (t !== null)
-                  taxScaled += t;
-              } else if (taxRateKey && lineScaled > 0n) {
-                const r = _parseScaledDecimal(re.cellCtrls.get(taxRateKey)?.ctrl?.value ?? "0", 4);
-                if (r !== null && r > 0n) {
-                  taxScaled += (lineScaled * r + 5000n) / 10000n;
-                }
-              }
-            }
-            if (taxKey || taxRateKey) {
-              const grand = amtScaled + taxScaled;
-              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 不含税合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)} · 预估税额：${currencySym}${_formatScaledDecimal(taxScaled, 4)} · 价税合计：${currencySym}${_formatScaledDecimal(grand, 4)}`;
-            } else {
-              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)}`;
-            }
-          } else if (amountKey) {
-            let amtScaled = 0n;
-            let taxScaled = 0n;
-            for (const re of rowEntries) {
-              const a = _parseScaledDecimal(re.cellCtrls.get(amountKey)?.ctrl?.value ?? "0", 4);
-              if (a !== null)
-                amtScaled += a;
-              if (taxKey) {
-                const t = _parseScaledDecimal(re.cellCtrls.get(taxKey)?.ctrl?.value ?? "0", 4);
-                if (t !== null)
-                  taxScaled += t;
-              } else if (taxRateKey && a !== null) {
-                const r = _parseScaledDecimal(re.cellCtrls.get(taxRateKey)?.ctrl?.value ?? "0", 4);
-                if (r !== null && r > 0n) {
-                  taxScaled += (a * r + 5000n) / 10000n;
-                }
-              }
-            }
-            if (taxKey || taxRateKey) {
-              const grand = amtScaled + taxScaled;
-              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 不含税合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)} · 预估税额：${currencySym}${_formatScaledDecimal(taxScaled, 4)} · 价税合计：${currencySym}${_formatScaledDecimal(grand, 4)}`;
-            } else {
-              summaryLine.textContent = `共 ${rowEntries.length} 行明细 · 预估合计：${currencySym}${_formatScaledDecimal(amtScaled, 4)}`;
-            }
-          } else {
-            summaryLine.textContent = `共 ${rowEntries.length} 行明细`;
-          }
-        };
-        const addLineRow = (seedObj = {}) => {
-          clearFormErr();
-          const tr = documentRef.createElement("tr");
-          const cellCtrls = new Map;
-          for (const [subK, subS] of Object.entries(itemProps)) {
-            const td = documentRef.createElement("td");
-            const subType = resolvePropType(subS);
-            const subChoiceLabels = subS && subS["x-oo-choice-labels"] || null;
-            let subCtrl;
-            if (subType === "ref_select") {
-              subCtrl = el("select", "oo-input oo-line-input");
-              const opts = subS["x-oo-options"] || [];
-              const hasSeed = seedObj && seedObj[subK] !== undefined && seedObj[subK] !== null && String(seedObj[subK]) !== "";
-              const autoSelectSoleSub = !hasSeed && itemReqSet.has(subK) && opts.length === 1;
-              if (!autoSelectSoleSub) {
-                const blank = el("option", "", "-- 请选择 --");
-                blank.value = "";
-                subCtrl.appendChild(blank);
-              }
-              for (const item of opts) {
-                const o = el("option", "", String(item.label || item.value));
-                o.value = String(item.value);
-                if (item.meta && item.meta.unit_price !== undefined)
-                  o.dataset.ooUnitPrice = String(item.meta.unit_price);
-                if (hasSeed && String(seedObj[subK]) === String(item.value) || autoSelectSoleSub) {
-                  o.selected = true;
-                  subCtrl.value = String(item.value);
-                }
-                subCtrl.appendChild(o);
-              }
-              subCtrl.addEventListener("change", () => {
-                const sel = subCtrl.options && subCtrl.options[subCtrl.selectedIndex];
-                const autoP = sel && sel.dataset ? sel.dataset.ooUnitPrice : "";
-                const pEntry = priceKey ? cellCtrls.get(priceKey) : null;
-                if (autoP && pEntry && pEntry.ctrl && (!pEntry.ctrl.value.trim() || pEntry.ctrl.dataset.ooAutoPrice === pEntry.ctrl.value.trim())) {
-                  pEntry.ctrl.value = autoP;
-                  pEntry.ctrl.dataset.ooAutoPrice = autoP;
-                  updateLineSummary();
-                }
-              });
-            } else if (subType === "enum") {
-              subCtrl = el("select", "oo-input oo-line-input");
-              for (const ov of subS.enum) {
-                const o = el("option", "", formatStatus(ov, subChoiceLabels));
-                o.value = String(ov);
-                if (seedObj && seedObj[subK] !== undefined && String(seedObj[subK]) === String(ov))
-                  o.selected = true;
-                subCtrl.appendChild(o);
-              }
-            } else {
-              subCtrl = el("input", "oo-input oo-line-input");
-              if (subType === "decimal") {
-                subCtrl.type = "text";
-                subCtrl.setAttribute("inputmode", "decimal");
-              } else {
-                subCtrl.type = subType === "integer" || subType === "number" ? "number" : "text";
-                if (subType === "integer")
-                  subCtrl.step = "1";
-                else if (subType === "number")
-                  subCtrl.step = "any";
-              }
-              const initCell = seedObj && seedObj[subK] !== undefined ? seedObj[subK] : subS.default;
-              if (initCell !== undefined && initCell !== null)
-                subCtrl.value = String(initCell);
-              if (subS && subS.description)
-                subCtrl.placeholder = String(subS.description);
-            }
-            subCtrl.setAttribute("data-oo-sub-field", subK);
-            if (subK === qtyKey || subK === priceKey || subK === amountKey || subK === taxKey || subK === taxRateKey) {
-              subCtrl.addEventListener("input", () => updateLineSummary());
-              subCtrl.addEventListener("change", () => updateLineSummary());
-            }
-            if (isLocked)
-              subCtrl.disabled = true;
-            cellCtrls.set(subK, { ctrl: subCtrl, ftype: subType, required: itemReqSet.has(subK), label: subS.description || subK });
-            td.appendChild(subCtrl);
-            tr.appendChild(td);
-          }
-          const tdAct = documentRef.createElement("td");
-          const delBtn = el("button", "oo-btn oo-btn-danger", "删除");
-          delBtn.type = "button";
-          delBtn.disabled = isLocked;
-          const entryObj = { tr, cellCtrls };
-          delBtn.addEventListener("click", () => {
-            const idx = rowEntries.indexOf(entryObj);
-            if (idx >= 0)
-              rowEntries.splice(idx, 1);
-            tr.remove();
-            clearFormErr();
-            updateLineSummary();
-          });
-          tdAct.appendChild(delBtn);
-          tr.appendChild(tdAct);
-          tbody.appendChild(tr);
-          rowEntries.push(entryObj);
-          updateLineSummary();
-        };
-        const isNullableArr = Array.isArray(fschema.anyOf) && fschema.anyOf.some((s) => s && s.type === "null");
-        const isOptionalArray = !requiredSet.has(fname) || isNullableArr || fschema.default === null || Array.isArray(fschema.default) && fschema.default.length === 0;
-        const seedRows = Array.isArray(rawInit) && rawInit.length > 0 ? rawInit : isOptionalArray ? [] : [{}];
-        for (const sr of seedRows)
-          addLineRow(sr && typeof sr === "object" ? sr : {});
-        updateLineSummary();
-        tbl.appendChild(tbody);
-        const tblWrap = el("div", "oo-table-wrap");
-        tblWrap.appendChild(tbl);
-        editorWrap.appendChild(tblWrap);
-        editorWrap.appendChild(summaryLine);
-        if (!isLocked) {
-          const addBar = el("div", "oo-actions");
-          const addBtn = el("button", "oo-btn", "+ 添加明细行");
-          addBtn.type = "button";
-          addBtn.setAttribute("data-oo-add-line", fname);
-          addBtn.addEventListener("click", () => addLineRow({}));
-          addBar.appendChild(addBtn);
-          editorWrap.appendChild(addBar);
-        }
-        controls.set(fname, {
-          ctrl: editorWrap,
-          ftype: "object_array",
-          required: requiredSet.has(fname) && !isOptionalArray,
-          optional: isOptionalArray,
-          label: fieldTitle,
-          rowEntries
-        });
-        fieldBox.appendChild(editorWrap);
-        grid.appendChild(fieldBox);
-        continue;
-      }
-      let ctrl;
-      if (ftype === "ref_select") {
-        ctrl = el("select", "oo-input");
-        const opts = fschema["x-oo-options"] || [];
-        const hasMatch = rawInit !== undefined && rawInit !== null && opts.some((o) => String(o.value) === String(rawInit));
-        const autoSelectSole = !hasMatch && requiredSet.has(fname) && opts.length === 1;
-        if (!hasMatch && !autoSelectSole) {
-          const curHint = fschema["x-oo-current-value"] ? `（当前：${fschema["x-oo-current-value"]}）` : "";
-          const blankOpt = el("option", "", `-- 请选择${curHint} --`);
-          blankOpt.value = "";
-          blankOpt.selected = true;
-          ctrl.appendChild(blankOpt);
-        }
-        for (const item of opts) {
-          const opt = el("option", "", String(item.label || item.value));
-          opt.value = String(item.value);
-          if (rawInit !== undefined && rawInit !== null && String(rawInit) === String(item.value) || autoSelectSole) {
-            opt.selected = true;
-            ctrl.value = String(item.value);
-          }
-          ctrl.appendChild(opt);
-        }
-        if (isLocked)
-          ctrl.disabled = true;
-      } else if (ftype === "enum") {
-        ctrl = el("select", "oo-input");
-        const chLabels = fschema && fschema["x-oo-choice-labels"] || null;
-        for (const optVal of fschema.enum) {
-          const opt = el("option", "", formatStatus(optVal, chLabels));
-          opt.value = String(optVal);
-          if (rawInit !== undefined && String(rawInit) === String(optVal))
-            opt.selected = true;
-          ctrl.appendChild(opt);
-        }
-        if (isLocked)
-          ctrl.disabled = true;
-      } else if (ftype === "boolean") {
-        ctrl = el("input", "oo-checkbox");
-        ctrl.type = "checkbox";
-        ctrl.checked = Boolean(rawInit);
-        if (isLocked)
-          ctrl.disabled = true;
-      } else if (ftype === "decimal") {
-        ctrl = el("input", "oo-input");
-        ctrl.type = "text";
-        ctrl.setAttribute("inputmode", "decimal");
-        if (rawInit !== undefined && rawInit !== null)
-          ctrl.value = String(rawInit);
-        if (isLocked) {
-          ctrl.readOnly = true;
-          ctrl.setAttribute("readonly", "readonly");
-        }
-      } else if (ftype === "integer" || ftype === "number") {
-        ctrl = el("input", "oo-input");
-        ctrl.type = "number";
-        ctrl.step = ftype === "integer" ? "1" : "any";
-        if (rawInit !== undefined && rawInit !== null)
-          ctrl.value = String(rawInit);
-        if (isLocked) {
-          ctrl.readOnly = true;
-          ctrl.setAttribute("readonly", "readonly");
-        }
-      } else {
-        const isDateTimeField = Boolean(fschema && (fschema.format === "date-time" || Array.isArray(fschema.anyOf) && fschema.anyOf.some((s) => s && s.format === "date-time")));
-        const initText = rawInit !== undefined && rawInit !== null ? typeof rawInit === "object" ? JSON.stringify(rawInit) : String(rawInit) : "";
-        if (isDateTimeField && !isLocked) {
-          ctrl = el("input", "oo-input");
-          ctrl.type = "datetime-local";
-          if (initText) {
-            const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/.test(initText);
-            if (hasTz) {
-              const dtObj = new Date(initText);
-              if (!Number.isNaN(dtObj.getTime())) {
-                const pad = (n) => String(n).padStart(2, "0");
-                ctrl.value = `${dtObj.getFullYear()}-${pad(dtObj.getMonth() + 1)}-${pad(dtObj.getDate())}T${pad(dtObj.getHours())}:${pad(dtObj.getMinutes())}`;
-              }
-            }
-            if (!ctrl.value) {
-              const mDt = initText.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
-              ctrl.value = mDt ? `${mDt[1]}T${mDt[2]}` : initText;
-            }
-          }
-        } else {
-          const useTextarea = !isLocked && (LONG_TEXT_FIELD_RE.test(fname) || initText.length > 24);
-          if (useTextarea) {
-            fieldBox.className = "oo-field oo-field-wide";
-            ctrl = el("textarea", "oo-input oo-textarea");
-            ctrl.rows = 3;
-            if (initText)
-              ctrl.value = initText;
-          } else {
-            ctrl = el("input", "oo-input");
-            ctrl.type = "text";
-            if (initText)
-              ctrl.value = initText;
-          }
-        }
-        if (isLocked) {
-          ctrl.readOnly = true;
-          ctrl.setAttribute("readonly", "readonly");
-        }
-      }
-      ctrl.name = fname;
-      ctrl.setAttribute("data-oo-field", fname);
-      if (ctrl.tagName === "INPUT" && ctrl.type !== "checkbox" || ctrl.tagName === "TEXTAREA") {
-        if (fschema && fschema["x-oo-auto-generated"]) {
-          const rawPfx = String(fschema["x-oo-auto-prefix"] || "").replace(/\{YYYY\}/g, "2026").replace(/\{YY\}/g, "26").replace(/\{MM\}/g, "01");
-          const stem = rawPfx ? rawPfx.endsWith("-") || rawPfx.endsWith("_") ? rawPfx : `${rawPfx}-` : "";
-          const pfx = stem ? `${stem}001` : "自动编号";
-          ctrl.placeholder = `留空则系统自动生成（如 ${pfx}）`;
-        } else if (maskedRedactedInit) {
-          ctrl.placeholder = "为保障数据安全，请重新输入新值";
-        } else if (fschema && fschema["x-oo-ref-entity"] && (!fschema["x-oo-options"] || fschema["x-oo-options"].length === 0)) {
-          const isCurPublic = Boolean(state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__");
-          const curEntLabels = state.currentCard && state.currentCard.payload && state.currentCard.payload.entity_labels || {};
-          const refLabelRaw = formatEntityLabel(fschema["x-oo-ref-entity"], curEntLabels);
-          const refLabel = /^[A-Za-z][A-Za-z0-9_]*$/.test(String(refLabelRaw || "")) ? fieldTitle : refLabelRaw;
-          ctrl.placeholder = isCurPublic ? "请输入编号（可先通过上方公开查询获取或联系对接人员）" : `当前暂无可用的${refLabel}，请先在工作台新增或直接填写编号`;
-        } else if (fschema && fschema["x-oo-current-value"]) {
-          ctrl.placeholder = `当前值：${fschema["x-oo-current-value"]}，请输入新${fieldTitle}`;
-        } else if (fschema && fschema.description) {
-          ctrl.placeholder = `请输入${fieldTitle}`;
-        }
-      }
-      controls.set(fname, { ctrl, ftype, required: requiredSet.has(fname), label: fieldTitle });
-      fieldBox.appendChild(ctrl);
-      const isAdv = Boolean(fschema && fschema["x-oo-advanced"] && !requiredSet.has(fname) && !isLocked && (rawInit === undefined || rawInit === null || rawInit === ""));
-      if (isAdv) {
-        advGrid.appendChild(fieldBox);
-        advCount += 1;
-      } else {
-        grid.appendChild(fieldBox);
-      }
-    }
-    form.appendChild(grid);
-    if (advCount > 0) {
-      const advWrap = el("div", "oo-adv-wrap");
-      const advToggle = el("button", "oo-btn oo-adv-toggle", `⚙ 高级选项（可选，${advCount} 项） ▸`);
-      advToggle.type = "button";
-      advGrid.style.display = "none";
-      advGrid.className = "oo-form-grid oo-adv-grid";
-      let advOpen = false;
-      advToggle.addEventListener("click", () => {
-        advOpen = !advOpen;
-        advGrid.style.display = advOpen ? "" : "none";
-        advToggle.textContent = `⚙ 高级选项（可选，${advCount} 项） ${advOpen ? "▾" : "▸"}`;
-      });
-      advWrap.append(advToggle, advGrid);
-      form.appendChild(advWrap);
-    }
-    form.appendChild(errBox);
-    const bar = el("div", "oo-actions");
-    const isDangerStyle = actionStyle ? actionStyle === "danger" : Boolean(requiresConfirm);
-    const submitLabel = readonly ? "执行查询" : requiresConfirm ? isDangerStyle ? "⚠ 预演并确认" : "✓ 预演并确认" : mode === "sandbox" ? "✓ 沙盘提交" : "✓ 提交";
-    const submitBtn = el("button", isDangerStyle ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", submitLabel);
-    submitBtn.type = "submit";
-    bar.appendChild(submitBtn);
-    let wantPreviewOnly = Boolean(requiresConfirm);
-    if (!readonly && !requiresConfirm) {
-      const previewBtn = el("button", "oo-btn", "预览结果");
-      previewBtn.type = "button";
-      previewBtn.setAttribute("data-oo-preview-btn", "true");
-      previewBtn.addEventListener("click", () => {
-        wantPreviewOnly = true;
-        if (typeof form.requestSubmit === "function")
-          form.requestSubmit();
-        else
-          form.dispatchEvent && form.dispatchEvent(new Event("submit", { cancelable: true }));
-      });
-      bar.appendChild(previewBtn);
-    }
-    if (typeof onClose === "function") {
-      const closeBtn = el("button", "oo-btn", "收起");
-      closeBtn.type = "button";
-      closeBtn.addEventListener("click", () => onClose());
-      bar.appendChild(closeBtn);
-    }
-    form.appendChild(bar);
-    form.addEventListener("submit", async (ev) => {
-      if (ev && typeof ev.preventDefault === "function")
-        ev.preventDefault();
-      if (readonly) {
-        for (const n of root.querySelectorAll('[data-oo-readonly-result="1"]'))
-          n.remove();
-      }
-      const doPreviewOnly = wantPreviewOnly || Boolean(requiresConfirm);
-      wantPreviewOnly = Boolean(requiresConfirm);
-      errBox.style.display = "none";
-      errBox.textContent = "";
-      const values = { ...hiddenLockedValues };
-      for (const [fname, meta] of controls.entries()) {
-        if (meta.ftype === "object_array") {
-          const arrOut = [];
-          for (let rIdx = 0;rIdx < meta.rowEntries.length; rIdx += 1) {
-            const cellEntries = [...meta.rowEntries[rIdx].cellCtrls.entries()];
-            if (meta.optional && cellEntries.every(([, sm]) => String(sm.ctrl.value ?? "").trim() === "")) {
-              continue;
-            }
-            const rowObj = {};
-            let rowHasAny = false;
-            for (const [subK, sm] of cellEntries) {
-              const sRaw = String(sm.ctrl.value ?? "").trim();
-              if (sRaw === "") {
-                if (sm.required) {
-                  errBox.textContent = `${meta.label} 第 ${rIdx + 1} 行缺少必填项：${sm.label}`;
-                  errBox.style.display = "";
-                  return;
-                }
-                continue;
-              }
-              rowHasAny = true;
-              if (sm.ftype === "integer") {
-                const n = parseInt(sRaw, 10);
-                if (Number.isNaN(n)) {
-                  errBox.textContent = `${meta.label} 第 ${rIdx + 1} 行「${sm.label}」必须填写整数`;
-                  errBox.style.display = "";
-                  return;
-                }
-                rowObj[subK] = n;
-              } else if (sm.ftype === "decimal") {
-                if (!DECIMAL_STR_RE.test(sRaw)) {
-                  errBox.textContent = `${meta.label} 第 ${rIdx + 1} 行「${sm.label}」必须填写合法数字`;
-                  errBox.style.display = "";
-                  return;
-                }
-                rowObj[subK] = sRaw;
-              } else if (sm.ftype === "number") {
-                const n = parseFloat(sRaw);
-                if (Number.isNaN(n)) {
-                  errBox.textContent = `${meta.label} 第 ${rIdx + 1} 行「${sm.label}」必须填写数字`;
-                  errBox.style.display = "";
-                  return;
-                }
-                rowObj[subK] = n;
-              } else {
-                rowObj[subK] = sRaw;
-              }
-            }
-            if (rowHasAny)
-              arrOut.push(rowObj);
-          }
-          if (arrOut.length === 0 && meta.required) {
-            errBox.textContent = `请至少填写一条「${meta.label}」`;
-            errBox.style.display = "";
-            return;
-          }
-          values[fname] = arrOut;
-          continue;
-        }
-        if (meta.ftype === "boolean") {
-          values[fname] = Boolean(meta.ctrl.checked);
-          continue;
-        }
-        const rawStr = String(meta.ctrl.value ?? "").trim();
-        if (rawStr === "") {
-          if (meta.required) {
-            errBox.textContent = `请填写必填项：${meta.label}`;
-            errBox.style.display = "";
-            return;
-          }
-          continue;
-        }
-        if (meta.ctrl.type === "datetime-local" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(rawStr)) {
-          const localDt = new Date(rawStr);
-          if (!Number.isNaN(localDt.getTime())) {
-            const offMin = -localDt.getTimezoneOffset();
-            const sign = offMin >= 0 ? "+" : "-";
-            const absM = Math.abs(offMin);
-            const hh = String(Math.floor(absM / 60)).padStart(2, "0");
-            const mm = String(absM % 60).padStart(2, "0");
-            const withSec = rawStr.length === 16 ? `${rawStr}:00` : rawStr;
-            values[fname] = `${withSec}${sign}${hh}:${mm}`;
-            continue;
-          }
-        }
-        if (meta.ftype === "integer") {
-          const parsed = parseInt(rawStr, 10);
-          if (Number.isNaN(parsed)) {
-            errBox.textContent = `${meta.label} 必须填写整数`;
-            errBox.style.display = "";
-            return;
-          }
-          values[fname] = parsed;
-        } else if (meta.ftype === "decimal") {
-          if (!DECIMAL_STR_RE.test(rawStr)) {
-            errBox.textContent = `${meta.label} 必须填写合法数字`;
-            errBox.style.display = "";
-            return;
-          }
-          values[fname] = rawStr;
-        } else if (meta.ftype === "number") {
-          const parsed = parseFloat(rawStr);
-          if (Number.isNaN(parsed)) {
-            errBox.textContent = `${meta.label} 必须填写数字`;
-            errBox.style.display = "";
-            return;
-          }
-          values[fname] = parsed;
-        } else if (meta.ftype === "object" || meta.ftype === "array") {
-          try {
-            values[fname] = JSON.parse(rawStr);
-          } catch {
-            errBox.textContent = `${meta.label} 格式不正确，请检查数据结构`;
-            errBox.style.display = "";
-            return;
-          }
-        } else {
-          values[fname] = rawStr;
-        }
-      }
-      const sid = sessionId || state.activeSessionId;
-      if (readonly) {
-        clearStaleReadonlyResult(state, null, values);
-        const { service, operation } = splitServiceTarget(targetName);
-        await invokeServerTool("call_readonly_service", { session_id: sid, service, operation, params: values, form_only: false }, `正在查询「${niceLabel}」...`);
-      } else {
-        await executeWriteAction({
-          sessionId: sid,
-          action: targetName,
-          params: values,
-          niceLabel,
-          directCommit: !doPreviewOnly
-        });
-      }
-    });
-    return form;
+  function buildSchemaForm(opts) {
+    return buildSchemaFormWithCtx({
+      documentRef,
+      root,
+      state,
+      el,
+      invokeServerTool,
+      executeWriteAction,
+      renderAttachmentInput: (attOpts) => createAttachmentInputWithCtx({ documentRef, root, state, el, bridge, setBanner }, attOpts)
+    }, opts);
   }
   function renderWorkItemAction(intent, hostBox, resultSchema = null) {
     const cls = intent.style === "primary" ? "oo-btn oo-btn-primary" : intent.style === "danger" ? "oo-btn oo-btn-danger" : "oo-btn";
@@ -5684,7 +6590,7 @@ function createM0CardController({ root, doc, bridge }) {
         const isDanger = op.style !== undefined ? op.style === "danger" : reqConf;
         const btn = el("button", isDanger ? "oo-btn oo-btn-danger" : "oo-btn oo-btn-primary", isDanger ? `⚠ ${label}` : `⚡ ${label}`);
         btn.type = "button";
-        btn.title = op.description ? `${op.description}（${op.name}）` : op.name;
+        btn.title = op.description || formatActionLabel(op.name);
         btn.addEventListener("click", () => openShortcutForm(op.name, label, false, op.input_schema, op.description, reqConf));
         bar.appendChild(btn);
       }
@@ -5693,7 +6599,7 @@ function createM0CardController({ root, doc, bridge }) {
         const label = op.display_label || formatActionLabel(targetName, op.description);
         const btn = el("button", "oo-btn", `\uD83D\uDD0D ${label}`);
         btn.type = "button";
-        btn.title = op.description ? `${op.description}（${targetName}）` : targetName;
+        btn.title = op.description || formatActionLabel(targetName);
         btn.addEventListener("click", () => openShortcutForm(targetName, label, true, op.input_schema, op.description, false));
         bar.appendChild(btn);
       }
@@ -5738,7 +6644,7 @@ function createM0CardController({ root, doc, bridge }) {
           const icon = entityKindIcon(entityKinds[ename]);
           const eBtn = el("button", "oo-btn", `${icon} ${dispName}${countSuffix}`);
           eBtn.type = "button";
-          eBtn.title = dispName !== ename ? `${dispName}（${ename}）` : ename;
+          eBtn.title = dispName;
           eBtn.addEventListener("click", () => invokeServerTool("query_objects", { session_id: sid, entity: ename, limit: 20, view_mode: "table" }, `正在查询 ${dispName}...`));
           return eBtn;
         };
@@ -5935,6 +6841,7 @@ function createM0CardController({ root, doc, bridge }) {
       if (p.notice) {
         body.appendChild(el("div", "oo-status-banner", p.notice));
       }
+      mountEntityPrintButton({ documentRef, root, state, el, bridge, setBanner }, body, card);
       if (p.fsm && p.fsm.transitions) {
         body.appendChild(el("div", "oo-sec-title", "业务状态流转"));
         const rail = el("div", "oo-fsm");
@@ -6046,7 +6953,9 @@ function createM0CardController({ root, doc, bridge }) {
         const valDisplay = sbSync ? sbSync.text : f.display_value ? String(f.display_value) : mappedAR ? mappedAR : f.choice_labels && f.value !== null && f.value !== undefined && f.choice_labels[String(f.value)] ? String(f.choice_labels[String(f.value)]) : ENUM_VALUE_FIELDS.has(f.name) && typeof f.value === "string" ? formatStatus(f.value, p.state_labels) : formatValue(f.value, f.name, fLabel);
         const vDiv = el("div", "oo-kv-v");
         const pillCls = sbSync ? sbSync.pillCls : semanticPillClass(f.name, f.value);
-        if (pillCls)
+        if (!f.masked && isAttachmentRefObj(f.value)) {
+          vDiv.appendChild(renderAttachmentChipWithCtx({ documentRef, root, state, el, bridge, setBanner }, f.value, sid));
+        } else if (pillCls)
           vDiv.appendChild(el("span", pillCls, valDisplay));
         else
           vDiv.textContent = valDisplay;
@@ -6066,7 +6975,7 @@ function createM0CardController({ root, doc, bridge }) {
           const label = formatActionLabel(a.action, a.description);
           const btn = el("button", cls, isDanger ? `⚠ ${label}` : `⚡ ${label}`);
           btn.type = "button";
-          btn.title = a.description ? `${a.description}（${a.action}）` : a.action;
+          btn.title = a.description || formatActionLabel(a.action);
           btn.addEventListener("click", () => {
             const schemaProps = a.input_schema && a.input_schema.properties ? Object.keys(a.input_schema.properties) : [];
             const prefill = a.prefill && typeof a.prefill === "object" ? a.prefill : { [p.primary_key_field]: p.primary_key };
@@ -6178,7 +7087,7 @@ function createM0CardController({ root, doc, bridge }) {
           const tTitle = `${tDispName} (${t.count ?? 0})`;
           const tBtn = el("button", idx === activeIdx ? "oo-tab oo-tab-active" : "oo-tab", tTitle);
           tBtn.type = "button";
-          tBtn.title = t.entity_type;
+          tBtn.title = tDispName;
           tBtn.addEventListener("click", () => {
             tabBtns.forEach((b, j) => {
               if (j === idx)
@@ -6297,6 +7206,7 @@ function createM0CardController({ root, doc, bridge }) {
     const createBar = renderEntityTableCreateButtons(el, p.create_actions, sid, { invokeServerTool, executeWriteAction });
     if (createBar)
       body.appendChild(createBar);
+    mountTableExportImportBar({ documentRef, root, state, el, bridge, setBanner }, body, card, { requeryTable });
     const rowActionsMap = p.row_actions && typeof p.row_actions === "object" ? p.row_actions : {};
     const hasRowActions = Object.values(rowActionsMap).some((arr) => Array.isArray(arr) && arr.length > 0);
     if (rows.length === 0) {
@@ -6348,7 +7258,9 @@ function createM0CardController({ root, doc, bridge }) {
         const txt = mappedRef ? mappedRef : mappedTblAR ? mappedTblAR : c.choice_labels && rawV !== null && rawV !== undefined && c.choice_labels[String(rawV)] ? String(c.choice_labels[String(rawV)]) : ENUM_VALUE_FIELDS.has(c.name) && typeof rawV === "string" ? formatStatus(rawV, p.state_labels) : formatValue(rawV, c.name, c.label || "");
         const td = el("td", txt.length > 16 ? "oo-cell-wrap" : "");
         const pillCls = !mappedRef ? semanticPillClass(c.name, rawV) : "";
-        if (pillCls)
+        if (!c.masked && isAttachmentRefObj(rawV)) {
+          td.appendChild(renderAttachmentChipWithCtx({ documentRef, root, state, el, bridge, setBanner }, rawV, sid));
+        } else if (pillCls)
           td.appendChild(el("span", pillCls, txt));
         else
           td.textContent = txt;
@@ -6387,400 +7299,7 @@ function createM0CardController({ root, doc, bridge }) {
     }
   }
   function renderServicePayload(body, card) {
-    const p = card.payload || {};
-    const phase = p.phase || "readonly_result";
-    const sid = card.session_id || state.activeSessionId;
-    const strip = el("div", "oo-item-top");
-    const phaseCls = phase === "rejected" ? "oo-badge oo-badge-err" : phase === "dry_run_preview" ? "oo-badge oo-badge-warn" : "oo-badge oo-badge-service";
-    strip.appendChild(el("span", phaseCls, phase === "rejected" ? "校验未通过" : PHASE_LABELS[phase] || phase));
-    if (p.invariants_passed === true)
-      strip.appendChild(el("span", "oo-badge oo-badge-live", "✓ 业务规则校验通过"));
-    if (p.run_id && state.showDebugJson)
-      strip.appendChild(el("span", "oo-badge oo-badge-mask", `流水号：${p.run_id}`));
-    body.appendChild(strip);
-    if (p.error) {
-      const errBox = el("div", "oo-item oo-item-err");
-      errBox.appendChild(el("strong", "", "提示："));
-      errBox.appendChild(el("span", "", p.error.message || p.error.code || "请检查参数后重试"));
-      body.appendChild(errBox);
-    }
-    const targetInfo = p.target || {};
-    const targetName = String(targetInfo.name || card.title || "业务服务");
-    const displayLabel = formatActionLabel(targetName, targetInfo.description);
-    const isReadonly = Boolean(targetInfo.readonly || phase === "readonly_result");
-    const reqConfirm = Boolean(p.requires_confirm || targetInfo.requires_confirm);
-    const actStyle = targetInfo.style === "primary" || targetInfo.style === "danger" ? targetInfo.style : null;
-    const svcStateLabels = p.state_labels && typeof p.state_labels === "object" ? p.state_labels : null;
-    const rlsLocks = card.actor && card.actor.rls_tags && typeof card.actor.rls_tags === "object" ? card.actor.rls_tags : {};
-    if (phase === "form") {
-      body.appendChild(buildSchemaForm({
-        sessionId: sid,
-        targetName,
-        displayLabel,
-        readonly: isReadonly,
-        inputSchema: p.input_schema,
-        initialParams: p.params || {},
-        lockedFields: rlsLocks,
-        description: targetInfo.description || "",
-        requiresConfirm: reqConfirm,
-        actionStyle: actStyle,
-        mode: card.mode || "live"
-      }));
-      return;
-    }
-    const hasParams = p.params && Object.keys(p.params).length > 0;
-    const hasSchemaProps = p.input_schema && p.input_schema.properties && Object.keys(p.input_schema.properties).length > 0;
-    if (phase === "rejected" && (hasParams || hasSchemaProps)) {
-      body.appendChild(buildSchemaForm({
-        sessionId: sid,
-        targetName,
-        displayLabel,
-        readonly: isReadonly,
-        inputSchema: p.input_schema,
-        initialParams: p.params || {},
-        lockedFields: rlsLocks,
-        description: targetInfo.description || "",
-        requiresConfirm: reqConfirm,
-        actionStyle: actStyle,
-        mode: card.mode || "live"
-      }));
-      return;
-    }
-    if (hasParams) {
-      body.appendChild(el("div", "oo-sec-title", "已填参数"));
-      const grid = el("div", "oo-grid");
-      const schemaProps = p.input_schema && p.input_schema.properties || {};
-      for (const [k, v] of orderedParamEntries(p.params, p.input_schema)) {
-        const kv = el("div", "oo-kv");
-        const pDesc = schemaProps[k] && (schemaProps[k].description || schemaProps[k].title) || "";
-        const kLbl = formatFieldLabel(k, pDesc);
-        kv.appendChild(el("div", "oo-kv-k", kLbl));
-        const chLbls = schemaProps[k] && schemaProps[k]["x-oo-choice-labels"] || svcStateLabels;
-        const vTxt = chLbls && typeof v === "string" && chLbls[v] ? String(chLbls[v]) : ENUM_VALUE_FIELDS.has(k) && typeof v === "string" ? formatStatus(v, svcStateLabels) : formatValue(v, k, kLbl);
-        kv.appendChild(el("div", "oo-kv-v", vTxt));
-        grid.appendChild(kv);
-      }
-      body.appendChild(grid);
-    }
-    const isPublicSvcCard = Boolean(card.actor && card.actor.role === "__public__");
-    const retFieldLabels = p.return_field_labels && typeof p.return_field_labels === "object" ? p.return_field_labels : {};
-    const retChoiceLabels = p.return_choice_labels && typeof p.return_choice_labels === "object" ? p.return_choice_labels : {};
-    const formatReturnCell = (key, rawVal, fieldLbl) => {
-      const fMap = retChoiceLabels[key];
-      if (fMap && typeof rawVal === "string" && Object.prototype.hasOwnProperty.call(fMap, rawVal)) {
-        return fMap[rawVal];
-      }
-      if (ENUM_VALUE_FIELDS.has(key) && typeof rawVal === "string") {
-        return formatStatus(rawVal, svcStateLabels);
-      }
-      return formatValue(rawVal, key, fieldLbl || "");
-    };
-    if ((hasParams || hasSchemaProps) && p.phase !== "committed") {
-      const editBar = el("div", "oo-actions");
-      const editBtn = el("button", "oo-btn", "✎ 修改参数重试");
-      editBtn.type = "button";
-      const editHost = el("div", "oo-inline-form-host");
-      let isOpen = false;
-      editBtn.addEventListener("click", () => {
-        isOpen = !isOpen;
-        clearNode(editHost);
-        if (isOpen) {
-          const fEl = buildSchemaForm({
-            sessionId: sid,
-            targetName,
-            displayLabel,
-            readonly: isReadonly,
-            inputSchema: p.input_schema,
-            initialParams: p.params || {},
-            lockedFields: rlsLocks,
-            description: targetInfo.description || "",
-            requiresConfirm: reqConfirm,
-            mode: card.mode || "live",
-            onClose: () => {
-              isOpen = false;
-              clearNode(editHost);
-            }
-          });
-          editHost.appendChild(fEl);
-          if (typeof fEl.scrollIntoView === "function")
-            fEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        }
-      });
-      editBar.appendChild(editBtn);
-      body.appendChild(editBar);
-      body.appendChild(editHost);
-    }
-    const stagedOutbox = Array.isArray(p.staged_outbox) ? p.staged_outbox : [];
-    const syncRejectOutcomes = phase === "committed" ? stagedOutbox.map((ob) => ob && ob.outbox_result && typeof ob.outbox_result === "object" ? ob.outbox_result : null).filter((r) => r && (r.rejected || String(r.outcome || "").startsWith("rejected"))) : [];
-    if (syncRejectOutcomes.length > 0 && !isPublicSvcCard) {
-      for (const ro of syncRejectOutcomes) {
-        const sumTxt = ro.summary || ro["处理结果"] || "对端明确拒收，已完成本地回滚/关单";
-        body.appendChild(el("div", "oo-status-banner oo-status-err", `⚠ 同步联动回执：${sumTxt}`));
-        const det = ro.details && typeof ro.details === "object" ? ro.details : ro;
-        const detEntries = Object.entries(det).filter(([dk, dv]) => dv !== null && dv !== undefined && dv !== "" && !["outcome", "rejected", "summary", "details"].includes(dk));
-        if (detEntries.length > 0) {
-          body.appendChild(el("div", "oo-sec-title", "同步联动最终结果（账本真实终态）"));
-          const rGrid = el("div", "oo-grid");
-          for (const [dk, dv] of detEntries) {
-            const kv = el("div", "oo-kv");
-            const dLbl = retFieldLabels[dk] || formatFieldLabel(dk);
-            kv.appendChild(el("div", "oo-kv-k", dLbl));
-            kv.appendChild(el("div", "oo-kv-v", formatReturnCell(dk, dv, dLbl)));
-            rGrid.appendChild(kv);
-          }
-          body.appendChild(rGrid);
-        }
-      }
-    }
-    if (p.return_value !== null && p.return_value !== undefined) {
-      const retStart = body.children.length;
-      body.appendChild(el("div", "oo-sec-title", syncRejectOutcomes.length > 0 ? "初始提交快照（已由上方同步联动结果冲正/更新）" : "执行结果"));
-      if (Array.isArray(p.return_value) && p.return_value.length > 0 && p.return_value.every((it) => it && typeof it === "object" && !Array.isArray(it))) {
-        const keys = Array.from(new Set(p.return_value.flatMap((it) => Object.keys(it))));
-        const tbl = el("table", "oo-table");
-        const thead = documentRef.createElement("thead");
-        const trH = documentRef.createElement("tr");
-        for (const k of keys) {
-          const th = el("th", "", retFieldLabels[k] || formatFieldLabel(k));
-          if (retFieldLabels[k])
-            th.title = retFieldLabels[k];
-          trH.appendChild(th);
-        }
-        thead.appendChild(trH);
-        tbl.appendChild(thead);
-        const tbody = documentRef.createElement("tbody");
-        for (const row of p.return_value) {
-          const tr = documentRef.createElement("tr");
-          for (const k of keys) {
-            const rv = row[k];
-            const cellTxt = formatReturnCell(k, rv, retFieldLabels[k] || "");
-            tr.appendChild(el("td", "", cellTxt));
-          }
-          tbody.appendChild(tr);
-        }
-        tbl.appendChild(tbody);
-        const wrapTbl = el("div", "oo-table-wrap");
-        wrapTbl.appendChild(tbl);
-        body.appendChild(wrapTbl);
-      } else if (typeof p.return_value === "object" && !Array.isArray(p.return_value)) {
-        const scalarEntries = [];
-        const nestedObjEntries = [];
-        const tableEntries = [];
-        for (const [k, v] of Object.entries(p.return_value)) {
-          if (Array.isArray(v) && v.length > 0 && v.every((it) => it && typeof it === "object" && !Array.isArray(it))) {
-            tableEntries.push([k, v]);
-          } else if (v && typeof v === "object" && !Array.isArray(v)) {
-            nestedObjEntries.push([k, v]);
-          } else {
-            scalarEntries.push([k, v]);
-          }
-        }
-        if (scalarEntries.length > 0) {
-          const grid = el("div", "oo-grid");
-          for (const [k, v] of scalarEntries) {
-            const kv = el("div", "oo-kv");
-            const lbl = retFieldLabels[k] || formatFieldLabel(k);
-            const kEl = el("div", "oo-kv-k", lbl);
-            if (lbl !== k)
-              kEl.title = lbl;
-            kv.appendChild(kEl);
-            const vTxt = formatReturnCell(k, v, lbl);
-            kv.appendChild(el("div", "oo-kv-v", vTxt));
-            grid.appendChild(kv);
-          }
-          body.appendChild(grid);
-        }
-        for (const [ok, objVal] of nestedObjEntries) {
-          const entries = Object.entries(objVal).filter(([, ov]) => ov !== null && ov !== undefined && ov !== "");
-          if (entries.length === 0)
-            continue;
-          const secLbl = retFieldLabels[ok] || formatFieldLabel(ok);
-          body.appendChild(el("div", "oo-sec-title", secLbl));
-          const subGrid = el("div", "oo-grid");
-          for (const [sk, sv] of entries) {
-            const kv = el("div", "oo-kv");
-            const sLbl = retFieldLabels[sk] || formatFieldLabel(sk);
-            kv.appendChild(el("div", "oo-kv-k", sLbl));
-            kv.appendChild(el("div", "oo-kv-v", formatReturnCell(sk, sv, sLbl)));
-            subGrid.appendChild(kv);
-          }
-          body.appendChild(subGrid);
-        }
-        for (const [tk, rows] of tableEntries) {
-          const secLbl = retFieldLabels[tk] || formatFieldLabel(tk);
-          body.appendChild(el("div", "oo-sec-title", `${secLbl}（${rows.length} 条）`));
-          const cols = Array.from(new Set(rows.flatMap((it) => Object.keys(it))));
-          const tbl = el("table", "oo-table oo-table-related");
-          const thead = documentRef.createElement("thead");
-          const trH = documentRef.createElement("tr");
-          for (const ck of cols) {
-            const cLbl = retFieldLabels[ck] || formatFieldLabel(ck);
-            trH.appendChild(el("th", "", cLbl));
-          }
-          thead.appendChild(trH);
-          tbl.appendChild(thead);
-          const tbody = documentRef.createElement("tbody");
-          for (const row of rows) {
-            const tr = documentRef.createElement("tr");
-            for (const ck of cols) {
-              const rv = row[ck];
-              const cLbl = retFieldLabels[ck] || formatFieldLabel(ck);
-              const cellTxt = formatReturnCell(ck, rv, cLbl);
-              tr.appendChild(el("td", "", cellTxt));
-            }
-            tbody.appendChild(tr);
-          }
-          tbl.appendChild(tbody);
-          const wrapTbl = el("div", "oo-table-wrap");
-          wrapTbl.appendChild(tbl);
-          body.appendChild(wrapTbl);
-        }
-      } else if (Array.isArray(p.return_value) && p.return_value.length === 0) {
-        body.appendChild(el("div", "oo-kv", "当前暂无符合条件的记录"));
-      } else {
-        body.appendChild(el("div", "oo-kv", formatValue(p.return_value)));
-      }
-      for (let i = retStart;i < body.children.length; i += 1) {
-        body.children[i].setAttribute("data-oo-readonly-result", "1");
-      }
-    }
-    if (stagedOutbox.length > 0 && !isPublicSvcCard) {
-      const isSandboxCommitted = card.mode === "sandbox" && phase === "committed";
-      const isSandboxPreview = card.mode === "sandbox" && phase === "dry_run_preview";
-      if (isSandboxCommitted) {
-        body.appendChild(el("div", "oo-banner", `\uD83E\uDDEA 沙盘演练模式：已自动熔断 ${stagedOutbox.length} 条外部系统写指令，未向真实外部系统写入任何单据。`));
-      } else if (isSandboxPreview) {
-        body.appendChild(el("div", "oo-banner", `\uD83E\uDDEA 沙盘演练模式：确认提交后不会向真实外部系统写入，以下 ${stagedOutbox.length} 条外发指令将被自动熔断。`));
-      }
-      const obTitle = isSandboxPreview ? `\uD83E\uDDEA 沙盘预演 · 即将自动熔断的外部指令（${stagedOutbox.length} 条 · 不会外写）` : phase === "dry_run_preview" ? `⚠ 即将外发的外部系统指令（${stagedOutbox.length} 条）` : isSandboxCommitted ? `\uD83E\uDDEA 已熔断的外部系统指令（${stagedOutbox.length} 条 · 仅沙盘记录）` : `外部系统指令队列（${stagedOutbox.length} 条）`;
-      body.appendChild(el("div", "oo-sec-title", obTitle));
-      for (const ob of stagedOutbox) {
-        const obBox = el("div", "oo-outbox-card");
-        const obHead = el("div", "oo-item-top");
-        const svcDisp = ob.service_label || ob.target || ob.service_name || "外部系统";
-        const opDisp = ob.operation_label || ob.operation || "";
-        obHead.appendChild(el("span", "oo-badge oo-badge-warn", svcDisp));
-        if (opDisp)
-          obHead.appendChild(el("strong", "", opDisp));
-        const hasIdemHead = Boolean(ob.idempotency_key || ob.call_id);
-        if (hasIdemHead)
-          obHead.appendChild(el("span", "oo-badge", `防重编号：${ob.idempotency_key || ob.call_id}`));
-        const obPill = resolveOutboxStatusPill(ob, isSandboxCommitted);
-        if (obPill)
-          obHead.appendChild(el("span", obPill.cls, obPill.text));
-        obBox.appendChild(obHead);
-        if (ob.params && typeof ob.params === "object" && Object.keys(ob.params).length > 0) {
-          const obParamLabels = ob.param_labels && typeof ob.param_labels === "object" ? ob.param_labels : {};
-          const kv = el("div", "oo-kv oo-kv-badges");
-          for (const [pk, pv] of Object.entries(ob.params)) {
-            if (pv === null || pv === undefined || pv === "")
-              continue;
-            if (hasIdemHead && pk === "idempotency_key")
-              continue;
-            const pLbl = formatFieldLabel(pk, obParamLabels[pk] || retFieldLabels[pk] || "");
-            if (Array.isArray(pv) && pv.length > 0 && pv.every((x) => x && typeof x === "object")) {
-              const lineStrs = pv.slice(0, 5).map((ln) => {
-                const nameKey = Object.keys(ln).find((k) => /(?:^name$|_name$|^title$|^label$)/i.test(k));
-                const name = nameKey && ln[nameKey] || Object.values(ln).find((v) => typeof v === "string" && v.trim()) || "明细";
-                const q = ln.qty ?? ln.quantity ?? "";
-                const up = ln.unit_price ?? ln.price ?? "";
-                const amt = ln.line_amount ?? ln.amount ?? "";
-                if (q !== "" && up !== "") {
-                  const obSym = resolveCurrencySymbol(ln.currency || ob.params.currency || "");
-                  return `${name} × ${q} @ ${obSym}${up}${amt !== "" ? ` = ${obSym}${amt}` : ""}`;
-                }
-                return Object.entries(ln).slice(0, 4).map(([lk, lv]) => `${formatFieldLabel(lk, obParamLabels[lk] || "")}:${lv}`).join(" ");
-              });
-              const more = pv.length > 5 ? ` 等共 ${pv.length} 行` : "";
-              kv.appendChild(el("span", "oo-badge", `${pLbl}：${lineStrs.join("；")}${more}`));
-            } else {
-              kv.appendChild(el("span", "oo-badge", `${pLbl}：${formatReturnCell(pk, pv, pLbl)}`));
-            }
-          }
-          if (kv.children.length > 0)
-            obBox.appendChild(kv);
-        }
-        body.appendChild(obBox);
-      }
-    }
-    const disp = Array.isArray(p.dispatched) ? p.dispatched : [];
-    const roleLabels = p.role_labels && typeof p.role_labels === "object" ? p.role_labels : {};
-    if (disp.length > 0 && !isPublicSvcCard) {
-      body.appendChild(el("div", "oo-sec-title", `自动派发与下游执行状态（${disp.length}）`));
-      for (const d of disp) {
-        const wiSt = d.work_item_status || d.status || "";
-        const stLabel = wiSt ? ` · ${formatStatus(wiSt)}` : "";
-        const resSuffix = d.resolution ? `（${d.resolution}）` : "";
-        const tgtDisp = formatRoleLabel(d.to_target, roleLabels);
-        body.appendChild(el("div", "oo-kv", `${d.item_id} → 「${tgtDisp}」${stLabel}${resSuffix}`));
-      }
-    }
-    const diffs = Array.isArray(p.diffs) ? p.diffs : [];
-    if (diffs.length > 0 && !isPublicSvcCard) {
-      body.appendChild(el("div", "oo-sec-title", `变动明细（${diffs.length} 项）`));
-      const tbl = el("table", "oo-table oo-table-diff");
-      const thead = documentRef.createElement("thead");
-      const trH = documentRef.createElement("tr");
-      for (const h of ["操作", "对象", "字段", "变更前 → 变更后"])
-        trH.appendChild(el("th", "", h));
-      thead.appendChild(trH);
-      tbl.appendChild(thead);
-      const tbody = documentRef.createElement("tbody");
-      for (const d of diffs) {
-        const changes = Array.isArray(d.changes) && d.changes.length > 0 ? d.changes : [{ field: "—", before: null, after: null, masked: false }];
-        for (const ch of changes) {
-          const tr = documentRef.createElement("tr");
-          tr.appendChild(el("td", "", DIFF_OP_LABELS[d.op] || d.op || "修改"));
-          const dispObjType = formatEntityLabel(d.entity_type, { [d.entity_type]: d.entity_label });
-          tr.appendChild(el("td", "oo-cell-wrap", `${dispObjType} · ${d.entity_id}`));
-          const dispField = formatFieldLabel(ch.field, ch.label);
-          const tdField = el("td", "", ch.masked ? `\uD83D\uDD12 ${dispField}` : dispField);
-          if (ch.field && dispField !== ch.field)
-            tdField.title = ch.field;
-          tr.appendChild(tdField);
-          const tdVal = el("td", "oo-cell-wrap oo-diff-cell");
-          const dStateLabels = d.state_labels && typeof d.state_labels === "object" && Object.keys(d.state_labels).length > 0 ? d.state_labels : svcStateLabels;
-          const dFieldChoices = d.choice_labels && d.choice_labels[ch.field] ? d.choice_labels[ch.field] : null;
-          const svcActorLabels = p.actor_labels && typeof p.actor_labels === "object" ? p.actor_labels : {};
-          const fmtDiffVal = (raw) => {
-            if (dFieldChoices && raw !== null && raw !== undefined && dFieldChoices[String(raw)]) {
-              return String(dFieldChoices[String(raw)]);
-            }
-            if (ch.field === "status")
-              return formatStatus(raw, dStateLabels);
-            if (typeof raw === "string" && raw) {
-              if (ch.field === "from_role" || ch.field === "reply_role" || ch.field === "to_target") {
-                return formatRoleLabel(raw, roleLabels);
-              }
-              if (Object.prototype.hasOwnProperty.call(svcActorLabels, raw)) {
-                return String(svcActorLabels[raw]);
-              }
-              if (/^(?:human|organ|agent_ext|mailbox|m0):/.test(raw)) {
-                return formatRoleLabel(raw.split(":")[1] || raw, roleLabels);
-              }
-            }
-            return formatValue(raw, ch.field, dispField);
-          };
-          const beforeStr = fmtDiffVal(ch.before);
-          const afterStr = fmtDiffVal(ch.after);
-          if (d.op === "CREATE") {
-            tdVal.appendChild(el("span", "oo-diff-add", afterStr));
-          } else if (d.op === "DELETE") {
-            tdVal.appendChild(el("span", "oo-diff-del", beforeStr));
-          } else {
-            tdVal.appendChild(el("span", "oo-diff-del", beforeStr));
-            tdVal.appendChild(el("span", "oo-diff-arrow", "→"));
-            tdVal.appendChild(el("span", "oo-diff-add", afterStr));
-          }
-          tr.appendChild(tdVal);
-          tbody.appendChild(tr);
-        }
-      }
-      tbl.appendChild(tbody);
-      const diffWrap = el("div", "oo-table-wrap");
-      diffWrap.appendChild(tbl);
-      body.appendChild(diffWrap);
-    }
+    return renderServicePayloadWithCtx({ documentRef, state, el, clearNode, buildSchemaForm }, body, card);
   }
   function renderCard(card) {
     const wrap = el("div", "oo-card-wrap" + (card.mode === "sandbox" ? " oo-sandbox" : ""));
@@ -6824,7 +7343,7 @@ function createM0CardController({ root, doc, bridge }) {
     }
     const isPublicCard = Boolean(card.actor && card.actor.role === "__public__");
     const isSituationHome = Boolean(card.card_type === "role" && !isPublicCard && card.payload && card.payload.dashboard && typeof card.payload.dashboard === "object");
-    const suppressRedundantChrome = Boolean(isSituationHome && !state.hideSessionBar && state.sessions.length > 0);
+    const suppressRedundantChrome = Boolean(isSituationHome && (state.hideSessionBar && card.mode !== "sandbox" || !state.hideSessionBar && state.sessions.length > 0));
     const actor = card.actor || {};
     const cardPayload = card.payload || {};
     const cardRoleLabels = cardPayload.role_labels && typeof cardPayload.role_labels === "object" ? cardPayload.role_labels : {};
@@ -6834,7 +7353,7 @@ function createM0CardController({ root, doc, bridge }) {
       if (!isPublicCard && actor.display_name) {
         head.appendChild(el("span", "oo-actor-chip", `${actor.actor_type === "agent" ? "\uD83E\uDD16" : "\uD83D\uDC64"} ${actor.display_name}`));
       }
-      if (!isPublicCard) {
+      if (!isPublicCard && !(state.hideSessionBar && card.mode !== "sandbox")) {
         head.appendChild(el("span", card.mode === "sandbox" ? "oo-badge oo-badge-sandbox" : "oo-badge oo-badge-live", card.mode === "sandbox" ? "沙盘模式" : "正式库"));
       }
     }
@@ -7068,11 +7587,6 @@ function createM0CardController({ root, doc, bridge }) {
           invokeServerTool("get_role_handbook", { session_id: activeSidForDash }, "正在刷新工作台...", { replaceTop: true });
         }
       }));
-      if (state._sopDrawerOpen)
-        shell.appendChild(renderSopDrawer(el, state, { onClose: () => {
-          state._sopDrawerOpen = false;
-          render();
-        } }));
       if (counterChatCbs.ensureQueue().open)
         shell.appendChild(renderStaffReceptionDrawer(el, state, counterChatCbs));
       if (state._bindingsOpen) {
@@ -7084,6 +7598,12 @@ function createM0CardController({ root, doc, bridge }) {
           onClose: bindCbs.closeBindings
         }));
       }
+    }
+    if (state._sopDrawerOpen && state.currentCard && !isPublicActive) {
+      shell.appendChild(renderSopDrawer(el, state, { onClose: () => {
+        state._sopDrawerOpen = false;
+        render();
+      } }));
     }
     dirtyGuardHost = el("div", "oo-dirty-guard-host");
     shell.appendChild(dirtyGuardHost);
@@ -7230,7 +7750,7 @@ var WORKBENCH_TAB_KIND = "openontology-workbench";
 var WRAP_CLASS = "dsh-oo-card-wrap";
 var processed = new Map;
 var styleEl = null;
-var SHARED_CSS = ":root {\n  color-scheme: light dark;\n}\n\nbody.dark,\n.dark,\n[data-theme=\"dark\"] {\n  --color-background-primary: #161b22;\n  --color-background-secondary: #1f2630;\n  --color-text-secondary: #adbac7;\n  --color-text-danger: #ff7b72;\n  --color-border-danger: rgba(255, 123, 114, 0.55);\n  --color-background-danger: rgba(248, 81, 73, 0.18);\n  --color-text-warning: #e3b341;\n  --color-border-warning: rgba(227, 179, 65, 0.55);\n  --color-background-warning: rgba(210, 153, 34, 0.2);\n  --color-text-success: #56d364;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nhtml, body {\n  margin: 0;\n  padding: 0;\n  width: 100%;\n  max-width: 100%;\n  overflow-x: hidden;\n  background: var(--color-background-primary, transparent);\n  color: var(--color-text-primary, #1f2328);\n  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n#app {\n  padding: 2px;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-shell {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  container-type: inline-size;\n}\n\n.oo-session-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.28));\n  border-radius: 10px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-session-label {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  margin-right: 4px;\n}\n\n.oo-card-wrap {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n  border-radius: 10px;\n  overflow: hidden;\n  background: var(--color-background-primary, rgba(128, 128, 128, 0.03));\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-card-wrap.oo-sandbox {\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.65));\n}\n\n.oo-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));\n}\n\n.oo-title {\n  font-weight: 700;\n  font-size: 13.5px;\n  margin-right: auto;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  padding: 1px 8px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-badge-role {\n  background: rgba(99, 102, 241, 0.14);\n  border-color: rgba(99, 102, 241, 0.45);\n}\n\n.oo-badge-entity {\n  background: var(--color-background-info, rgba(14, 165, 233, 0.14));\n  border-color: var(--color-border-info, rgba(14, 165, 233, 0.45));\n}\n\n.oo-badge-service {\n  background: var(--color-background-success, rgba(16, 185, 129, 0.14));\n  border-color: var(--color-border-success, rgba(16, 185, 129, 0.45));\n}\n\n.oo-badge-mailbox {\n  background: rgba(236, 72, 153, 0.14);\n  border-color: rgba(236, 72, 153, 0.45);\n}\n\n.oo-badge-sandbox {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.2));\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.6));\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-badge-live {\n  background: var(--color-background-success, rgba(34, 197, 94, 0.15));\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.45));\n  color: var(--color-text-success, #16a34a);\n}\n\n.oo-badge-warn {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.16));\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-badge-err {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-badge-mask {\n  background: var(--color-background-tertiary, rgba(148, 163, 184, 0.16));\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n\n.oo-subbar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 5px 12px;\n  font-size: 11.5px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.16));\n}\n\n.oo-body {\n  padding: 12px;\n  min-width: 0;\n  max-width: 100%;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n\n.oo-sec-title {\n  font-size: 11px;\n  font-weight: 700;\n  text-transform: uppercase;\n  letter-spacing: 0.04em;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  margin: 12px 0 6px;\n}\n\n.oo-sec-title:first-child {\n  margin-top: 0;\n}\n\n.oo-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-kv {\n  padding: 7px 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  border-radius: 7px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-kv-badges {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  align-items: center;\n}\n\n.oo-kv-k {\n  font-size: 11px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.82));\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n\n.oo-kv-v {\n  font-size: 13px;\n  font-weight: 600;\n  word-break: break-word;\n  margin-top: 2px;\n}\n\n.oo-fsm {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 4px 0 6px;\n}\n\n.oo-fsm-st {\n  padding: 3px 10px;\n  border-radius: 999px;\n  font-size: 11.5px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  opacity: 0.65;\n}\n\n.oo-fsm-cur {\n  background: var(--color-background-info, rgba(59, 130, 246, 0.2));\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.75));\n  color: var(--color-text-info, inherit);\n  font-weight: 700;\n  opacity: 1;\n}\n\n.oo-fsm-next {\n  background: var(--color-background-success, rgba(34, 197, 94, 0.15));\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.6));\n  opacity: 1;\n}\n\n.oo-table-wrap {\n  width: 100%;\n  max-width: 100%;\n  overflow-x: auto;\n  -webkit-overflow-scrolling: touch;\n  scrollbar-gutter: stable;\n  scrollbar-width: thin;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  border-radius: 7px;\n}\n\n.oo-table-wrap::-webkit-scrollbar {\n  height: 7px;\n}\n\n.oo-table-wrap::-webkit-scrollbar-thumb {\n  background: var(--color-border-primary, rgba(128, 128, 128, 0.42));\n  border-radius: 4px;\n}\n\n.oo-table {\n  width: max-content;\n  min-width: 100%;\n  border-collapse: collapse;\n  font-size: 12px;\n}\n\n@media (min-width: 820px) {\n  .oo-table {\n    width: max-content;\n    min-width: 100%;\n  }\n}\n\n.oo-table th:last-child,\n.oo-table td:last-child {\n  padding-right: 16px;\n}\n\n.oo-table.oo-table-diff {\n  width: 100%;\n  table-layout: auto;\n}\n\n.oo-table th,\n.oo-table td {\n  text-align: left;\n  padding: 6px 9px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  vertical-align: top;\n}\n\n.oo-table th {\n  font-weight: 700;\n  color: var(--color-text-secondary, inherit);\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));\n  white-space: nowrap;\n}\n\n.oo-table td {\n  white-space: nowrap;\n  max-width: 360px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.oo-table td.oo-cell-wrap {\n  white-space: normal;\n  word-break: break-word;\n  min-width: 140px;\n  max-width: 420px;\n  overflow: visible;\n  text-overflow: clip;\n}\n\n.oo-table td.oo-diff-cell {\n  white-space: normal;\n  word-break: break-word;\n  min-width: 220px;\n  max-width: none;\n  overflow: visible;\n  text-overflow: clip;\n}\n\n.oo-table tr:last-child td {\n  border-bottom: none;\n}\n\n.oo-table tbody tr.oo-row-clickable {\n  cursor: pointer;\n}\n\n.oo-table tbody tr.oo-row-clickable:hover {\n  background: var(--color-background-secondary, rgba(59, 130, 246, 0.06));\n}\n\n.oo-diff-del {\n  color: var(--color-text-danger, #dc2626);\n  text-decoration: line-through;\n}\n\n.oo-diff-arrow {\n  opacity: 0.65;\n  margin: 0 5px;\n  font-weight: 600;\n}\n\n.oo-diff-add {\n  color: var(--color-text-success, #16a34a);\n  font-weight: 700;\n}\n\n.oo-item {\n  padding: 8px 10px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  border-radius: 8px;\n  margin-bottom: 6px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-item-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.08));\n}\n\n.oo-item-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 4px;\n}\n\n.oo-actions {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-top: 8px;\n}\n\n.oo-btn {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 4px 10px;\n  font-size: 11.5px;\n  cursor: pointer;\n  font-family: inherit;\n  line-height: 1.45;\n  transition: background 120ms ease, border-color 120ms ease;\n}\n\n.oo-btn:hover:not(:disabled) {\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.65));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-btn:disabled {\n  opacity: 0.5;\n  cursor: not-allowed;\n}\n\n.oo-btn-primary {\n  background: var(--color-background-info, rgba(59, 130, 246, 0.2));\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.65));\n  font-weight: 600;\n}\n\n.oo-btn-danger {\n  background: var(--color-background-danger, rgba(220, 38, 38, 0.12));\n  border-color: var(--color-border-danger, rgba(185, 28, 28, 0.5));\n  color: var(--color-text-danger, #b91c1c);\n  font-weight: 600;\n}\n\n.oo-btn-on {\n  background: var(--color-background-info, rgba(37, 99, 235, 0.22));\n  border-color: var(--color-border-info, rgba(37, 99, 235, 0.85));\n  font-weight: 700;\n}\n\n.oo-form {\n  margin-top: 8px;\n  padding: 10px;\n  border: 1px solid var(--color-border-info, rgba(59, 130, 246, 0.4));\n  border-radius: 8px;\n  background: var(--color-background-secondary, rgba(59, 130, 246, 0.04));\n}\n\n.oo-form-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n  font-weight: 600;\n  font-size: 12px;\n}\n\n.oo-form-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));\n  gap: 10px 12px;\n}\n\n@media (min-width: 960px) {\n  .oo-form-grid {\n    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));\n  }\n}\n\n.oo-field {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.oo-field label {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-secondary, inherit);\n  display: flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.oo-req {\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-checkbox {\n  width: 16px;\n  height: 16px;\n  align-self: flex-start;\n  margin-top: 6px;\n  accent-color: var(--color-accent, #0969da);\n  cursor: pointer;\n}\n\n.oo-input {\n  padding: 5px 8px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.45));\n  border-radius: 6px;\n  background: var(--color-background-primary, transparent);\n  color: inherit;\n  font-size: 12px;\n  font-family: inherit;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.oo-input[readonly] {\n  opacity: 0.72;\n  background: var(--color-background-tertiary, rgba(128, 128, 128, 0.12));\n  cursor: not-allowed;\n}\n\n.oo-input:focus {\n  outline: none;\n  border-color: var(--color-ring-info, rgba(59, 130, 246, 0.85));\n}\n\n.oo-form-err {\n  color: var(--color-text-danger, #dc2626);\n  font-size: 11.5px;\n  margin-top: 6px;\n}\n\n.oo-status-banner {\n  padding: 7px 10px;\n  border-radius: 7px;\n  font-size: 12px;\n  border: 1px solid var(--color-border-info, rgba(59, 130, 246, 0.4));\n  background: var(--color-background-info, rgba(59, 130, 246, 0.1));\n}\n\n.oo-status-banner.oo-status-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.1));\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-empty {\n  padding: 18px 14px;\n  border: 1px dashed var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  border-radius: 10px;\n  text-align: center;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n}\n\n.oo-empty-title {\n  font-weight: 700;\n  font-size: 14px;\n  color: var(--color-text-primary, inherit);\n  margin-bottom: 6px;\n}\n\n.oo-json {\n  margin: 0;\n  padding: 10px;\n  font-size: 11px;\n  overflow: auto;\n  max-height: 55vh;\n  white-space: pre-wrap;\n  word-break: break-word;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n\n.oo-toolbar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-search-input {\n  flex: 1 1 200px;\n  min-width: 160px;\n}\n\n.oo-facet-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-facet-label {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n}\n\n.oo-th-sort {\n  cursor: pointer;\n  user-select: none;\n  white-space: nowrap;\n  padding-right: 12px;\n}\n\n.oo-th-sort:hover {\n  color: var(--color-text-info, #3b82f6);\n}\n\n.oo-tabs {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n  min-width: 0;\n  max-width: 100%;\n}\n\n.oo-tab-panel {\n  margin-top: 2px;\n  min-width: 0;\n  max-width: 100%;\n  overflow-x: hidden;\n}\n\n.oo-confirm-bar {\n  position: sticky;\n  top: 0;\n  z-index: 4;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  margin-bottom: 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.14));\n}\n\n.oo-confirm-bar.oo-confirm-ok {\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.55));\n  background: var(--color-background-success, rgba(34, 197, 94, 0.12));\n}\n\n.oo-confirm-hint {\n  font-size: 12px;\n  font-weight: 600;\n}\n\n.oo-actions-inline {\n  margin-top: 0;\n}\n\n.oo-adv-wrap {\n  margin-top: 8px;\n}\n\n.oo-adv-toggle {\n  font-size: 11px;\n  opacity: 0.88;\n}\n\n.oo-adv-grid {\n  margin-top: 8px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n}\n\n.oo-field-wide {\n  grid-column: 1 / -1;\n}\n\n.oo-line-editor {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-line-table td {\n  white-space: normal;\n  padding: 4px 6px;\n}\n\n.oo-line-input {\n  width: 100%;\n  min-width: 82px;\n}\n\n.oo-line-summary {\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--color-text-info, #2563eb);\n  padding: 2px 4px;\n}\n\n.oo-actor-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  padding: 2px 9px;\n  border-radius: 999px;\n  font-size: 11.5px;\n  font-weight: 700;\n  background: rgba(99, 102, 241, 0.14);\n  border: 1px solid rgba(99, 102, 241, 0.45);\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-breadcrumbs {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n  padding: 5px 12px;\n  font-size: 11.5px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  background: var(--color-background-primary, transparent);\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.14));\n}\n\n.oo-crumb-btn {\n  border: none;\n  background: transparent;\n  padding: 1px 4px;\n  border-radius: 4px;\n  font-size: 11.5px;\n  color: var(--color-text-info, #0969da);\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-crumb-btn:hover {\n  text-decoration: underline;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n}\n\n.oo-crumb-sep {\n  opacity: 0.5;\n}\n\n.oo-crumb-cur {\n  font-weight: 600;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-crumb-ellipsis {\n  padding: 0 3px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.8));\n  user-select: none;\n}\n\n.oo-sop-banner {\n  margin-bottom: 10px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-info, rgba(14, 165, 233, 0.35));\n  background: var(--color-background-info, rgba(14, 165, 233, 0.07));\n}\n\n.oo-sop-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-sop-preview {\n  flex: 1;\n  min-width: 180px;\n  font-size: 12px;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-btn-warn-subtle {\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  color: var(--color-text-warning, #d97706);\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.1));\n}\n\n.oo-sandbox-reset-confirm {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  font-size: 11.5px;\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-tab {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  background: transparent;\n  color: var(--color-text-secondary, inherit);\n  border-radius: 7px;\n  padding: 5px 12px;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n  font-family: inherit;\n  transition: all 120ms ease;\n}\n\n.oo-tab:hover {\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-tab-active {\n  background: var(--color-background-info, rgba(37, 99, 235, 0.16));\n  border-color: var(--color-border-info, rgba(37, 99, 235, 0.75));\n  color: var(--color-text-info, #0969da);\n  font-weight: 700;\n  box-shadow: inset 0 -2px 0 var(--color-border-info, #0969da);\n}\n\n.oo-pill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.oo-pill-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  color: var(--color-text-danger, #b91c1c);\n  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));\n}\n\n.oo-pill-warn {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.16));\n  color: var(--color-text-warning, #854d0e);\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.5));\n}\n\n.oo-pill-info {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.12));\n  color: var(--color-text-info, #0969da);\n  border: 1px solid var(--color-border-info, rgba(9, 105, 218, 0.4));\n}\n\n.oo-pill-ok {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.14));\n  color: var(--color-text-success, #1a7f37);\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.45));\n}\n\n.oo-pill-muted {\n  background: var(--color-background-tertiary, rgba(148, 163, 184, 0.16));\n  color: var(--color-text-secondary, #59636e);\n  border: 1px solid var(--color-border-secondary, rgba(148, 163, 184, 0.35));\n}\n\n.oo-receipt-callout {\n  padding: 9px 11px;\n  border-radius: 8px;\n  margin-bottom: 10px;\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.45));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.08));\n}\n\n.oo-receipt-callout-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.45));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.08));\n}\n\n.oo-receipt-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  font-weight: 700;\n  font-size: 12px;\n  margin-bottom: 5px;\n}\n\n.oo-receipt-hint {\n  font-size: 11px;\n  color: var(--color-text-secondary, #59636e);\n  margin-top: 5px;\n}\n\n.oo-pending-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-pending-pill {\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.12));\n  color: var(--color-text-warning, #854d0e);\n  border-radius: 999px;\n  padding: 3px 10px;\n  font-size: 11.5px;\n  font-weight: 700;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-pending-pill:hover {\n  filter: brightness(0.95);\n}\n\n.oo-pending-pill-neutral {\n  border-color: var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-secondary, inherit);\n  font-weight: 600;\n}\n\n.oo-status-banner.oo-status-ok {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.5));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.12));\n  color: var(--color-text-success, #1a7f37);\n  font-weight: 600;\n}\n\n.oo-badge-ok {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.14));\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.45));\n  color: var(--color-text-success, #1a7f37);\n}\n\n.oo-badge-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.5));\n  color: var(--color-text-danger, #b91c1c);\n}\n\n.oo-collapse-wrap {\n  margin-top: 10px;\n}\n\n.oo-collapse-body {\n  margin-top: 6px;\n}\n\n.oo-btn {\n  white-space: normal;\n  text-align: left;\n}\n\nselect.oo-input {\n  padding-right: 30px;\n  text-overflow: ellipsis;\n  max-width: 100%;\n}\n\n.oo-bool-group {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-bool-opt {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 4px 12px;\n  font-size: 12px;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-bool-opt-yes {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.16));\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.7));\n  color: var(--color-text-success, #1a7f37);\n  font-weight: 700;\n}\n\n.oo-bool-opt-no {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.14));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.65));\n  color: var(--color-text-danger, #b91c1c);\n  font-weight: 700;\n}\n\n.oo-outbox-card {\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.08));\n  margin-bottom: 6px;\n}\n\n.oo-btn-subtle {\n  border-color: transparent;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  font-size: 11px;\n  padding: 2px 7px;\n}\n\n.oo-btn-subtle:hover:not(:disabled) {\n  border-color: var(--color-border-secondary, rgba(128, 128, 128, 0.3));\n}\n\n.oo-textarea {\n  width: 100%;\n  min-height: 62px;\n  resize: vertical;\n  line-height: 1.5;\n}\n\n.oo-switcher-wrap {\n  position: relative;\n  width: 100%;\n  max-width: 100%;\n}\n\n.oo-switcher-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px 8px;\n  flex-wrap: wrap;\n  min-width: 0;\n}\n\n.oo-switcher-bar .oo-badge,\n.oo-switcher-bindings-btn {\n  flex: 0 0 auto;\n  white-space: nowrap;\n}\n\n.oo-switcher-current {\n  font-weight: 700;\n  font-size: 12.5px;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  min-width: 110px;\n  flex: 1 1 140px;\n}\n\n.oo-switcher-trigger {\n  margin-left: auto;\n  flex: 0 0 auto;\n  font-size: 11.5px;\n  padding: 3px 9px;\n}\n\n.oo-switcher-popover {\n  margin-top: 6px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  border-radius: 10px;\n  background: var(--color-background-primary, var(--dsw-alias-bg-base, #ffffff));\n  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);\n  padding: 8px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.oo-switcher-top {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-switcher-search {\n  width: 100%;\n}\n\n.oo-switcher-scope {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-switcher-select {\n  flex: 1 1 130px;\n  min-width: 0;\n  font-size: 11.5px;\n  padding: 4px 26px 4px 8px;\n}\n\n.oo-switcher-body {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 440px;\n  overflow-y: auto;\n  padding-bottom: 14px;\n}\n\n.oo-switcher-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.oo-switcher-sec-title {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, #59636e);\n  padding: 2px 4px;\n}\n\n.oo-switcher-group {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.oo-switcher-group-head {\n  width: 100%;\n  text-align: left;\n  border: none;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: inherit;\n  border-radius: 6px;\n  padding: 5px 8px;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-switcher-group-head:hover {\n  filter: brightness(0.96);\n}\n\n.oo-switcher-group-list {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  padding-left: 8px;\n  max-height: 220px;\n  overflow-y: auto;\n}\n\n.oo-switcher-row {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 5px 8px;\n  font-size: 12px;\n  cursor: pointer;\n  font-family: inherit;\n  text-align: left;\n}\n\n.oo-switcher-row:hover {\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-switcher-row-active {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.1));\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.45));\n  font-weight: 700;\n}\n\n.oo-switcher-row-main {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oo-switcher-row-meta {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: 0 0 auto;\n}\n\n.oo-switcher-cur-dot {\n  font-size: 11px;\n  color: var(--color-text-info, #0969da);\n  font-weight: 700;\n}\n\n.oo-switcher-lazy {\n  font-size: 11px;\n  color: var(--color-text-secondary, #57606a);\n  opacity: 0.85;\n}\n\n.oo-switcher-notice {\n  padding: 6px 8px;\n  border-radius: 6px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.14));\n  color: var(--color-text-warning, #854d0e);\n  font-size: 11.5px;\n  line-height: 1.45;\n}\n\n.oo-badge-federated {\n  background: rgba(56, 189, 248, 0.14);\n  border-color: rgba(56, 189, 248, 0.45);\n  color: var(--color-text-info, #0969da);\n}\n\n.oo-switcher-linked {\n  padding: 6px;\n  border-radius: 8px;\n  background: var(--color-background-info, rgba(9, 105, 218, 0.06));\n  border: 1px dashed var(--color-border-info, rgba(9, 105, 218, 0.35));\n}\n\n.oo-bindings-drawer {\n  margin: 0 0 10px;\n  padding: 12px 14px;\n  border-radius: 10px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));\n}\n\n.oo-bindings-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  margin-bottom: 10px;\n}\n\n.oo-bindings-title-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.oo-bindings-grid {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.oo-bindings-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-binding-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-primary, transparent);\n}\n\n.oo-binding-info {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.oo-binding-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-binding-name {\n  font-weight: 700;\n  font-size: 13px;\n  overflow-wrap: anywhere;\n  word-break: break-word;\n}\n\n.oo-switcher-society-btn {\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.oo-empty .oo-btn-primary {\n  color: var(--color-text-primary, #1f2328);\n}\n\n.oo-pill-err {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  color: var(--color-text-danger, #b91c1c);\n  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));\n}\n\n.oo-soc-wrap {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-soc-stats {\n  gap: 6px;\n}\n\n.oo-soc-macro-strip {\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  background: var(--color-background-primary, transparent);\n}\n\n.oo-soc-kpi-card.oo-soc-kpi-alert {\n  border-color: var(--color-border-warning, rgba(154, 103, 0, 0.55));\n  background: var(--color-background-warning, rgba(154, 103, 0, 0.1));\n}\n\n.oo-soc-kpi-val-alert {\n  color: var(--color-text-warning, #854d0e);\n}\n\n.oo-soc-clearing-sec,\n.oo-soc-negotiation-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  margin-top: 6px;\n}\n\n.oo-soc-neg-title-line {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-thread-id-tag {\n  display: inline-block;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 11px;\n  line-height: 1.35;\n  padding: 1px 6px;\n  border-radius: 5px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.28));\n  background: var(--color-background-tertiary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  white-space: nowrap;\n}\n\n.oo-soc-neg-preview {\n  margin-top: 3px;\n  font-size: 11.5px;\n  word-break: break-word;\n}\n\n.oo-soc-flow-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-soc-flow-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-soc-flow-main {\n  min-width: 0;\n  flex: 1 1 200px;\n}\n\n.oo-soc-flow-route {\n  font-weight: 600;\n  font-size: 12.5px;\n  word-break: break-word;\n}\n\n.oo-soc-flow-meta {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-soc-flow-amt {\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n  font-size: 13px;\n}\n\n.oo-soc-flow-time {\n  font-size: 11px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  font-variant-numeric: tabular-nums;\n}\n\n.oo-soc-tabs {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n}\n\n.oo-soc-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-soc-item {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 10px 12px;\n  border-radius: 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n  min-width: 0;\n}\n\n.oo-soc-item-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-soc-item-name {\n  font-weight: 700;\n  font-size: 13px;\n  word-break: break-word;\n}\n\n.oo-soc-warn {\n  font-size: 11.5px;\n  padding: 4px 8px;\n  border-radius: 6px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.14));\n  color: var(--color-text-warning, #854d0e);\n}\n\n.oo-btn-danger-subtle {\n  margin-left: auto;\n  color: var(--color-text-secondary, #57606a);\n}\n\n.oo-btn-danger-subtle:hover:not(:disabled) {\n  color: var(--color-text-danger, #b91c1c);\n  border-color: var(--color-border-danger, rgba(185, 28, 28, 0.45));\n  background: var(--color-background-danger, rgba(220, 38, 38, 0.08));\n}\n\n.oo-soc-delete-confirm {\n  margin-top: 4px;\n  padding: 8px 10px;\n  border-radius: 7px;\n  border: 1px solid var(--color-border-danger, rgba(185, 28, 28, 0.45));\n  background: var(--color-background-danger, rgba(220, 38, 38, 0.08));\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-soc-delete-msg {\n  font-size: 11.5px;\n  line-height: 1.45;\n  color: var(--color-text-danger, #b91c1c);\n  font-weight: 600;\n}\n\n.oo-soc-filter {\n  display: flex;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-soc-filter .oo-input {\n  flex: 1 1 180px;\n  min-width: 0;\n}\n\n.oo-soc-reg-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 360px;\n  overflow-y: auto;\n  padding-right: 2px;\n}\n\n.oo-soc-reg-row {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n  background: var(--color-background-primary, transparent);\n  cursor: pointer;\n}\n\n.oo-soc-reg-row-sel {\n  border-color: var(--color-border-info, #0969da);\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n}\n\n.oo-soc-checkbox {\n  margin-top: 3px;\n  flex: 0 0 auto;\n}\n\n.oo-soc-reg-info {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n  flex: 1 1 auto;\n}\n\n.oo-soc-sel-bar {\n  margin-bottom: 8px;\n  font-weight: 600;\n}\n\n.oo-soc-form-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));\n  gap: 8px;\n  margin-bottom: 10px;\n}\n\n.oo-soc-field {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n\n.oo-switcher-queue-btn {\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.oo-chat-wrap,\n.oo-staff-queue-wrap {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-chat-context-bar {\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-chat-log {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  max-height: 360px;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n  padding: 10px 14px 10px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n  margin-bottom: 10px;\n}\n\n.oo-chat-empty {\n  font-size: 12.5px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  text-align: center;\n  padding: 16px 8px;\n}\n\n.oo-chat-msg {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  max-width: 88%;\n}\n\n.oo-chat-self {\n  align-self: flex-end;\n  align-items: flex-end;\n}\n\n.oo-chat-other {\n  align-self: flex-start;\n  align-items: flex-start;\n}\n\n.oo-chat-system {\n  align-self: center;\n  align-items: center;\n  max-width: 96%;\n}\n\n.oo-chat-meta {\n  font-size: 11px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n}\n\n.oo-chat-bubble {\n  padding: 8px 11px;\n  border-radius: 10px;\n  font-size: 13px;\n  line-height: 1.5;\n  white-space: pre-wrap;\n  word-break: break-word;\n  color: var(--color-text-primary, var(--dsw-alias-label-primary, inherit));\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.28));\n  background: var(--color-background-primary, var(--dsw-alias-bg-base, rgba(128, 128, 128, 0.08)));\n}\n\n.oo-chat-self .oo-chat-bubble {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.14));\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.4));\n}\n\n.oo-chat-system .oo-chat-bubble {\n  font-size: 12px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.12));\n  border-color: var(--color-border-warning, rgba(210, 153, 34, 0.35));\n}\n\n.oo-chat-receipt {\n  margin-top: 4px;\n  padding: 6px 9px;\n  border-radius: 7px;\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.35));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.08));\n  font-size: 12px;\n}\n\n.oo-chat-receipt-title {\n  font-weight: 600;\n  margin-bottom: 2px;\n}\n\n.oo-chat-compose {\n  display: flex;\n  gap: 6px;\n  align-items: center;\n  min-width: 0;\n}\n\n.oo-chat-input {\n  flex: 1 1 auto;\n  min-width: 0;\n}\n\n.oo-chat-portal-bar {\n  margin-bottom: 10px;\n}\n\n.oo-staff-modes {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  margin-bottom: 10px;\n}\n\n.oo-staff-mode-item {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 8px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n}\n\n.oo-staff-thread-list {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.oo-staff-thread-card .oo-chat-log {\n  max-height: 220px;\n}\n\n.oo-chat-line {\n  line-height: 1.55;\n}\n\n.oo-chat-gap {\n  height: 6px;\n}\n\n.oo-chat-code {\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 11.5px;\n  padding: 1px 5px;\n  border-radius: 4px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.14));\n}\n\n.oo-chat-table-wrap {\n  margin: 6px 0;\n  max-width: 100%;\n}\n\n.oo-chat-table th,\n.oo-chat-table td {\n  padding: 5px 8px;\n  font-size: 12px;\n}\n\n.oo-chat-topbar {\n  gap: 8px;\n}\n\n/* =========================================================================\n   Situation-First Workbench (Left Entity.kind Nav + KPI Strip + Action-in-Row)\n   ========================================================================= */\n.oo-switcher-sop-btn,\n.oo-switcher-refresh-btn {\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.oo-sop-drawer {\n  margin-bottom: 4px;\n}\n\n.oo-wb-layout {\n  display: grid;\n  grid-template-columns: 188px minmax(0, 1fr);\n  gap: 10px;\n  align-items: start;\n  width: 100%;\n  min-width: 0;\n}\n\n.oo-wb-sidebar {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding: 8px;\n  border-radius: 10px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n  min-width: 0;\n}\n\n.oo-wb-nav-group {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.oo-wb-nav-group-title {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  padding: 4px 6px 2px;\n  letter-spacing: 0.02em;\n}\n\n.oo-wb-nav-item {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  width: 100%;\n  padding: 6px 8px;\n  border-radius: 7px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--color-text-primary, var(--dsw-alias-label-primary, inherit));\n  font-size: 12px;\n  text-align: left;\n  cursor: pointer;\n  font-family: inherit;\n  transition: background 120ms ease, border-color 120ms ease;\n}\n\n.oo-wb-nav-item:hover {\n  background: var(--color-background-primary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-wb-nav-active {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.14));\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.42));\n  font-weight: 600;\n}\n\n.oo-wb-nav-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n}\n\n.oo-wb-nav-badge {\n  flex: 0 0 auto;\n  font-size: 11px;\n  font-weight: 600;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.16));\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n}\n\n.oo-wb-nav-badge-warn {\n  background: var(--color-background-warning, rgba(217, 119, 6, 0.16));\n  color: var(--color-text-warning, #854d0e);\n}\n\n.oo-wb-main {\n  min-width: 0;\n  width: 100%;\n  max-width: 100%;\n  overflow-x: hidden;\n}\n\n.oo-wb-home {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  min-width: 0;\n}\n\n.oo-wb-mini-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding-bottom: 6px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n}\n\n.oo-wb-onboarding {\n  padding: 14px 16px;\n  border-radius: 10px;\n  border: 1px solid var(--color-border-info, rgba(9, 105, 218, 0.4));\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.oo-wb-onboarding-title {\n  font-size: 14px;\n  font-weight: 700;\n}\n\n.oo-wb-onboarding-sub {\n  font-size: 12.5px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  line-height: 1.5;\n}\n\n.oo-wb-kpi-strip {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr));\n  gap: 8px;\n}\n\n.oo-wb-kpi-card {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  padding: 10px 12px;\n  border-radius: 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n  color: var(--color-text-primary, var(--dsw-alias-label-primary, inherit));\n  text-align: left;\n  cursor: pointer;\n  font-family: inherit;\n  min-width: 0;\n  transition: border-color 120ms ease, background 120ms ease;\n}\n\n.oo-wb-kpi-card.oo-wb-kpi-static {\n  cursor: default;\n}\n\n.oo-wb-kpi-card:not(.oo-wb-kpi-static):hover {\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.55));\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n}\n\n.oo-wb-kpi-label {\n  font-size: 11.5px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oo-wb-kpi-val {\n  font-size: 18px;\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n  line-height: 1.25;\n  word-break: break-word;\n}\n\n.oo-wb-kpi-sub {\n  font-size: 11px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oo-wb-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-wb-section-title-wrap {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-wb-section-title {\n  font-size: 13.5px;\n  font-weight: 700;\n}\n\n.oo-wb-global-actions {\n  margin-top: 0;\n}\n\n.oo-wb-tools-drawer {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n}\n\n.oo-wb-queues {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-wb-empty-queue {\n  padding: 14px 12px;\n  border-radius: 8px;\n  border: 1px dashed var(--color-border-secondary, rgba(128, 128, 128, 0.3));\n  text-align: center;\n}\n\n.oo-wb-table-creates {\n  margin: 0 0 8px;\n  justify-content: flex-end;\n}\n\n.oo-wb-act-col,\n.oo-wb-act-cell {\n  white-space: nowrap;\n  text-align: right;\n}\n\n@media (min-width: 681px) {\n  .oo-table th.oo-wb-act-col,\n  .oo-table td.oo-wb-act-cell {\n    position: sticky;\n    right: 0;\n    z-index: 2;\n    border-left: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n    box-shadow: -6px 0 12px -4px rgba(15, 23, 42, 0.16);\n  }\n  .oo-table th.oo-wb-act-col {\n    background: var(--color-background-secondary, #f6f8fa);\n  }\n  .oo-table td.oo-wb-act-cell {\n    background: var(--color-background-primary, #ffffff);\n  }\n  .oo-wb-queue-table td.oo-cell-wrap {\n    max-width: 240px;\n  }\n  .oo-table.oo-table-related {\n    width: 100%;\n    min-width: 100%;\n    table-layout: auto;\n  }\n  .oo-table.oo-table-related th {\n    white-space: nowrap;\n  }\n  .oo-table.oo-table-related td {\n    white-space: normal;\n    word-break: break-word;\n    overflow: visible;\n    text-overflow: clip;\n    min-width: 72px;\n    max-width: 240px;\n  }\n  .oo-table.oo-table-related td:first-child,\n  .oo-table.oo-table-related td:nth-child(2) {\n    white-space: nowrap;\n  }\n  .oo-table.oo-table-entity th,\n  .oo-table.oo-table-entity td {\n    padding: 6px 7px;\n  }\n  .oo-table.oo-table-entity td {\n    max-width: 195px;\n  }\n  .oo-table.oo-table-entity td.oo-cell-wrap {\n    min-width: 96px;\n    max-width: 215px;\n  }\n}\n\n@media (min-width: 1120px) {\n  .oo-table.oo-table-entity.oo-table-compact {\n    width: 100%;\n    min-width: 100%;\n    table-layout: auto;\n  }\n  .oo-table.oo-table-entity.oo-table-compact th {\n    white-space: normal;\n    line-height: 1.3;\n  }\n  .oo-table.oo-table-entity.oo-table-compact td {\n    white-space: normal;\n    word-break: break-word;\n    overflow: visible;\n    text-overflow: clip;\n    min-width: 64px;\n    max-width: 200px;\n  }\n  .oo-table.oo-table-entity.oo-table-compact td:first-child {\n    white-space: nowrap;\n  }\n}\n\n.oo-wb-row-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex-wrap: nowrap;\n}\n\n.oo-ref-link {\n  cursor: pointer;\n  color: var(--color-text-info, #0969da);\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.45));\n  background: var(--color-background-info, rgba(9, 105, 218, 0.1));\n  font-family: inherit;\n}\n\n.oo-ref-link:hover {\n  filter: brightness(0.95);\n}\n\n.oo-table-scroll-cue {\n  display: inline-block;\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-info, #0969da);\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n  border: 1px solid var(--color-border-info, rgba(9, 105, 218, 0.28));\n  border-radius: 999px;\n  padding: 2px 9px;\n  margin-bottom: 5px;\n}\n\n.oo-btn-sm {\n  padding: 3px 8px;\n  font-size: 11px;\n  line-height: 1.35;\n}\n\n/* Auto-collapse sidebar to compact top navigation strip on narrow panes (DSH <= 560px / mobile) */\n@media (max-width: 680px) {\n  .oo-wb-layout {\n    grid-template-columns: minmax(0, 1fr);\n    gap: 8px;\n  }\n  .oo-wb-sidebar {\n    flex-direction: row;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px;\n    padding: 6px;\n  }\n  .oo-wb-nav-group {\n    flex-direction: row;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px;\n  }\n  .oo-wb-nav-group-title {\n    padding: 2px 4px;\n  }\n  .oo-wb-nav-item {\n    width: auto;\n    padding: 4px 8px;\n  }\n  .oo-switcher-current {\n    flex: 1 1 100%;\n    white-space: normal;\n    overflow: visible;\n    text-overflow: clip;\n  }\n}\n\n@container (max-width: 560px) {\n  .oo-table.oo-table-entity.oo-table-compact,\n  .oo-table.oo-table-related {\n    width: max-content;\n    min-width: 100%;\n  }\n  .oo-table th.oo-wb-act-col,\n  .oo-table td.oo-wb-act-cell {\n    position: static;\n    box-shadow: none;\n    border-left: none;\n  }\n  .oo-wb-layout {\n    grid-template-columns: minmax(0, 1fr);\n    gap: 8px;\n  }\n  .oo-wb-sidebar {\n    flex-direction: row;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px;\n    padding: 6px;\n  }\n  .oo-wb-nav-group {\n    flex-direction: row;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px;\n  }\n  .oo-wb-nav-group-title {\n    padding: 2px 4px;\n  }\n  .oo-wb-nav-item {\n    width: auto;\n    padding: 4px 8px;\n  }\n  .oo-switcher-current {\n    flex: 1 1 100%;\n    white-space: normal;\n    overflow: visible;\n    text-overflow: clip;\n  }\n}\n";
+var SHARED_CSS = ":root {\n  color-scheme: light dark;\n}\n\nbody.dark,\n.dark,\n[data-theme=\"dark\"] {\n  --color-background-primary: #161b22;\n  --color-background-secondary: #1f2630;\n  --color-text-secondary: #adbac7;\n  --color-text-danger: #ff7b72;\n  --color-border-danger: rgba(255, 123, 114, 0.55);\n  --color-background-danger: rgba(248, 81, 73, 0.18);\n  --color-text-warning: #e3b341;\n  --color-border-warning: rgba(227, 179, 65, 0.55);\n  --color-background-warning: rgba(210, 153, 34, 0.2);\n  --color-text-success: #56d364;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nhtml, body {\n  margin: 0;\n  padding: 0;\n  width: 100%;\n  max-width: 100%;\n  overflow-x: hidden;\n  background: var(--color-background-primary, transparent);\n  color: var(--color-text-primary, #1f2328);\n  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n#app {\n  padding: 2px;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-shell {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  container-type: inline-size;\n}\n\n.oo-session-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.28));\n  border-radius: 10px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-session-label {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  margin-right: 4px;\n}\n\n.oo-card-wrap {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n  border-radius: 10px;\n  overflow: hidden;\n  background: var(--color-background-primary, rgba(128, 128, 128, 0.03));\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-card-wrap.oo-sandbox {\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.65));\n}\n\n.oo-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));\n}\n\n.oo-title {\n  font-weight: 700;\n  font-size: 13.5px;\n  margin-right: auto;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  padding: 1px 8px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-badge-role {\n  background: rgba(99, 102, 241, 0.14);\n  border-color: rgba(99, 102, 241, 0.45);\n}\n\n.oo-badge-entity {\n  background: var(--color-background-info, rgba(14, 165, 233, 0.14));\n  border-color: var(--color-border-info, rgba(14, 165, 233, 0.45));\n}\n\n.oo-badge-service {\n  background: var(--color-background-success, rgba(16, 185, 129, 0.14));\n  border-color: var(--color-border-success, rgba(16, 185, 129, 0.45));\n}\n\n.oo-badge-mailbox {\n  background: rgba(236, 72, 153, 0.14);\n  border-color: rgba(236, 72, 153, 0.45);\n}\n\n.oo-badge-sandbox {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.2));\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.6));\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-badge-live {\n  background: var(--color-background-success, rgba(34, 197, 94, 0.15));\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.45));\n  color: var(--color-text-success, #16a34a);\n}\n\n.oo-badge-warn {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.16));\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-badge-err {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-badge-mask {\n  background: var(--color-background-tertiary, rgba(148, 163, 184, 0.16));\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n\n.oo-subbar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 5px 12px;\n  font-size: 11.5px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.16));\n}\n\n.oo-body {\n  padding: 12px;\n  min-width: 0;\n  max-width: 100%;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n\n.oo-sec-title {\n  font-size: 11px;\n  font-weight: 700;\n  text-transform: uppercase;\n  letter-spacing: 0.04em;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  margin: 12px 0 6px;\n}\n\n.oo-sec-title:first-child {\n  margin-top: 0;\n}\n\n.oo-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-kv {\n  padding: 7px 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  border-radius: 7px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-kv-badges {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  align-items: center;\n}\n\n.oo-kv-k {\n  font-size: 11px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.82));\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n\n.oo-kv-v {\n  font-size: 13px;\n  font-weight: 600;\n  word-break: break-word;\n  margin-top: 2px;\n}\n\n.oo-fsm {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 4px 0 6px;\n}\n\n.oo-fsm-st {\n  padding: 3px 10px;\n  border-radius: 999px;\n  font-size: 11.5px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  opacity: 0.65;\n}\n\n.oo-fsm-cur {\n  background: var(--color-background-info, rgba(59, 130, 246, 0.2));\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.75));\n  color: var(--color-text-info, inherit);\n  font-weight: 700;\n  opacity: 1;\n}\n\n.oo-fsm-next {\n  background: var(--color-background-success, rgba(34, 197, 94, 0.15));\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.6));\n  opacity: 1;\n}\n\n.oo-table-wrap {\n  width: 100%;\n  max-width: 100%;\n  overflow-x: auto;\n  -webkit-overflow-scrolling: touch;\n  scrollbar-gutter: stable;\n  scrollbar-width: thin;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  border-radius: 7px;\n}\n\n.oo-table-wrap::-webkit-scrollbar {\n  height: 7px;\n}\n\n.oo-table-wrap::-webkit-scrollbar-thumb {\n  background: var(--color-border-primary, rgba(128, 128, 128, 0.42));\n  border-radius: 4px;\n}\n\n.oo-table {\n  width: max-content;\n  min-width: 100%;\n  border-collapse: collapse;\n  font-size: 12px;\n}\n\n@media (min-width: 820px) {\n  .oo-table {\n    width: max-content;\n    min-width: 100%;\n  }\n}\n\n.oo-table th:last-child,\n.oo-table td:last-child {\n  padding-right: 16px;\n}\n\n.oo-table.oo-table-diff {\n  width: 100%;\n  table-layout: auto;\n}\n\n.oo-table th,\n.oo-table td {\n  text-align: left;\n  padding: 6px 9px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  vertical-align: top;\n}\n\n.oo-table th {\n  font-weight: 700;\n  color: var(--color-text-secondary, inherit);\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));\n  white-space: nowrap;\n}\n\n.oo-table td {\n  white-space: nowrap;\n  max-width: 360px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.oo-table td.oo-cell-wrap {\n  white-space: normal;\n  word-break: break-word;\n  min-width: 140px;\n  max-width: 420px;\n  overflow: visible;\n  text-overflow: clip;\n}\n\n.oo-table td.oo-diff-cell {\n  white-space: normal;\n  word-break: break-word;\n  min-width: 220px;\n  max-width: none;\n  overflow: visible;\n  text-overflow: clip;\n}\n\n.oo-table tr:last-child td {\n  border-bottom: none;\n}\n\n.oo-table tbody tr.oo-row-clickable {\n  cursor: pointer;\n}\n\n.oo-table tbody tr.oo-row-clickable:hover {\n  background: var(--color-background-secondary, rgba(59, 130, 246, 0.06));\n}\n\n.oo-diff-del {\n  color: var(--color-text-danger, #dc2626);\n  text-decoration: line-through;\n}\n\n.oo-diff-arrow {\n  opacity: 0.65;\n  margin: 0 5px;\n  font-weight: 600;\n}\n\n.oo-diff-add {\n  color: var(--color-text-success, #16a34a);\n  font-weight: 700;\n}\n\n.oo-item {\n  padding: 8px 10px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  border-radius: 8px;\n  margin-bottom: 6px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-item-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.08));\n}\n\n.oo-item-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 4px;\n}\n\n.oo-actions {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-top: 8px;\n}\n\n.oo-btn {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 4px 10px;\n  font-size: 11.5px;\n  cursor: pointer;\n  font-family: inherit;\n  line-height: 1.45;\n  transition: background 120ms ease, border-color 120ms ease;\n}\n\n.oo-btn:hover:not(:disabled) {\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.65));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-btn:disabled {\n  opacity: 0.5;\n  cursor: not-allowed;\n}\n\n.oo-btn-primary {\n  background: var(--color-background-info, rgba(59, 130, 246, 0.2));\n  border-color: var(--color-border-info, rgba(59, 130, 246, 0.65));\n  font-weight: 600;\n}\n\n.oo-btn-danger {\n  background: var(--color-background-danger, rgba(220, 38, 38, 0.12));\n  border-color: var(--color-border-danger, rgba(185, 28, 28, 0.5));\n  color: var(--color-text-danger, #b91c1c);\n  font-weight: 600;\n}\n\n.oo-btn-on {\n  background: var(--color-background-info, rgba(37, 99, 235, 0.22));\n  border-color: var(--color-border-info, rgba(37, 99, 235, 0.85));\n  font-weight: 700;\n}\n\n.oo-form {\n  margin-top: 8px;\n  padding: 10px;\n  border: 1px solid var(--color-border-info, rgba(59, 130, 246, 0.4));\n  border-radius: 8px;\n  background: var(--color-background-secondary, rgba(59, 130, 246, 0.04));\n}\n\n.oo-form-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n  font-weight: 600;\n  font-size: 12px;\n}\n\n.oo-form-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));\n  gap: 10px 12px;\n  align-items: end;\n}\n\n@media (min-width: 960px) {\n  .oo-form-grid {\n    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));\n  }\n}\n\n.oo-field {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.oo-field label {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-secondary, inherit);\n  display: flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.oo-req {\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-checkbox {\n  width: 16px;\n  height: 16px;\n  align-self: flex-start;\n  margin-top: 6px;\n  accent-color: var(--color-accent, #0969da);\n  cursor: pointer;\n}\n\n.oo-input {\n  padding: 5px 8px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.45));\n  border-radius: 6px;\n  background: var(--color-background-primary, transparent);\n  color: inherit;\n  font-size: 12px;\n  font-family: inherit;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.oo-input[readonly] {\n  opacity: 0.72;\n  background: var(--color-background-tertiary, rgba(128, 128, 128, 0.12));\n  cursor: not-allowed;\n}\n\n.oo-input:focus {\n  outline: none;\n  border-color: var(--color-ring-info, rgba(59, 130, 246, 0.85));\n}\n\n.oo-form-err {\n  color: var(--color-text-danger, #dc2626);\n  font-size: 11.5px;\n  margin-top: 6px;\n}\n\n.oo-status-banner {\n  padding: 7px 10px;\n  border-radius: 7px;\n  font-size: 12px;\n  border: 1px solid var(--color-border-info, rgba(59, 130, 246, 0.4));\n  background: var(--color-background-info, rgba(59, 130, 246, 0.1));\n}\n\n.oo-status-banner.oo-status-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.55));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.1));\n  color: var(--color-text-danger, #dc2626);\n}\n\n.oo-empty {\n  padding: 18px 14px;\n  border: 1px dashed var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  border-radius: 10px;\n  text-align: center;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n}\n\n.oo-empty-title {\n  font-weight: 700;\n  font-size: 14px;\n  color: var(--color-text-primary, inherit);\n  margin-bottom: 6px;\n}\n\n.oo-json {\n  margin: 0;\n  padding: 10px;\n  font-size: 11px;\n  overflow: auto;\n  max-height: 55vh;\n  white-space: pre-wrap;\n  word-break: break-word;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n}\n\n.oo-toolbar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-search-input {\n  flex: 1 1 200px;\n  min-width: 160px;\n}\n\n.oo-facet-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-facet-label {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n}\n\n.oo-th-sort {\n  cursor: pointer;\n  user-select: none;\n  white-space: nowrap;\n  padding-right: 12px;\n}\n\n.oo-th-sort:hover {\n  color: var(--color-text-info, #3b82f6);\n}\n\n.oo-tabs {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n  min-width: 0;\n  max-width: 100%;\n}\n\n.oo-tab-panel {\n  margin-top: 2px;\n  min-width: 0;\n  max-width: 100%;\n  overflow-x: hidden;\n}\n\n.oo-confirm-bar {\n  position: sticky;\n  top: 0;\n  z-index: 4;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  margin-bottom: 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.14));\n}\n\n.oo-confirm-bar.oo-confirm-ok {\n  border-color: var(--color-border-success, rgba(34, 197, 94, 0.55));\n  background: var(--color-background-success, rgba(34, 197, 94, 0.12));\n}\n\n.oo-confirm-hint {\n  font-size: 12px;\n  font-weight: 600;\n}\n\n.oo-actions-inline {\n  margin-top: 0;\n}\n\n.oo-adv-wrap {\n  margin-top: 8px;\n}\n\n.oo-adv-toggle {\n  font-size: 11px;\n  opacity: 0.88;\n}\n\n.oo-adv-grid {\n  margin-top: 8px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n}\n\n.oo-field-wide {\n  grid-column: 1 / -1;\n}\n\n.oo-line-editor {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-line-table td {\n  white-space: normal;\n  padding: 4px 6px;\n}\n\n.oo-line-input {\n  width: 100%;\n  min-width: 82px;\n}\n\n.oo-line-summary {\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--color-text-info, #2563eb);\n  padding: 2px 4px;\n}\n\n.oo-actor-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  padding: 2px 9px;\n  border-radius: 999px;\n  font-size: 11.5px;\n  font-weight: 700;\n  background: rgba(99, 102, 241, 0.14);\n  border: 1px solid rgba(99, 102, 241, 0.45);\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-breadcrumbs {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n  padding: 5px 12px;\n  font-size: 11.5px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  background: var(--color-background-primary, transparent);\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.14));\n}\n\n.oo-crumb-btn {\n  border: none;\n  background: transparent;\n  padding: 1px 4px;\n  border-radius: 4px;\n  font-size: 11.5px;\n  color: var(--color-text-info, #0969da);\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-crumb-btn:hover {\n  text-decoration: underline;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n}\n\n.oo-crumb-sep {\n  opacity: 0.5;\n}\n\n.oo-crumb-cur {\n  font-weight: 600;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-crumb-ellipsis {\n  padding: 0 3px;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.8));\n  user-select: none;\n}\n\n.oo-sop-banner {\n  margin-bottom: 10px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-info, rgba(14, 165, 233, 0.35));\n  background: var(--color-background-info, rgba(14, 165, 233, 0.07));\n}\n\n.oo-sop-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-sop-preview {\n  flex: 1;\n  min-width: 180px;\n  font-size: 12px;\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-btn-warn-subtle {\n  border-color: var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  color: var(--color-text-warning, #d97706);\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.1));\n}\n\n.oo-sandbox-reset-confirm {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  font-size: 11.5px;\n  color: var(--color-text-warning, #d97706);\n}\n\n.oo-tab {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  background: transparent;\n  color: var(--color-text-secondary, inherit);\n  border-radius: 7px;\n  padding: 5px 12px;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n  font-family: inherit;\n  transition: all 120ms ease;\n}\n\n.oo-tab:hover {\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-primary, inherit);\n}\n\n.oo-tab-active {\n  background: var(--color-background-info, rgba(37, 99, 235, 0.16));\n  border-color: var(--color-border-info, rgba(37, 99, 235, 0.75));\n  color: var(--color-text-info, #0969da);\n  font-weight: 700;\n  box-shadow: inset 0 -2px 0 var(--color-border-info, #0969da);\n}\n\n.oo-pill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.oo-pill-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  color: var(--color-text-danger, #b91c1c);\n  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));\n}\n\n.oo-pill-warn {\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.16));\n  color: var(--color-text-warning, #854d0e);\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.5));\n}\n\n.oo-pill-info {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.12));\n  color: var(--color-text-info, #0969da);\n  border: 1px solid var(--color-border-info, rgba(9, 105, 218, 0.4));\n}\n\n.oo-pill-ok {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.14));\n  color: var(--color-text-success, #1a7f37);\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.45));\n}\n\n.oo-pill-muted {\n  background: var(--color-background-tertiary, rgba(148, 163, 184, 0.16));\n  color: var(--color-text-secondary, #59636e);\n  border: 1px solid var(--color-border-secondary, rgba(148, 163, 184, 0.35));\n}\n\n.oo-receipt-callout {\n  padding: 9px 11px;\n  border-radius: 8px;\n  margin-bottom: 10px;\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.45));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.08));\n}\n\n.oo-receipt-callout-err {\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.45));\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.08));\n}\n\n.oo-receipt-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  font-weight: 700;\n  font-size: 12px;\n  margin-bottom: 5px;\n}\n\n.oo-receipt-hint {\n  font-size: 11px;\n  color: var(--color-text-secondary, #59636e);\n  margin-top: 5px;\n}\n\n.oo-pending-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-pending-pill {\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.12));\n  color: var(--color-text-warning, #854d0e);\n  border-radius: 999px;\n  padding: 3px 10px;\n  font-size: 11.5px;\n  font-weight: 700;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-pending-pill:hover {\n  filter: brightness(0.95);\n}\n\n.oo-pending-pill-neutral {\n  border-color: var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-secondary, inherit);\n  font-weight: 600;\n}\n\n.oo-status-banner.oo-status-ok {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.5));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.12));\n  color: var(--color-text-success, #1a7f37);\n  font-weight: 600;\n}\n\n.oo-badge-ok {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.14));\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.45));\n  color: var(--color-text-success, #1a7f37);\n}\n\n.oo-badge-danger {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.5));\n  color: var(--color-text-danger, #b91c1c);\n}\n\n.oo-collapse-wrap {\n  margin-top: 10px;\n}\n\n.oo-collapse-body {\n  margin-top: 6px;\n}\n\n.oo-btn {\n  white-space: normal;\n  text-align: left;\n}\n\nselect.oo-input {\n  padding-right: 30px;\n  text-overflow: ellipsis;\n  max-width: 100%;\n}\n\n.oo-bool-group {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-bool-opt {\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.4));\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 4px 12px;\n  font-size: 12px;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-bool-opt-yes {\n  background: var(--color-background-success, rgba(26, 127, 55, 0.16));\n  border-color: var(--color-border-success, rgba(26, 127, 55, 0.7));\n  color: var(--color-text-success, #1a7f37);\n  font-weight: 700;\n}\n\n.oo-bool-opt-no {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.14));\n  border-color: var(--color-border-danger, rgba(239, 68, 68, 0.65));\n  color: var(--color-text-danger, #b91c1c);\n  font-weight: 700;\n}\n\n.oo-outbox-card {\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-warning, rgba(245, 158, 11, 0.55));\n  background: var(--color-background-warning, rgba(245, 158, 11, 0.08));\n  margin-bottom: 6px;\n}\n\n.oo-btn-subtle {\n  border-color: transparent;\n  color: var(--color-text-secondary, rgba(128, 128, 128, 0.85));\n  font-size: 11px;\n  padding: 2px 7px;\n}\n\n.oo-btn-subtle:hover:not(:disabled) {\n  border-color: var(--color-border-secondary, rgba(128, 128, 128, 0.3));\n}\n\n.oo-textarea {\n  width: 100%;\n  min-height: 62px;\n  resize: vertical;\n  line-height: 1.5;\n}\n\n.oo-switcher-wrap {\n  position: relative;\n  width: 100%;\n  max-width: 100%;\n}\n\n.oo-switcher-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px 8px;\n  flex-wrap: wrap;\n  min-width: 0;\n}\n\n.oo-switcher-bar .oo-badge,\n.oo-switcher-bindings-btn {\n  flex: 0 0 auto;\n  white-space: nowrap;\n}\n\n.oo-switcher-current {\n  font-weight: 700;\n  font-size: 12.5px;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  min-width: 110px;\n  flex: 1 1 140px;\n}\n\n.oo-switcher-trigger {\n  margin-left: auto;\n  flex: 0 0 auto;\n  font-size: 11.5px;\n  padding: 3px 9px;\n}\n\n.oo-switcher-popover {\n  margin-top: 6px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.35));\n  border-radius: 10px;\n  background: var(--color-background-primary, var(--dsw-alias-bg-base, #ffffff));\n  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);\n  padding: 8px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.oo-switcher-top {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-switcher-search {\n  width: 100%;\n}\n\n.oo-switcher-scope {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-switcher-select {\n  flex: 1 1 130px;\n  min-width: 0;\n  font-size: 11.5px;\n  padding: 4px 26px 4px 8px;\n}\n\n.oo-switcher-body {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 440px;\n  overflow-y: auto;\n  padding-bottom: 14px;\n}\n\n.oo-switcher-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.oo-switcher-sec-title {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, #59636e);\n  padding: 2px 4px;\n}\n\n.oo-switcher-group {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.oo-switcher-group-head {\n  width: 100%;\n  text-align: left;\n  border: none;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.08));\n  color: inherit;\n  border-radius: 6px;\n  padding: 5px 8px;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  font-family: inherit;\n}\n\n.oo-switcher-group-head:hover {\n  filter: brightness(0.96);\n}\n\n.oo-switcher-group-list {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  padding-left: 8px;\n  max-height: 220px;\n  overflow-y: auto;\n}\n\n.oo-switcher-row {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: inherit;\n  border-radius: 6px;\n  padding: 5px 8px;\n  font-size: 12px;\n  cursor: pointer;\n  font-family: inherit;\n  text-align: left;\n}\n\n.oo-switcher-row:hover {\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-switcher-row-active {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.1));\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.45));\n  font-weight: 700;\n}\n\n.oo-switcher-row-main {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oo-switcher-row-meta {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: 0 0 auto;\n}\n\n.oo-switcher-cur-dot {\n  font-size: 11px;\n  color: var(--color-text-info, #0969da);\n  font-weight: 700;\n}\n\n.oo-switcher-lazy {\n  font-size: 11px;\n  color: var(--color-text-secondary, #57606a);\n  opacity: 0.85;\n}\n\n.oo-switcher-notice {\n  padding: 6px 8px;\n  border-radius: 6px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.14));\n  color: var(--color-text-warning, #854d0e);\n  font-size: 11.5px;\n  line-height: 1.45;\n}\n\n.oo-badge-federated {\n  background: rgba(56, 189, 248, 0.14);\n  border-color: rgba(56, 189, 248, 0.45);\n  color: var(--color-text-info, #0969da);\n}\n\n.oo-switcher-linked {\n  padding: 6px;\n  border-radius: 8px;\n  background: var(--color-background-info, rgba(9, 105, 218, 0.06));\n  border: 1px dashed var(--color-border-info, rgba(9, 105, 218, 0.35));\n}\n\n.oo-bindings-drawer {\n  margin: 0 0 10px;\n  padding: 12px 14px;\n  border-radius: 10px;\n  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.05));\n}\n\n.oo-bindings-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  margin-bottom: 10px;\n}\n\n.oo-bindings-title-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.oo-bindings-grid {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.oo-bindings-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-binding-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-primary, transparent);\n}\n\n.oo-binding-info {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.oo-binding-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-binding-name {\n  font-weight: 700;\n  font-size: 13px;\n  overflow-wrap: anywhere;\n  word-break: break-word;\n}\n\n.oo-switcher-society-btn {\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.oo-empty .oo-btn-primary {\n  color: var(--color-text-primary, #1f2328);\n}\n\n.oo-pill-err {\n  background: var(--color-background-danger, rgba(239, 68, 68, 0.15));\n  color: var(--color-text-danger, #b91c1c);\n  border: 1px solid var(--color-border-danger, rgba(239, 68, 68, 0.45));\n}\n\n.oo-soc-wrap {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-soc-stats {\n  gap: 6px;\n}\n\n.oo-soc-macro-strip {\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  background: var(--color-background-primary, transparent);\n}\n\n.oo-soc-kpi-card.oo-soc-kpi-alert {\n  border-color: var(--color-border-warning, rgba(154, 103, 0, 0.55));\n  background: var(--color-background-warning, rgba(154, 103, 0, 0.1));\n}\n\n.oo-soc-kpi-val-alert {\n  color: var(--color-text-warning, #854d0e);\n}\n\n.oo-soc-clearing-sec,\n.oo-soc-negotiation-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  margin-top: 6px;\n}\n\n.oo-soc-neg-title-line {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-thread-id-tag {\n  display: inline-block;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 11px;\n  line-height: 1.35;\n  padding: 1px 6px;\n  border-radius: 5px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.28));\n  background: var(--color-background-tertiary, rgba(128, 128, 128, 0.08));\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  white-space: nowrap;\n}\n\n.oo-soc-neg-preview {\n  margin-top: 3px;\n  font-size: 11.5px;\n  word-break: break-word;\n}\n\n.oo-soc-flow-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-soc-flow-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-soc-flow-main {\n  min-width: 0;\n  flex: 1 1 200px;\n}\n\n.oo-soc-flow-route {\n  font-weight: 600;\n  font-size: 12.5px;\n  word-break: break-word;\n}\n\n.oo-soc-flow-meta {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-soc-flow-amt {\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n  font-size: 13px;\n}\n\n.oo-soc-flow-time {\n  font-size: 11px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  font-variant-numeric: tabular-nums;\n}\n\n.oo-soc-tabs {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n}\n\n.oo-soc-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-soc-item {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 10px 12px;\n  border-radius: 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n  min-width: 0;\n}\n\n.oo-soc-item-top {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-soc-item-name {\n  font-weight: 700;\n  font-size: 13px;\n  word-break: break-word;\n}\n\n.oo-soc-warn {\n  font-size: 11.5px;\n  padding: 4px 8px;\n  border-radius: 6px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.14));\n  color: var(--color-text-warning, #854d0e);\n}\n\n.oo-btn-danger-subtle {\n  margin-left: auto;\n  color: var(--color-text-secondary, #57606a);\n}\n\n.oo-btn-danger-subtle:hover:not(:disabled) {\n  color: var(--color-text-danger, #b91c1c);\n  border-color: var(--color-border-danger, rgba(185, 28, 28, 0.45));\n  background: var(--color-background-danger, rgba(220, 38, 38, 0.08));\n}\n\n.oo-soc-delete-confirm {\n  margin-top: 4px;\n  padding: 8px 10px;\n  border-radius: 7px;\n  border: 1px solid var(--color-border-danger, rgba(185, 28, 28, 0.45));\n  background: var(--color-background-danger, rgba(220, 38, 38, 0.08));\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.oo-soc-delete-msg {\n  font-size: 11.5px;\n  line-height: 1.45;\n  color: var(--color-text-danger, #b91c1c);\n  font-weight: 600;\n}\n\n.oo-soc-filter {\n  display: flex;\n  gap: 6px;\n  flex-wrap: wrap;\n  margin-bottom: 8px;\n}\n\n.oo-soc-filter .oo-input {\n  flex: 1 1 180px;\n  min-width: 0;\n}\n\n.oo-soc-reg-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 360px;\n  overflow-y: auto;\n  padding-right: 2px;\n}\n\n.oo-soc-reg-row {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.25));\n  background: var(--color-background-primary, transparent);\n  cursor: pointer;\n}\n\n.oo-soc-reg-row-sel {\n  border-color: var(--color-border-info, #0969da);\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n}\n\n.oo-soc-checkbox {\n  margin-top: 3px;\n  flex: 0 0 auto;\n}\n\n.oo-soc-reg-info {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n  flex: 1 1 auto;\n}\n\n.oo-soc-sel-bar {\n  margin-bottom: 8px;\n  font-weight: 600;\n}\n\n.oo-soc-form-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));\n  gap: 8px;\n  margin-bottom: 10px;\n}\n\n.oo-soc-field {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n\n.oo-switcher-queue-btn {\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.oo-chat-wrap,\n.oo-staff-queue-wrap {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n\n.oo-chat-context-bar {\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-chat-log {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  max-height: 360px;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n  padding: 10px 14px 10px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n  margin-bottom: 10px;\n}\n\n.oo-chat-empty {\n  font-size: 12.5px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  text-align: center;\n  padding: 16px 8px;\n}\n\n.oo-chat-msg {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  max-width: 88%;\n}\n\n.oo-chat-self {\n  align-self: flex-end;\n  align-items: flex-end;\n}\n\n.oo-chat-other {\n  align-self: flex-start;\n  align-items: flex-start;\n}\n\n.oo-chat-system {\n  align-self: center;\n  align-items: center;\n  max-width: 96%;\n}\n\n.oo-chat-meta {\n  font-size: 11px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n}\n\n.oo-chat-bubble {\n  padding: 8px 11px;\n  border-radius: 10px;\n  font-size: 13px;\n  line-height: 1.5;\n  white-space: pre-wrap;\n  word-break: break-word;\n  color: var(--color-text-primary, var(--dsw-alias-label-primary, inherit));\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.28));\n  background: var(--color-background-primary, var(--dsw-alias-bg-base, rgba(128, 128, 128, 0.08)));\n}\n\n.oo-chat-self .oo-chat-bubble {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.14));\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.4));\n}\n\n.oo-chat-system .oo-chat-bubble {\n  font-size: 12px;\n  background: var(--color-background-warning, rgba(210, 153, 34, 0.12));\n  border-color: var(--color-border-warning, rgba(210, 153, 34, 0.35));\n}\n\n.oo-chat-receipt {\n  margin-top: 4px;\n  padding: 6px 9px;\n  border-radius: 7px;\n  border: 1px solid var(--color-border-success, rgba(26, 127, 55, 0.35));\n  background: var(--color-background-success, rgba(26, 127, 55, 0.08));\n  font-size: 12px;\n}\n\n.oo-chat-receipt-title {\n  font-weight: 600;\n  margin-bottom: 2px;\n}\n\n.oo-chat-compose {\n  display: flex;\n  gap: 6px;\n  align-items: center;\n  min-width: 0;\n}\n\n.oo-chat-input {\n  flex: 1 1 auto;\n  min-width: 0;\n}\n\n.oo-chat-portal-bar {\n  margin-bottom: 10px;\n}\n\n.oo-staff-modes {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  margin-bottom: 10px;\n}\n\n.oo-staff-mode-item {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 8px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n}\n\n.oo-staff-thread-list {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.oo-staff-thread-card .oo-chat-log {\n  max-height: 220px;\n}\n\n.oo-chat-line {\n  line-height: 1.55;\n}\n\n.oo-chat-gap {\n  height: 6px;\n}\n\n.oo-chat-code {\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 11.5px;\n  padding: 1px 5px;\n  border-radius: 4px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.14));\n}\n\n.oo-chat-table-wrap {\n  margin: 6px 0;\n  max-width: 100%;\n}\n\n.oo-chat-table th,\n.oo-chat-table td {\n  padding: 5px 8px;\n  font-size: 12px;\n}\n\n.oo-chat-topbar {\n  gap: 8px;\n}\n\n/* =========================================================================\n   Situation-First Workbench (Left Entity.kind Nav + KPI Strip + Action-in-Row)\n   ========================================================================= */\n.oo-switcher-sop-btn,\n.oo-switcher-refresh-btn {\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.oo-sop-drawer {\n  margin-bottom: 4px;\n}\n\n.oo-wb-layout {\n  display: grid;\n  grid-template-columns: 188px minmax(0, 1fr);\n  gap: 10px;\n  align-items: start;\n  width: 100%;\n  min-width: 0;\n}\n\n.oo-wb-sidebar {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding: 8px;\n  border-radius: 10px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n  min-width: 0;\n}\n\n.oo-wb-nav-group {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.oo-wb-nav-group-title {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  padding: 4px 6px 2px;\n  letter-spacing: 0.02em;\n}\n\n.oo-wb-nav-item {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  width: 100%;\n  padding: 6px 8px;\n  border-radius: 7px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--color-text-primary, var(--dsw-alias-label-primary, inherit));\n  font-size: 12px;\n  text-align: left;\n  cursor: pointer;\n  font-family: inherit;\n  transition: background 120ms ease, border-color 120ms ease;\n}\n\n.oo-wb-nav-item:hover {\n  background: var(--color-background-primary, rgba(128, 128, 128, 0.1));\n}\n\n.oo-wb-nav-active {\n  background: var(--color-background-info, rgba(9, 105, 218, 0.14));\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.42));\n  font-weight: 600;\n}\n\n.oo-wb-nav-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n}\n\n.oo-wb-nav-badge {\n  flex: 0 0 auto;\n  font-size: 11px;\n  font-weight: 600;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.16));\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n}\n\n.oo-wb-nav-badge-warn {\n  background: var(--color-background-warning, rgba(217, 119, 6, 0.16));\n  color: var(--color-text-warning, #854d0e);\n}\n\n.oo-wb-main {\n  min-width: 0;\n  width: 100%;\n  max-width: 100%;\n  overflow-x: hidden;\n}\n\n.oo-wb-home {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  min-width: 0;\n}\n\n.oo-wb-mini-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  padding-bottom: 6px;\n  border-bottom: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.2));\n}\n\n.oo-wb-onboarding {\n  padding: 14px 16px;\n  border-radius: 10px;\n  border: 1px solid var(--color-border-info, rgba(9, 105, 218, 0.4));\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.oo-wb-onboarding-title {\n  font-size: 14px;\n  font-weight: 700;\n}\n\n.oo-wb-onboarding-sub {\n  font-size: 12.5px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  line-height: 1.5;\n}\n\n.oo-wb-kpi-strip {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr));\n  gap: 8px;\n}\n\n.oo-wb-kpi-card {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  padding: 10px 12px;\n  border-radius: 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n  color: var(--color-text-primary, var(--dsw-alias-label-primary, inherit));\n  text-align: left;\n  cursor: pointer;\n  font-family: inherit;\n  min-width: 0;\n  transition: border-color 120ms ease, background 120ms ease;\n}\n\n.oo-wb-kpi-card.oo-wb-kpi-static {\n  cursor: default;\n}\n\n.oo-wb-kpi-card:not(.oo-wb-kpi-static):hover {\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.55));\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n}\n\n.oo-wb-kpi-label {\n  font-size: 11.5px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oo-wb-kpi-val {\n  font-size: 18px;\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n  line-height: 1.25;\n  word-break: break-word;\n}\n\n.oo-wb-kpi-sub {\n  font-size: 11px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oo-wb-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-wb-section-title-wrap {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.oo-wb-section-title {\n  font-size: 13.5px;\n  font-weight: 700;\n}\n\n.oo-wb-global-actions {\n  margin-top: 0;\n}\n\n.oo-wb-tools-drawer {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.24));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n}\n\n.oo-wb-queues {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  min-width: 0;\n}\n\n.oo-wb-empty-queue {\n  padding: 14px 12px;\n  border-radius: 8px;\n  border: 1px dashed var(--color-border-secondary, rgba(128, 128, 128, 0.3));\n  text-align: center;\n}\n\n.oo-wb-table-creates {\n  margin: 0 0 8px;\n  justify-content: flex-end;\n}\n\n.oo-wb-act-col,\n.oo-wb-act-cell {\n  white-space: nowrap;\n  text-align: right;\n}\n\n@media (min-width: 681px) {\n  .oo-table th.oo-wb-act-col,\n  .oo-table td.oo-wb-act-cell {\n    position: sticky;\n    right: 0;\n    z-index: 2;\n    border-left: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.3));\n    box-shadow: -6px 0 12px -4px rgba(15, 23, 42, 0.16);\n  }\n  .oo-table th.oo-wb-act-col {\n    background: var(--color-background-secondary, #f6f8fa);\n  }\n  .oo-table td.oo-wb-act-cell {\n    background: var(--color-background-primary, #ffffff);\n  }\n  .oo-wb-queue-table td.oo-cell-wrap {\n    max-width: 240px;\n  }\n  .oo-table.oo-table-related {\n    width: 100%;\n    min-width: 100%;\n    table-layout: auto;\n  }\n  .oo-table.oo-table-related th {\n    white-space: nowrap;\n  }\n  .oo-table.oo-table-related td {\n    white-space: normal;\n    word-break: break-word;\n    overflow: visible;\n    text-overflow: clip;\n    min-width: 72px;\n    max-width: 240px;\n  }\n  .oo-table.oo-table-related td:first-child,\n  .oo-table.oo-table-related td:nth-child(2) {\n    white-space: nowrap;\n  }\n  .oo-table.oo-table-entity th,\n  .oo-table.oo-table-entity td {\n    padding: 6px 7px;\n  }\n  .oo-table.oo-table-entity td {\n    max-width: 195px;\n  }\n  .oo-table.oo-table-entity td.oo-cell-wrap {\n    min-width: 96px;\n    max-width: 215px;\n  }\n}\n\n@media (min-width: 1120px) {\n  .oo-table.oo-table-entity.oo-table-compact {\n    width: 100%;\n    min-width: 100%;\n    table-layout: auto;\n  }\n  .oo-table.oo-table-entity.oo-table-compact th {\n    white-space: normal;\n    line-height: 1.3;\n  }\n  .oo-table.oo-table-entity.oo-table-compact td {\n    white-space: normal;\n    word-break: break-word;\n    overflow: visible;\n    text-overflow: clip;\n    min-width: 64px;\n    max-width: 200px;\n  }\n  .oo-table.oo-table-entity.oo-table-compact td:first-child {\n    white-space: nowrap;\n  }\n}\n\n.oo-wb-row-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex-wrap: nowrap;\n}\n\n.oo-ref-link {\n  cursor: pointer;\n  color: var(--color-text-info, #0969da);\n  border-color: var(--color-border-info, rgba(9, 105, 218, 0.45));\n  background: var(--color-background-info, rgba(9, 105, 218, 0.1));\n  font-family: inherit;\n}\n\n.oo-ref-link:hover {\n  filter: brightness(0.95);\n}\n\n.oo-table-scroll-cue {\n  display: inline-block;\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--color-text-info, #0969da);\n  background: var(--color-background-info, rgba(9, 105, 218, 0.08));\n  border: 1px solid var(--color-border-info, rgba(9, 105, 218, 0.28));\n  border-radius: 999px;\n  padding: 2px 9px;\n  margin-bottom: 5px;\n}\n\n.oo-btn-sm {\n  padding: 3px 8px;\n  font-size: 11px;\n  line-height: 1.35;\n}\n\n/* Auto-collapse sidebar to compact top navigation strip on narrow panes (DSH <= 560px / mobile) */\n@media (max-width: 680px) {\n  .oo-wb-layout {\n    grid-template-columns: minmax(0, 1fr);\n    gap: 8px;\n  }\n  .oo-wb-sidebar {\n    flex-direction: row;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px;\n    padding: 6px;\n  }\n  .oo-wb-nav-group {\n    flex-direction: row;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px;\n  }\n  .oo-wb-nav-group-title {\n    padding: 2px 4px;\n  }\n  .oo-wb-nav-item {\n    width: auto;\n    padding: 4px 8px;\n  }\n  .oo-switcher-current {\n    flex: 1 1 100%;\n    white-space: normal;\n    overflow: visible;\n    text-overflow: clip;\n  }\n}\n\n@container (max-width: 560px) {\n  .oo-table.oo-table-entity.oo-table-compact,\n  .oo-table.oo-table-related {\n    width: max-content;\n    min-width: 100%;\n  }\n  .oo-table th.oo-wb-act-col,\n  .oo-table td.oo-wb-act-cell {\n    position: static;\n    box-shadow: none;\n    border-left: none;\n  }\n  .oo-wb-layout {\n    grid-template-columns: minmax(0, 1fr);\n    gap: 8px;\n  }\n  .oo-wb-sidebar {\n    flex-direction: row;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px;\n    padding: 6px;\n  }\n  .oo-wb-nav-group {\n    flex-direction: row;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px;\n  }\n  .oo-wb-nav-group-title {\n    padding: 2px 4px;\n  }\n  .oo-wb-nav-item {\n    width: auto;\n    padding: 4px 8px;\n  }\n  .oo-switcher-current {\n    flex: 1 1 100%;\n    white-space: normal;\n    overflow: visible;\n    text-overflow: clip;\n  }\n}\n\n/* =========================================================================\n   Enterprise 3-Piece Essentials (CSV/Excel, Attachments, Print/PDF) + Mobile\n   ========================================================================= */\n.oo-enterprise-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px;\n  margin: 6px 0 8px;\n}\n\n.oo-enterprise-bar-detail {\n  justify-content: flex-end;\n  margin-top: 0;\n}\n\n.oo-import-drawer {\n  margin: 6px 0 10px;\n  padding: 10px 12px;\n  border-radius: 9px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.28));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.04));\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.oo-import-result {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n\n.oo-att-box {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px dashed var(--color-border-secondary, rgba(128, 128, 128, 0.35));\n  background: var(--color-background-secondary, rgba(128, 128, 128, 0.03));\n}\n\n.oo-att-status {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.oo-att-hint {\n  font-size: 11.5px;\n  color: var(--color-text-secondary, var(--dsw-alias-label-secondary, #57606a));\n}\n\n.oo-att-thumb {\n  max-width: 180px;\n  max-height: 120px;\n  border-radius: 6px;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.28));\n  object-fit: contain;\n}\n\n.oo-att-chip {\n  max-width: 100%;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.oo-att-modal {\n  position: fixed;\n  inset: 0;\n  z-index: 9999;\n  background: rgba(15, 23, 42, 0.56);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 16px;\n}\n\n.oo-att-modal-box {\n  width: min(860px, 100%);\n  max-height: 90vh;\n  overflow: auto;\n  background: var(--color-background-primary, #ffffff);\n  color: var(--color-text-primary, #0f172a);\n  border-radius: 12px;\n  padding: 14px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);\n}\n\n.oo-att-modal-img {\n  width: auto;\n  height: auto;\n  max-width: 100%;\n  max-height: 72vh;\n  align-self: center;\n  object-fit: contain;\n  border-radius: 8px;\n}\n\n.oo-print-iframe {\n  width: 100%;\n  height: 70vh;\n  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.28));\n  border-radius: 8px;\n  background: #ffffff;\n}\n\n@media (max-width: 768px) {\n  .oo-form-grid,\n  .oo-grid {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .oo-actions .oo-btn,\n  .oo-enterprise-bar .oo-btn {\n    min-height: 36px;\n  }\n}\n\n@media print {\n  .oo-topbar,\n  .oo-switcher-bar,\n  .oo-wb-sidebar,\n  .oo-actions,\n  .oo-enterprise-bar,\n  .oo-toolbar,\n  .oo-facet-row,\n  .oo-banner,\n  .oo-status-banner {\n    display: none !important;\n  }\n  .oo-wb-layout {\n    display: block !important;\n  }\n}\n";
 var DSH_EXTRA_CSS = `
 .${WRAP_CLASS} { margin: 10px 0; scroll-margin-bottom: 120px; }
 .oo-dsh-sidebar-root {

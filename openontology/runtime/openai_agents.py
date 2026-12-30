@@ -26,9 +26,12 @@ from .osdk import OSDK
 from .runner import LLMResponse, RunnerTrace, StepRecord, ToolCall, build_role_system_prompt
 
 
-def _sanitize_tool_name(oo_name: str) -> str:
-    """Encode dotted OpenOntology tool names (``Service.op``) into OpenAI-safe ``Service__op``."""
-    return re.sub(r"[^A-Za-z0-9_-]", "__", oo_name)
+from .llm_provider import (
+    ResolvedLLMEndpoint,
+    build_agents_sdk_model,
+    encode_tool_name as _sanitize_tool_name,
+    invoke_openai_chat,
+)
 
 
 class OpenAICompatibleLLMClient:
@@ -64,79 +67,24 @@ class OpenAICompatibleLLMClient:
         messages: Sequence[dict[str, Any]],
         tools: Sequence[dict[str, Any]],
     ) -> LLMResponse:
-        alias_to_real: dict[str, str] = {}
-        real_to_alias: dict[str, str] = {}
-        oai_tools: list[dict[str, Any]] = []
-        for t in tools:
-            real_name = str(t["name"])
-            alias = _sanitize_tool_name(real_name)
-            alias_to_real[alias] = real_name
-            real_to_alias[real_name] = alias
-            oai_tools.append(
-                {
-                    "type": "function",
-                    "function": {
-                        "name": alias,
-                        "description": str(t.get("description") or real_name),
-                        "parameters": dict(t.get("inputSchema") or {"type": "object", "properties": {}}),
-                    },
-                }
-            )
-
-        oai_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-        pending_call_ids: list[str] = []
-        call_seq = 0
-        for msg in messages:
-            role = msg.get("role")
-            if role == "assistant" and msg.get("tool_calls"):
-                tc_objs = []
-                pending_call_ids = []
-                for tc in msg["tool_calls"]:
-                    call_seq += 1
-                    cid = f"call_{call_seq}"
-                    pending_call_ids.append(cid)
-                    tc_objs.append(
-                        {
-                            "id": cid,
-                            "type": "function",
-                            "function": {
-                                "name": real_to_alias.get(tc["name"], _sanitize_tool_name(tc["name"])),
-                                "arguments": json.dumps(tc.get("arguments") or {}, ensure_ascii=False),
-                            },
-                        }
-                    )
-                oai_messages.append(
-                    {"role": "assistant", "content": msg.get("content") or "", "tool_calls": tc_objs}
-                )
-            elif role == "tool":
-                cid = pending_call_ids.pop(0) if pending_call_ids else f"call_{call_seq}"
-                oai_messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": cid,
-                        "content": str(msg.get("content") or ""),
-                    }
-                )
-            else:
-                oai_messages.append({"role": role, "content": str(msg.get("content") or "")})
-
-        req: dict[str, Any] = {"model": self.model, "messages": oai_messages}
-        if oai_tools:
-            req["tools"] = oai_tools
-        if self.temperature is not None:
-            req["temperature"] = self.temperature
-
-        resp = self._client.chat.completions.create(**req)
-        choice = resp.choices[0].message
-        text = str(choice.content or "")
-        parsed_calls: list[ToolCall] = []
-        for tc in getattr(choice, "tool_calls", None) or ():
-            raw_name = str(tc.function.name)
-            real_name = alias_to_real.get(raw_name, raw_name)
-            raw_args = tc.function.arguments or "{}"
-            args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-            parsed_calls.append(ToolCall(name=real_name, arguments=args))
-        return LLMResponse(text=text, tool_calls=tuple(parsed_calls))
+        ep = ResolvedLLMEndpoint(
+            model=self.model,
+            api_key="",
+            temperature=self.temperature,
+        )
+        text, calls = invoke_openai_chat(
+            ep,
+            system_prompt=system_prompt,
+            messages=messages,
+            tools=tools,
+            temperature=self.temperature,
+            max_retries=1,
+            client=self._client,
+        )
+        return LLMResponse(
+            text=text,
+            tool_calls=tuple(ToolCall(name=c.name, arguments=c.arguments) for c in calls),
+        )
 
 
 class OpenAIAgentsRoleRunner:
@@ -189,13 +137,9 @@ class OpenAIAgentsRoleRunner:
         max_turns: int = 8,
     ) -> "OpenAIAgentsRoleRunner":
         """Construct a runner targeting any OpenAI-compatible Chat Completions API (e.g., DeepSeek)."""
-        from agents import OpenAIChatCompletionsModel
-        from openai import AsyncOpenAI
-
-        client_kw: dict[str, Any] = {"api_key": api_key}
-        if base_url is not None:
-            client_kw["base_url"] = base_url
-        oai_model = OpenAIChatCompletionsModel(model=model, openai_client=AsyncOpenAI(**client_kw))
+        oai_model = build_agents_sdk_model(
+            ResolvedLLMEndpoint(model=model, api_key=api_key, base_url=base_url)
+        )
         return cls(model=oai_model, default_rls_tags=default_rls_tags, max_turns=max_turns)
 
     def handle_work_item(

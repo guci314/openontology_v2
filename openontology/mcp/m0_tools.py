@@ -303,6 +303,11 @@ class WorldOpsParams(BaseModel):
         "counter_list_threads",
         "counter_reply",
         "counter_set_mode",
+        "export_tabular",
+        "import_tabular",
+        "upload_attachment",
+        "get_attachment",
+        "render_print_doc",
         "reset_sandbox",
         "reload",
         "close",
@@ -346,6 +351,18 @@ class WorldOpsParams(BaseModel):
     caller_world_uri: str | None = Field(default=None, description="Caller WorldInstance URI for counter_open_thread/counter_send_message/counter_list_threads")
     caller_display_name: str | None = Field(default=None, description="Caller display name for counter_open_thread")
     handler_mode: Literal["ai", "human"] | None = Field(default=None, description="Counter handler mode ('ai' or 'human') for counter_set_mode")
+    entity: str | None = Field(default=None, description="Target Entity name for export_tabular / render_print_doc")
+    format: Literal["csv", "xlsx"] | None = Field(default=None, description="Export file format ('csv' or 'xlsx') for export_tabular")
+    where: dict[str, Any] | None = Field(default=None, description="Optional equality filter dict for export_tabular")
+    action: str | None = Field(default=None, description="Target creation action name for import_tabular")
+    filename: str | None = Field(default=None, description="Uploaded file name for import_tabular / upload_attachment")
+    content_base64: str | None = Field(default=None, description="Base64-encoded file payload for import_tabular / upload_attachment")
+    content_type: str | None = Field(default=None, description="Optional declared MIME type for upload_attachment")
+    dry_run: bool = Field(default=True, description="Dry-run preview flag for import_tabular (True = validate only, False = commit)")
+    atomic: bool = Field(default=True, description="All-or-nothing commit guard for import_tabular")
+    column_map: dict[str, str] | None = Field(default=None, description="Optional header-to-parameter mapping for import_tabular")
+    attachment_id: str | None = Field(default=None, description="Target Attachment ID for get_attachment")
+    pk: Any | None = Field(default=None, description="Target Entity primary key value for render_print_doc")
     ui_initiated: bool = Field(default=False, description="Internal UI origin flag")
 
 
@@ -410,6 +427,7 @@ class _SessionRecord:
     world_id: str = "live"
     owns_sandbox_dir: bool = False
     last_used_at: float = field(default_factory=time.time)
+    io_lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
 
 def load_locked_actor_from_env() -> dict[str, Any] | None:
@@ -436,10 +454,12 @@ class M0SessionManager:
         workspace_root: Path | str | None = None,
         switcher_mode: str | None = None,
         max_live_workers: int | None = None,
+        worker_env: Mapping[str, str] | None = None,
     ) -> None:
         self.allow_admin = allow_admin
         self.locked_actor = dict(locked_actor) if locked_actor is not None else load_locked_actor_from_env()
         self.timeout_seconds = float(timeout_seconds)
+        self._worker_env: dict[str, str] = {str(k): str(v) for k, v in (worker_env or {}).items()}
         env_sw = (switcher_mode or os.environ.get("OO_M0_SWITCHER_MODE", "")).strip().lower()
         if self.locked_actor is not None or env_sw == "production":
             self.switcher_mode: str = "production"
@@ -462,6 +482,7 @@ class M0SessionManager:
             ),
             workspace_root=workspace_root,
         )
+        self._mgr_lock = threading.RLock()
         self._sessions: dict[str, _SessionRecord] = {}
         self._evicted: dict[str, dict[str, Any]] = {}
         self._production_bound_lock: dict[str, Any] | None = None
@@ -530,41 +551,42 @@ class M0SessionManager:
     def _persist_session(self, rec: _SessionRecord) -> None:
         if self._store_path is None:
             return
-        store = self._load_persisted_store()
-        # Deduplicate live sessions for the exact same (runtime, world, surface, role, actor_id, db, rls_tags)
-        if rec.init_cfg.get("mode") == "live":
-            my_key = self._session_dedup_key(rec.init_cfg)
-            for old_sid in list(store.keys()):
-                if old_sid == rec.session_id:
-                    continue
-                old_cfg = store[old_sid].get("init_cfg")
-                if isinstance(old_cfg, dict) and self._session_dedup_key(old_cfg) == my_key:
-                    store.pop(old_sid, None)
-        store[rec.session_id] = {
-            "session_id": rec.session_id,
-            "init_cfg": dict(rec.init_cfg),
-            "project_root": str(rec.project_root) if rec.project_root is not None else None,
-            "sandbox_dir": str(rec.sandbox_dir) if rec.sandbox_dir is not None else None,
-            "world_id": rec.world_id,
-            "owns_sandbox_dir": bool(rec.owns_sandbox_dir),
-            "focus_seq": int(rec.focus_seq),
-            "focus_card_id": str(rec.focus_card_id or ""),
-            "ontology": rec.ontology,
-            "ontology_label": rec.ontology_label,
-            "display_name": rec.display_name,
-            "role_label": rec.role_label,
-            "updated_at": time.time(),
-        }
-        self._write_persisted_store(store)
+        with self._mgr_lock:
+            store = self._load_persisted_store()
+            if rec.init_cfg.get("mode") == "live":
+                my_key = self._session_dedup_key(rec.init_cfg)
+                for old_sid in list(store.keys()):
+                    if old_sid == rec.session_id:
+                        continue
+                    old_cfg = store[old_sid].get("init_cfg")
+                    if isinstance(old_cfg, dict) and self._session_dedup_key(old_cfg) == my_key:
+                        store.pop(old_sid, None)
+            store[rec.session_id] = {
+                "session_id": rec.session_id,
+                "init_cfg": dict(rec.init_cfg),
+                "project_root": str(rec.project_root) if rec.project_root is not None else None,
+                "sandbox_dir": str(rec.sandbox_dir) if rec.sandbox_dir is not None else None,
+                "world_id": rec.world_id,
+                "owns_sandbox_dir": bool(rec.owns_sandbox_dir),
+                "focus_seq": int(rec.focus_seq),
+                "focus_card_id": str(rec.focus_card_id or ""),
+                "ontology": rec.ontology,
+                "ontology_label": rec.ontology_label,
+                "display_name": rec.display_name,
+                "role_label": rec.role_label,
+                "updated_at": time.time(),
+            }
+            self._write_persisted_store(store)
 
     def _unpersist_session(self, session_id: str) -> dict[str, Any] | None:
         if self._store_path is None:
             return None
-        store = self._load_persisted_store()
-        removed = store.pop(session_id, None)
-        if removed is not None:
-            self._write_persisted_store(store)
-        return removed
+        with self._mgr_lock:
+            store = self._load_persisted_store()
+            removed = store.pop(session_id, None)
+            if removed is not None:
+                self._write_persisted_store(store)
+            return removed
 
     def _persisted_entry_allowed(self, entry: Mapping[str, Any]) -> bool:
         init_cfg = entry.get("init_cfg")
@@ -779,6 +801,8 @@ class M0SessionManager:
         project_root: Path | None,
     ) -> tuple[subprocess.Popen[bytes], bytearray, dict[str, Any]]:
         env = dict(os.environ)
+        if self._worker_env:
+            env.update(self._worker_env)
         env["PYTHONPATH"] = build_pythonpath(project_root)
         if init_cfg.get("sandbox_relay_db"):
             env["OO_FEDERATION_RELAY_DB"] = str(init_cfg["sandbox_relay_db"])
@@ -1650,31 +1674,35 @@ class M0SessionManager:
         *,
         ui_initiated: bool = False,
     ) -> dict[str, Any]:
-        rec = self._get_session(session_id)
-        try:
-            result = self._rpc(rec.proc, rec.read_buf, cmd, args)
-        except OpenOntologyError as exc:
-            err_card = getattr(exc, "_oo_card", None)
-            if isinstance(err_card, dict):
-                seq = self._record_focus(rec, err_card, from_ui=ui_initiated)
-                setattr(exc, "_oo_focus_seq", seq)
-            raise
-        if isinstance(result, dict) and isinstance(result.get("card"), dict):
-            result["focus_seq"] = self._record_focus(rec, result["card"], from_ui=ui_initiated)
-            if (
-                cmd in ("invoke_action", "work_items")
-                and rec.init_cfg.get("surface", "role") == "role"
-                and result["card"].get("card_type") != "role"
-            ):
-                try:
-                    hb = self._rpc(rec.proc, rec.read_buf, "get_role_handbook", {})
-                    rm = _extract_role_dashboard_meta(hb.get("card") if isinstance(hb, dict) else None)
-                    if rm is not None:
-                        rec.last_role_meta = rm
-                        result["role_dashboard_meta"] = rm
-                except Exception:
-                    pass
-        return result
+        with self._mgr_lock:
+            rec = self._get_session(session_id)
+        with rec.io_lock:
+            try:
+                result = self._rpc(rec.proc, rec.read_buf, cmd, args)
+            except OpenOntologyError as exc:
+                err_card = getattr(exc, "_oo_card", None)
+                if isinstance(err_card, dict):
+                    with self._mgr_lock:
+                        seq = self._record_focus(rec, err_card, from_ui=ui_initiated)
+                    setattr(exc, "_oo_focus_seq", seq)
+                raise
+            if isinstance(result, dict) and isinstance(result.get("card"), dict):
+                with self._mgr_lock:
+                    result["focus_seq"] = self._record_focus(rec, result["card"], from_ui=ui_initiated)
+                if (
+                    cmd in ("invoke_action", "work_items")
+                    and rec.init_cfg.get("surface", "role") == "role"
+                    and result["card"].get("card_type") != "role"
+                ):
+                    try:
+                        hb = self._rpc(rec.proc, rec.read_buf, "get_role_handbook", {})
+                        rm = _extract_role_dashboard_meta(hb.get("card") if isinstance(hb, dict) else None)
+                        if rm is not None:
+                            rec.last_role_meta = rm
+                            result["role_dashboard_meta"] = rm
+                    except Exception:
+                        pass
+            return result
 
     def reload_session(self, session_id: str) -> dict[str, Any]:
         rec = self._get_session(session_id)
@@ -2264,6 +2292,7 @@ def create_m0_mcp_server(
     workspace_root: Path | str | None = None,
     switcher_mode: str | None = None,
     max_live_workers: int | None = None,
+    worker_env: Mapping[str, str] | None = None,
 ) -> MCPServer:
     """Create the headless M0 (OSDK) MCP server with per-session worker isolation & MCP Apps UI."""
     mgr = M0SessionManager(
@@ -2275,6 +2304,7 @@ def create_m0_mcp_server(
         workspace_root=workspace_root,
         switcher_mode=switcher_mode,
         max_live_workers=max_live_workers,
+        worker_env=worker_env,
     )
     srv = MCPServer("openontology-m0-mcp")
     # Attach manager reference for explicit deterministic cleanup in tests
@@ -2388,6 +2418,18 @@ def create_m0_mcp_server(
         caller_world_uri: str | None = None,
         caller_display_name: str | None = None,
         handler_mode: str | None = None,
+        entity: str | None = None,
+        format: str | None = None,
+        where: dict[str, Any] | None = None,
+        action: str | None = None,
+        filename: str | None = None,
+        content_base64: str | None = None,
+        content_type: str | None = None,
+        dry_run: bool = True,
+        atomic: bool = True,
+        column_map: dict[str, str] | None = None,
+        attachment_id: str | None = None,
+        pk: Any | None = None,
         ui_initiated: bool = False,
     ) -> dict[str, Any]:
         if op in ("society_overview", "list_ontology_registry", "instantiate_world", "open_society_world", "delete_society_world"):
@@ -2493,9 +2535,22 @@ def create_m0_mcp_server(
             ("caller_world_uri", caller_world_uri),
             ("caller_display_name", caller_display_name),
             ("handler_mode", handler_mode),
+            ("entity", entity),
+            ("format", format),
+            ("where", where),
+            ("action", action),
+            ("filename", filename),
+            ("content_base64", content_base64),
+            ("content_type", content_type),
+            ("column_map", column_map),
+            ("attachment_id", attachment_id),
+            ("pk", pk),
         ):
             if v is not None:
                 payload[k] = v
+        if op == "import_tabular":
+            payload["dry_run"] = bool(dry_run)
+            payload["atomic"] = bool(atomic)
         if op == "list_bindings" and (mgr.switcher_mode == "production" or mgr.locked_actor is not None):
             payload["production_locked"] = True
         return mgr.call(session_id, "world_ops", payload, ui_initiated=ui_initiated)

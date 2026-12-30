@@ -142,26 +142,15 @@ def _build_counter_tables(metadata: MetaData) -> tuple[Table, Table, Table]:
 
 
 def _load_llm_env() -> dict[str, str]:
-    env: dict[str, str] = {}
-    for dotenv_path in (
-        Path.home() / ".dsh" / ".env",
-        Path.home() / ".openontology" / ".env",
-        Path.home() / ".gemini" / "config" / "plugins" / "openontology" / ".env",
-    ):
-        if dotenv_path.is_file():
-            env.update(_read_dotenv_values(dotenv_path))
-    env.update({k: v for k, v in os.environ.items() if v})
-    return env
+    from .llm_provider import load_llm_env
+
+    return load_llm_env()
 
 
 def has_configured_counter_llm() -> bool:
-    env = _load_llm_env()
-    return bool(
-        env.get("OO_COUNTER_API_KEY")
-        or env.get("OO_SIM_API_KEY")
-        or env.get("DEEPSEEK_API_KEY")
-        or env.get("OPENAI_API_KEY")
-    )
+    from .llm_provider import has_configured_llm
+
+    return has_configured_llm(profile="counter")
 
 
 def _default_openai_counter_caller(
@@ -169,109 +158,23 @@ def _default_openai_counter_caller(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]],
 ) -> tuple[str, list[dict[str, Any]]]:
-    """OpenAI-compatible synchronous chat + tool-calling client (defaults to DeepSeek)."""
-    env = _load_llm_env()
-    api_key = (
-        env.get("OO_COUNTER_API_KEY")
-        or env.get("OO_SIM_API_KEY")
-        or env.get("DEEPSEEK_API_KEY")
-        or env.get("OPENAI_API_KEY")
+    """OpenAI-compatible synchronous chat + tool-calling client via unified ``llm_provider``."""
+    from .llm_provider import invoke_openai_chat, resolve_llm_endpoint
+
+    endpoint = resolve_llm_endpoint(profile="counter", timeout=45.0)
+    text, calls = invoke_openai_chat(
+        endpoint,
+        system_prompt=system_prompt,
+        messages=messages,
+        tools=tools,
+        tool_choice="auto" if tools else None,
+        max_retries=2,
     )
-    if not api_key:
-        raise RuntimeError("NO_COUNTER_LLM_KEY")
-
-    using_deepseek = not env.get("OO_COUNTER_API_KEY") and not env.get("OO_SIM_API_KEY") and bool(env.get("DEEPSEEK_API_KEY"))
-    base_url = (
-        env.get("OO_COUNTER_BASE_URL")
-        or env.get("OO_SIM_BASE_URL")
-        or (env.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com/v1" if using_deepseek else env.get("OPENAI_BASE_URL"))
-    )
-    model = (
-        env.get("OO_COUNTER_MODEL")
-        or env.get("OO_SIM_MODEL")
-        or (env.get("DEEPSEEK_MODEL") or "deepseek-chat" if using_deepseek else env.get("OPENAI_MODEL") or "gpt-4o-mini")
-    )
-
-    from openai import OpenAI
-
-    client_kw: dict[str, Any] = {"api_key": api_key, "timeout": 45.0}
-    if base_url:
-        client_kw["base_url"] = base_url
-    client = OpenAI(**client_kw)
-
-    oa_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-    for m in messages:
-        role = str(m.get("role") or "user")
-        if role == "tool":
-            oa_messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": str(m.get("tool_call_id") or "call_0"),
-                    "content": str(m.get("content") or "{}"),
-                }
-            )
-        elif role == "assistant" and m.get("tool_calls"):
-            oa_messages.append(
-                {
-                    "role": "assistant",
-                    "content": m.get("content") or "",
-                    "tool_calls": [
-                        {
-                            "id": str(tc.get("id") or f"call_{idx}"),
-                            "type": "function",
-                            "function": {
-                                "name": str(tc["name"]),
-                                "arguments": json.dumps(tc.get("arguments") or {}, ensure_ascii=False),
-                            },
-                        }
-                        for idx, tc in enumerate(m["tool_calls"])
-                    ],
-                }
-            )
-        else:
-            oa_messages.append({"role": role, "content": str(m.get("content") or "")})
-
-    oa_tools: list[dict[str, Any]] = []
-    safe_to_orig: dict[str, str] = {}
-    for t in tools:
-        orig_name = str(t["name"])
-        safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "__", orig_name)
-        safe_to_orig[safe_name] = orig_name
-        oa_tools.append(
-            {
-                "type": "function",
-                "function": {
-                    "name": safe_name,
-                    "description": str(t.get("description") or orig_name)[:1024],
-                    "parameters": t.get("inputSchema") or {"type": "object", "properties": {}},
-                },
-            }
-        )
-
-    req_kw: dict[str, Any] = {"model": model, "messages": oa_messages}
-    if oa_tools:
-        req_kw["tools"] = oa_tools
-        req_kw["tool_choice"] = "auto"
-
-    resp = client.chat.completions.create(**req_kw)
-    msg = resp.choices[0].message
-    text = str(msg.content or "").strip()
-    parsed_calls: list[dict[str, Any]] = []
-    for tc in msg.tool_calls or ():
-        fn_name = safe_to_orig.get(tc.function.name, tc.function.name)
-        raw_args = tc.function.arguments or "{}"
-        try:
-            args_obj = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-        except Exception:
-            args_obj = {}
-        parsed_calls.append(
-            {
-                "id": str(tc.id or f"call_{len(parsed_calls)}"),
-                "name": fn_name,
-                "arguments": args_obj if isinstance(args_obj, dict) else {},
-            }
-        )
-    return text, parsed_calls
+    parsed_calls = [
+        {"id": c.id, "name": c.name, "arguments": dict(c.arguments)}
+        for c in calls
+    ]
+    return text.strip(), parsed_calls
 
 
 def _build_counter_system_prompt(

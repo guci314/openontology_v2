@@ -142,77 +142,22 @@ def resolve_simulation_model(
     base_url: str | None = None,
     model_obj: Any | None = None,
 ) -> Any:
-    """Resolve an ``agents.Model`` from explicit args, environment variables, or ``~/.dsh/.env``.
+    """Resolve an ``agents.Model`` via the unified ``llm_provider`` substrate.
 
     Never logs or returns secret keys.
     """
     if model_obj is not None:
         return model_obj
 
-    env: dict[str, str] = {}
-    # Lowest-to-highest dotenv fallback, overridden by process environment
-    for dotenv_path in (
-        Path.home() / ".dsh" / ".env",
-        Path.home() / ".openontology" / ".env",
-        Path.home() / ".gemini" / "config" / "plugins" / "openontology" / ".env",
-    ):
-        env.update(_read_dotenv_values(dotenv_path))
-    env.update({k: v for k, v in os.environ.items() if v})
+    from .llm_provider import build_agents_sdk_model, resolve_llm_endpoint
 
-    # Security: never forward ambient env API keys to an arbitrary caller-supplied base_url
-    if base_url and not api_key:
-        trusted_bases = {
-            b.rstrip("/")
-            for b in (
-                env.get("OO_SIM_BASE_URL"),
-                env.get("DEEPSEEK_BASE_URL"),
-                env.get("OPENAI_BASE_URL"),
-                "https://api.deepseek.com/v1",
-                "https://api.openai.com/v1",
-            )
-            if b
-        }
-        if base_url.rstrip("/") not in trusted_bases:
-            raise ValueError(
-                "Refusing to attach ambient environment API key to untrusted custom base_url; "
-                "pass api_key explicitly or configure OO_SIM_BASE_URL in the environment."
-            )
-
-    eff_key = (
-        api_key
-        or env.get("OO_SIM_API_KEY")
-        or env.get("DEEPSEEK_API_KEY")
-        or env.get("OPENAI_API_KEY")
+    endpoint = resolve_llm_endpoint(
+        profile="sim",
+        model=model,
+        api_key=api_key,
+        base_url=base_url,
     )
-    if not eff_key:
-        raise ValueError(
-            "No LLM API key found for brain simulation. Set OO_SIM_API_KEY, DEEPSEEK_API_KEY, "
-            "or OPENAI_API_KEY (or pass api_key / model_obj explicitly)."
-        )
-
-    using_deepseek = (
-        api_key is None
-        and not env.get("OO_SIM_API_KEY")
-        and bool(env.get("DEEPSEEK_API_KEY"))
-    )
-    eff_base = (
-        base_url
-        or env.get("OO_SIM_BASE_URL")
-        or (env.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com/v1" if using_deepseek else env.get("OPENAI_BASE_URL"))
-    )
-    eff_model = (
-        model
-        or env.get("OO_SIM_MODEL")
-        or (env.get("DEEPSEEK_MODEL") or "deepseek-flash" if using_deepseek else env.get("OPENAI_MODEL") or "gpt-4o-mini")
-    )
-
-    from agents import OpenAIChatCompletionsModel
-    from openai import AsyncOpenAI
-
-    client_kw: dict[str, Any] = {"api_key": eff_key}
-    if eff_base:
-        client_kw["base_url"] = eff_base
-    return OpenAIChatCompletionsModel(model=eff_model, openai_client=AsyncOpenAI(**client_kw))
+    return build_agents_sdk_model(endpoint)
 
 
 def _match_service_outcome(
