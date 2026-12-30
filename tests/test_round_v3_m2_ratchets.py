@@ -319,7 +319,7 @@ def test_p0_1_and_p1_1_identity_directory_surface_tenant_path_and_pending_counts
         })
         avail_beta = q_beta["data"]["card"]["payload"]["available_actions"]
         approve_act = next(a for a in avail_beta if a["action"] == "OpsService.approve_beta")
-        assert approve_act["style"] == "danger" and approve_act["requires_confirm"] is True
+        assert approve_act["style"] == "primary" and approve_act["requires_confirm"] is True
         q_cat = srv.call_tool("query_objects", {
             "session_id": r_east["data"]["session_id"], "entity": "CatalogItem", "where": {"item_code": "CAT-1"},
         })

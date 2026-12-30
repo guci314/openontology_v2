@@ -453,19 +453,25 @@ class WorkItemsClient:
         to_target: str | None = None,
         only_mine: bool = True,
     ) -> list[ObjectProxy[WorkItem]]:
-        """List terminal (COMPLETED/REJECTED) WorkItems handled by this Actor/target (for Mailbox history)."""
-        q = self._sdk.objects(WorkItem).where(status__in=("COMPLETED", "REJECTED"))
+        """List terminal (COMPLETED/REJECTED/CANCELLED) WorkItems handled by this Actor/target (for Mailbox history)."""
+        q = self._sdk.objects(WorkItem).where(status__in=("COMPLETED", "REJECTED", "CANCELLED"))
         if to_target is not None:
             q = q.where(to_target=to_target)
-        rows = q.all()
+        rows = self._visible_to_actor(q.all(), include_other_assignees=not only_mine)
         if not only_mine or self._sdk.actor.role == "admin":
             return rows
         my_id = self._sdk.actor.actor_id
-        return [
-            wi
-            for wi in rows
-            if str(wi.get("claimed_by") or "") == my_id or str(wi.get("assignee_actor_id") or "") == my_id
-        ]
+        out: list[ObjectProxy[WorkItem]] = []
+        for wi in rows:
+            claimed = str(wi.get("claimed_by") or "")
+            assignee = str(wi.get("assignee_actor_id") or "")
+            st = str(wi.get("status") or "")
+            if claimed == my_id or assignee == my_id:
+                out.append(wi)
+            elif st == "CANCELLED" and not claimed and not assignee:
+                # Pooled or released-to-pool tasks cancelled before re-claim remain visible in target's history
+                out.append(wi)
+        return out
 
     def replies(self, *, role: str | None = None) -> list[ObjectProxy[WorkItem]]:
         """List COMPLETED/REJECTED A2A WorkItem replies routed back to this internal Role."""

@@ -52,19 +52,23 @@ WORKBENCH_HOST_HTML = """<!doctype html>
   body {
     margin: 0; background: var(--bg); color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
-    font-size: 13px;
+    font-size: 13px; overflow-x: hidden;
   }
   .topbar {
-    display: flex; align-items: center; gap: 10px; padding: 10px 16px;
-    background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap;
+    display: flex; align-items: center; gap: 8px; padding: 8px 14px;
+    background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: nowrap;
+    max-width: 100%; overflow: hidden;
   }
-  .brand { font-weight: 700; font-size: 14px; margin-right: 8px; }
+  .brand { font-weight: 700; font-size: 13.5px; margin-right: 4px; white-space: nowrap; flex-shrink: 0; }
+  #scenario-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1 1 auto; min-width: 0; }
   .tab-btn {
     border: 1px solid var(--border); background: transparent; color: var(--text);
-    padding: 5px 12px; border-radius: 6px; cursor: pointer; font-size: 12.5px;
+    padding: 4px 9px; border-radius: 6px; cursor: pointer; font-size: 12px; white-space: nowrap;
   }
   .tab-btn.active { background: rgba(9,105,218,0.14); border-color: var(--accent); font-weight: 700; }
-  .spacer { margin-left: auto; }
+  .spacer { display: none; }
+  #theme-toggle { flex-shrink: 0; margin-left: auto; }
+  @media (max-width: 1120px) { .topbar { flex-wrap: wrap; } }
   .layout { width: 100%; max-width: min(1680px, 98vw); margin: 10px auto; padding: 0 12px 32px; display: flex; flex-direction: column; gap: 10px; }
   .card-host { width: 100%; min-width: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px; }
   iframe { width: 100%; min-height: 540px; border: none; display: block; background: transparent; }
@@ -95,11 +99,13 @@ WORKBENCH_HOST_HTML = """<!doctype html>
   </div>
 <script>
 const SCENARIOS = __SCENARIOS_JSON__;
+const IS_SOCIETY_ONLY = __IS_SOCIETY_ONLY_JSON__;
 const CSRF_TOKEN = __CSRF_TOKEN_JSON__;
 const TARGET_ORIGIN = window.location.origin;
 const IS_DEBUG = /[?&]debug=1(?:&|$)/.test(window.location.search);
-let currentTheme = "light";
+let currentTheme = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
 let currentScenarioKey = Object.keys(SCENARIOS)[0];
+let inSocietyHome = Boolean(IS_SOCIETY_ONLY);
 let appInitialized = false;
 const frame = document.getElementById("mcp-app-frame");
 const tabsEl = document.getElementById("scenario-tabs");
@@ -134,7 +140,7 @@ function hostThemeVars(theme) {
     return {
       "--color-background-primary": "#161b22", "--color-background-secondary": "#1f2630",
       "--color-background-tertiary": "#27303d", "--color-text-primary": "#e6edf3",
-      "--color-text-secondary": "#8b949e", "--color-border-primary": "#30363d",
+      "--color-text-secondary": "#adbac7", "--color-border-primary": "#30363d",
       "--color-border-secondary": "#262c36", "--color-background-info": "rgba(88,166,255,0.16)",
       "--color-border-info": "rgba(88,166,255,0.55)", "--color-text-info": "#79c0ff",
       "--color-background-success": "rgba(46,160,67,0.18)", "--color-border-success": "rgba(46,160,67,0.55)",
@@ -147,14 +153,14 @@ function hostThemeVars(theme) {
   return {
     "--color-background-primary": "#ffffff", "--color-background-secondary": "#f6f8fa",
     "--color-background-tertiary": "#eef1f4", "--color-text-primary": "#1f2328",
-    "--color-text-secondary": "#59636e", "--color-border-primary": "#d0d7de",
+    "--color-text-secondary": "#57606a", "--color-border-primary": "#d0d7de",
     "--color-border-secondary": "#e1e4e8", "--color-background-info": "rgba(9,105,218,0.1)",
     "--color-border-info": "rgba(9,105,218,0.45)", "--color-text-info": "#0969da",
     "--color-background-success": "rgba(26,127,55,0.12)", "--color-border-success": "rgba(26,127,55,0.45)",
-    "--color-text-success": "#1a7f37", "--color-background-warning": "rgba(154,103,0,0.14)",
-    "--color-border-warning": "rgba(154,103,0,0.5)", "--color-text-warning": "#9a6700",
+    "--color-text-success": "#15803d", "--color-background-warning": "rgba(154,103,0,0.14)",
+    "--color-border-warning": "rgba(154,103,0,0.5)", "--color-text-warning": "#854d0e",
     "--color-background-danger": "rgba(207,34,46,0.12)", "--color-border-danger": "rgba(207,34,46,0.48)",
-    "--color-text-danger": "#cf222e"
+    "--color-text-danger": "#b91c1c"
   };
 }
 
@@ -177,6 +183,20 @@ async function rpcCallTool(name, args) {
   return payload.result;
 }
 
+async function loadSocietyHome() {
+  inSocietyHome = true;
+  currentScenarioKey = "";
+  renderTabs();
+  resetChatLog();
+  if (!appInitialized) return;
+  frame.contentWindow.postMessage(
+    { jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: { op: "society_overview" } } }, TARGET_ORIGIN
+  );
+  // Explicitly omit session_id so the outer demo shell bypasses any sealed mailbox/public sub-session
+  const res = await rpcCallTool("world_ops", { op: "society_overview" });
+  frame.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: res }, TARGET_ORIGIN);
+}
+
 async function loadScenario(key) {
   const changed = key !== currentScenarioKey;
   currentScenarioKey = key;
@@ -189,11 +209,27 @@ async function loadScenario(key) {
     { jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: openArgs } }, TARGET_ORIGIN
   );
   const res = await rpcCallTool("open_m0_workbench", openArgs);
+  if (IS_SOCIETY_ONLY) {
+    const hasCard = Boolean(res && res.structuredContent && res.structuredContent.data && res.structuredContent.data.card);
+    inSocietyHome = !hasCard;
+    renderTabs();
+  }
   frame.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: res }, TARGET_ORIGIN);
 }
 
 function renderTabs() {
   tabsEl.innerHTML = "";
+  if (IS_SOCIETY_ONLY) {
+    const homeBtn = document.createElement("button");
+    homeBtn.id = "society-home-btn";
+    homeBtn.type = "button";
+    homeBtn.className = "tab-btn" + (inSocietyHome ? " active" : "");
+    homeBtn.setAttribute("data-oo-harness-society-home", "1");
+    homeBtn.textContent = "🌐 虚拟社会总控台";
+    homeBtn.title = "一键返回虚拟社会总控台（即使当前停留在受限收件箱或公开服务台）";
+    homeBtn.addEventListener("click", () => loadSocietyHome());
+    tabsEl.appendChild(homeBtn);
+  }
   for (const sc of Object.values(SCENARIOS)) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -214,6 +250,8 @@ themeBtn.addEventListener("click", () => {
     );
   }
 });
+document.body.classList.toggle("dark", currentTheme === "dark");
+themeBtn.textContent = currentTheme === "light" ? "切换深色主题" : "切换浅色主题";
 
 window.addEventListener("message", async (ev) => {
   if (ev.source !== frame.contentWindow || ev.origin !== TARGET_ORIGIN) return;
@@ -251,6 +289,13 @@ window.addEventListener("message", async (ev) => {
         if (newSid) {
           const matchedNew = Object.values(SCENARIOS).find((sc) => sc.session_id === newSid);
           currentScenarioKey = matchedNew ? matchedNew.key : "";
+          inSocietyHome = false;
+          renderTabs();
+          resetChatLog();
+        }
+      } else if (msg.params.name === "world_ops" && toolArgs.op === "open_society_world") {
+        if (result && result.structuredContent && result.structuredContent.ok) {
+          inSocietyHome = false;
           renderTabs();
           resetChatLog();
         }
@@ -504,12 +549,14 @@ def build_workbench_server(
         )
 
     csrf_token = secrets.token_urlsafe(32)
+    is_society_only = not bool(world_entries)
     title_prefix = " × ".join(dict.fromkeys(onto_labels)) if onto_labels else "虚拟社会"
     wb_title = f"{title_prefix} · 业务工作台"
     safe_wb_title = html.escape(wb_title, quote=True)
     host_html = (
         WORKBENCH_HOST_HTML.replace("__WORKBENCH_TITLE__", safe_wb_title)
         .replace("__SCENARIOS_JSON__", _safe_script_json(scenarios))
+        .replace("__IS_SOCIETY_ONLY_JSON__", _safe_script_json(is_society_only))
         .replace("__CSRF_TOKEN_JSON__", _safe_script_json(csrf_token))
     )
 

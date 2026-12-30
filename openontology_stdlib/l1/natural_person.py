@@ -200,6 +200,41 @@ class PersonEmploymentLink(Entity):
         self.status = "terminated"
 
 
+@mod_np.entity(kind="document")
+class PersonPaymentAuth(Entity):
+    """个人钱包消费付款授权码：由自然人本人签发限额凭证，授权外部商户经跨世界中继实时扣款消费，可随时撤销。"""
+
+    __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
+        "ACTIVE": ("EXHAUSTED", "REVOKED"),
+        "EXHAUSTED": (),
+        "REVOKED": (),
+    }
+    __state_labels__: ClassVar[dict[str, str]] = {
+        "ACTIVE": "有效可用",
+        "EXHAUSTED": "额度已用完",
+        "REVOKED": "已主动撤销",
+    }
+
+    auth_code: str = field(primary_key=True, auto_generate=True, id_prefix="PAYAUTH-", description="付款授权码")
+    person_id: str = field(index=True, rls_tag=True, description="授权自然人编号")
+    merchant_hint: str = field(default="", description="预期商户备注（可选）")
+    authorized_amount: Decimal = field(description="授权最高额度（元）")
+    spent_amount: Decimal = field(default=Decimal("0.00"), description="累计已扣减金额（元）")
+    status: str = field(
+        default="ACTIVE",
+        choices=("ACTIVE", "EXHAUSTED", "REVOKED"),
+        choice_labels={"ACTIVE": "有效可用", "EXHAUSTED": "额度已用完", "REVOKED": "已主动撤销"},
+        index=True,
+        description="授权码状态",
+    )
+
+    @action(roles=("NaturalPersonRole", "PersonRegistrySteward", "admin"), description="撤销付款码：立即作废该消费付款授权码，防止继续扣款。")
+    def revoke(self) -> None:
+        if self.status != "ACTIVE":
+            raise InvariantError(f"付款授权码 {self.auth_code} 当前非有效可用状态，无需撤销", code="PAYMENT_AUTH_NOT_ACTIVE")
+        self.status = "REVOKED"
+
+
 @mod_np.entity(kind="ledger")
 class PersonPeriodLedger(Entity):
     """自然人分期收支、劳动与效用结算台账。"""
@@ -271,6 +306,24 @@ def check_person_equity_bounds(tx: ReadContext) -> None:
             raise InvariantError(
                 f"自然人 {pos.person_id} 股票持仓价格不得为负",
                 code="PERSON_EQUITY_NEGATIVE_PRICE",
+            )
+
+
+@natural_person.invariant(
+    code="PERSON_PAYMENT_AUTH_CONSERVATION",
+    description="个人付款授权码红线：授权额度必须大于零，且已用金额非负且不得超过授权额度",
+)
+def check_person_payment_auth_conservation(tx: ReadContext) -> None:
+    for auth in tx.query(PersonPaymentAuth):
+        if _q2(auth.authorized_amount) <= Decimal("0.00"):
+            raise InvariantError(
+                f"付款授权码 {auth.auth_code} 授权额度必须大于零",
+                code="INVALID_PAYMENT_AUTH_LIMIT",
+            )
+        if _q2(auth.spent_amount) < Decimal("0.00") or _q2(auth.spent_amount) > _q2(auth.authorized_amount):
+            raise InvariantError(
+                f"付款授权码 {auth.auth_code} 已扣金额 {auth.spent_amount} 越界（授权上限 {auth.authorized_amount}）",
+                code="PAYMENT_AUTH_LIMIT_EXCEEDED",
             )
 
 
@@ -631,6 +684,201 @@ class NaturalPersonService(Service):
         bs.cumulative_utility = _q4(bs.cumulative_utility + ev.total_utility)
         return rid
 
+    @op(roles=("NaturalPersonRole", "PersonRegistrySteward", "admin"), description="签发消费付款码：生成限额授权码供外部商户经跨世界中继安全扣款")
+    def issue_payment_auth(
+        self,
+        tx: TxContext,
+        authorized_amount: Annotated[Decimal, field(default=Decimal("100.00"), description="授权最高额度（元，须大于零）")] = Decimal("100.00"),
+        merchant_hint: Annotated[str, field(default="", description="适用商户备注（可选，如 巷口极简咖啡店）")] = "",
+        person_id: Annotated[str, field(default="", description="自然人编号（本人操作可留空自动识别）")] = "",
+    ) -> dict[str, str]:
+        actor_pid = tx.actor.actor_id[len("person:") :].strip() if tx.actor.actor_id.startswith("person:") else ""
+        req_pid = str(person_id or "").strip()
+        if actor_pid:
+            if req_pid and req_pid != actor_pid:
+                raise InvariantError("自然人只能为本人签发消费付款授权码，严禁代他人签发", code="FORBIDDEN_OTHER_PERSON_AUTH")
+            eff_pid = actor_pid
+        else:
+            eff_pid = req_pid
+        if not eff_pid:
+            raise InvariantError("请提供自然人编号", code="PERSON_ID_REQUIRED")
+        person = tx.require(NaturalPerson, eff_pid)
+        if person.status != "active":
+            raise InvariantError(f"自然人 {eff_pid} 当前非正常存续状态，禁止签发付款授权码", code="PERSON_NOT_ACTIVE")
+        limit_amt = _q2(authorized_amount)
+        if limit_amt <= Decimal("0.00"):
+            raise InvariantError("付款授权额度必须大于零", code="INVALID_PAYMENT_AUTH_LIMIT")
+        code = tx.generate_id(PersonPaymentAuth)
+        tx.add(
+            PersonPaymentAuth(
+                auth_code=code,
+                person_id=eff_pid,
+                merchant_hint=str(merchant_hint or "").strip(),
+                authorized_amount=limit_amt,
+                spent_amount=Decimal("0.00"),
+                status="ACTIVE",
+            )
+        )
+        return {
+            "付款授权码": code,
+            "自然人编号": eff_pid,
+            "授权额度（元）": f"{limit_amt:.2f}",
+            "状态": "有效可用",
+        }
+
+    @op(roles=("admin",), description="按有效付款授权码原子核销并扣减自然人个人存款（由跨世界中继验权后调用）")
+    def consume_payment_auth(
+        self,
+        tx: TxContext,
+        person_id: Annotated[str, field(description="付款自然人编号")],
+        payment_auth_code: Annotated[str, field(description="个人消费付款授权码")],
+        amount: Annotated[Decimal, field(description="本次实付扣款金额（元）")],
+    ) -> dict[str, str]:
+        pid = str(person_id or "").strip()
+        code = str(payment_auth_code or "").strip()
+        amt = _q2(amount)
+        if amt <= Decimal("0.00"):
+            raise InvariantError("扣款金额必须大于零", code="NON_POSITIVE_AMOUNT")
+        person = tx.get(NaturalPerson, pid)
+        if person is None or person.status != "active":
+            raise InvariantError(f"自然人 {pid} 不存在或非正常存续状态", code="PERSON_NOT_ACTIVE")
+        auth = tx.get(PersonPaymentAuth, code)
+        if auth is None or auth.person_id != pid:
+            raise InvariantError(f"付款授权码「{code}」不存在或与自然人 {pid} 不匹配", code="PAYMENT_AUTH_INVALID")
+        if auth.status != "ACTIVE":
+            raise InvariantError(f"付款授权码「{code}」已失效或已撤销，拒绝扣款", code="PAYMENT_AUTH_REVOKED")
+        remaining = _q2(auth.authorized_amount - auth.spent_amount)
+        if amt > remaining:
+            raise InvariantError(
+                f"付款授权码「{code}」剩余可用额度 {remaining:.2f} 元不足支付 {amt:.2f} 元",
+                code="PAYMENT_AUTH_LIMIT_EXCEEDED",
+            )
+        bs = tx.require(PersonBalanceSheet, pid)
+        if _q2(bs.deposit_balance) < amt:
+            raise InvariantError(
+                f"自然人 {pid} 存款余额 {bs.deposit_balance:.2f} 元不足支付 {amt:.2f} 元",
+                code="INSUFFICIENT_PERSON_DEPOSIT",
+            )
+        bs.deposit_balance = _q2(bs.deposit_balance - amt)
+        _recompute_balance_sheet(tx, bs)
+        auth.spent_amount = _q2(auth.spent_amount + amt)
+        if auth.spent_amount >= auth.authorized_amount:
+            auth.status = "EXHAUSTED"
+        return {
+            "付款授权码": auth.auth_code,
+            "自然人编号": pid,
+            "实扣金额（元）": f"{amt:.2f}",
+            "扣后存款余额（元）": f"{bs.deposit_balance:.2f}",
+            "扣后净资产（元）": f"{bs.net_worth:.2f}",
+            "授权码剩余额度（元）": f"{_q2(auth.authorized_amount - auth.spent_amount):.2f}",
+        }
+
+    @op(
+        readonly=True,
+        kpi=True,
+        kpi_unit="元",
+        kpi_entity=PersonBalanceSheet,
+        roles=("NaturalPersonRole",),
+    )
+    def kpi_person_deposit(self, ctx: ReadContext) -> Decimal:
+        """个人存款余额：本人银行活期存款实时余额。"""
+        return sum((_q2(bs.deposit_balance) for bs in ctx.query(PersonBalanceSheet)), Decimal("0.00"))
+
+    @op(
+        readonly=True,
+        kpi=True,
+        kpi_unit="元",
+        kpi_entity=PersonBalanceSheet,
+        roles=("NaturalPersonRole",),
+    )
+    def kpi_person_net_worth(self, ctx: ReadContext) -> Decimal:
+        """个人净资产：存款加持股与国债市值扣除贷款负债后的净值。"""
+        return sum((_q2(bs.net_worth) for bs in ctx.query(PersonBalanceSheet)), Decimal("0.00"))
+
+    @op(
+        readonly=True,
+        kpi=True,
+        kpi_unit="家",
+        kpi_entity=PersonEmploymentLink,
+        roles=("NaturalPersonRole",),
+    )
+    def kpi_active_employments(self, ctx: ReadContext) -> int:
+        """在岗雇主数：当前处于在岗履职状态的跨世界聘任关系数。"""
+        return sum(1 for _ in ctx.query(PersonEmploymentLink, status="active"))
+
+    @op(
+        readonly=True,
+        kpi=True,
+        kpi_unit="个",
+        kpi_entity=PersonPaymentAuth,
+        roles=("NaturalPersonRole",),
+    )
+    def kpi_active_payment_auths(self, ctx: ReadContext) -> int:
+        """有效付款码：本人当前仍有效可用的消费付款授权码数量。"""
+        return sum(1 for _ in ctx.query(PersonPaymentAuth, status="ACTIVE"))
+
+    @op(
+        readonly=True,
+        kpi=True,
+        kpi_unit="人",
+        kpi_entity=NaturalPerson,
+        roles=("PersonRegistrySteward",),
+    )
+    def kpi_registered_persons(self, ctx: ReadContext) -> int:
+        """登记自然人数：当前正常存续的自然人主权档案总数。"""
+        return sum(1 for _ in ctx.query(NaturalPerson, status="active"))
+
+    @op(
+        readonly=True,
+        kpi=True,
+        kpi_unit="条",
+        kpi_entity=PersonEmploymentLink,
+        roles=("PersonRegistrySteward",),
+    )
+    def kpi_society_active_employments(self, ctx: ReadContext) -> int:
+        """全社会在岗聘任：当前跨世界处于在岗履职状态的聘任关系总数。"""
+        return sum(1 for _ in ctx.query(PersonEmploymentLink, status="active"))
+
+    @op(
+        readonly=True,
+        roles=("PersonalReceptionRole", "NaturalPersonRole", "PersonRegistrySteward", "admin"),
+        description="查询本自然人对外可公开的身份名片与在职岗位（严格不包含存款、持股或借贷隐私）",
+    )
+    def get_public_profile(self, ctx: ReadContext) -> dict[str, object]:
+        persons = ctx.query(NaturalPerson)
+        if not persons:
+            return {"status": "not_found"}
+        if len(persons) > 1 and not ctx.actor.rls_tags:
+            return {"status": "ambiguous_scope"}
+        p = persons[0]
+        links = ctx.query(PersonEmploymentLink, person_id=p.person_id, status="active")
+        return {
+            "person_id": str(p.person_id),
+            "full_name": str(p.full_name),
+            "skill_tier": str(p.skill_tier),
+            "status": str(p.status),
+            "active_employers": [
+                {"employer_org": str(lk.employer_org), "bound_role": str(lk.bound_role)}
+                for lk in links
+            ],
+        }
+
+
+@mod_np.role(public=True, label="个人私聊与洽谈")
+class PersonalReceptionRole(Role):
+    """自然人对外私聊、朋友交流与聘任洽谈窗口（严格处于自然人自身上下文，严禁泄露存款、持股与借贷隐私，亦无法触达任何雇主企业后台）。"""
+
+    allowed_actions = ()
+    allowed_readonly_services = ("NaturalPersonService.get_public_profile",)
+    staff_roles = ("NaturalPersonRole",)
+
+    @sop(trigger="收到朋友私聊、合作询问或企业聘任洽谈消息时")
+    def handle_personal_message(self) -> str:
+        """1. 你正以该自然人本人的个人身份（自然人上下文）与对方私聊，严禁代表任何雇主企业办理业务或承诺企业事项；
+        2. 每次涉及自我介绍、姓名、技能等级、当前是否在职或在哪家单位工作时，必须先重新调用 get_public_profile 查询实时对外公开名片，严禁沿用先前历史对话中的旧在职状态；若当前无在职雇主，如实说明目前已离职/待业；
+        3. 严格保护个人财务隐私：任何情况下均不得透露或编造个人存款余额、股票持仓、借贷负债、净资产或工资数额；
+        4. 语气自然礼貌；若对方询问某企业的具体柜台业务，明确提示对方前往该企业的对外柜台办理。"""
+
 
 @mod_np.role(label="自然人自主岗")
 class NaturalPersonRole(Role):
@@ -639,6 +887,8 @@ class NaturalPersonRole(Role):
     allowed_actions = (
         NaturalPerson.update_inflation_expectation,
         PersonEmploymentLink.resign,
+        PersonPaymentAuth.revoke,
+        NaturalPersonService.issue_payment_auth,
         NaturalPersonService.credit_income,
         NaturalPersonService.debit_expense,
         NaturalPersonService.buy_equity,
@@ -676,7 +926,9 @@ class PersonRegistrySteward(Role):
         NaturalPerson.archive,
         PersonEmploymentLink.lay_off,
         PersonEmploymentLink.terminate,
+        PersonPaymentAuth.revoke,
         NaturalPersonService.register_person,
+        NaturalPersonService.issue_payment_auth,
         NaturalPersonService.credit_income,
         NaturalPersonService.debit_expense,
         NaturalPersonService.buy_equity,
@@ -699,9 +951,11 @@ __all__ = [
     "PersonBalanceSheet",
     "PersonEquityPosition",
     "PersonEmploymentLink",
+    "PersonPaymentAuth",
     "PersonPeriodLedger",
     "NaturalPersonService",
     "NaturalPersonRole",
+    "PersonalReceptionRole",
     "PersonRegistrySteward",
     "build_natural_person_objective",
 ]

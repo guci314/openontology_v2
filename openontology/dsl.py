@@ -24,7 +24,7 @@ import re
 import sys
 import textwrap
 import typing
-from dataclasses import dataclass, field as _dc_field
+from dataclasses import dataclass, field as _dc_field, replace as _dc_replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import (
@@ -57,6 +57,7 @@ from .stereotypes import (
     infer_entity_kind,
     master_alignment_strategy,
     normalize_entity_stereotype,
+    validate_kpi_op as _validate_kpi_op,
 )
 
 _UNSET = object()
@@ -1085,6 +1086,9 @@ class ServiceMethodSpec:
     idempotency_field: str | None = None
     requires_confirm: bool = False
     ui_hidden: bool = False
+    kpi: bool = False
+    kpi_unit: str = ""
+    kpi_entity: str = ""
 
     @property
     def full_name(self) -> str:
@@ -1178,6 +1182,9 @@ def op(
     description: str = "",
     requires_confirm: bool = False,
     ui_hidden: bool = False,
+    kpi: bool = False,
+    kpi_unit: str = "",
+    kpi_entity: Any = None,
 ) -> Any:
     """Declare a deterministic operation on a ``Service`` or ``ServiceInterface``."""
 
@@ -1192,6 +1199,9 @@ def op(
                 "description": description,
                 "requires_confirm": bool(requires_confirm),
                 "ui_hidden": bool(ui_hidden),
+                "kpi": bool(kpi),
+                "kpi_unit": str(kpi_unit or "").strip(),
+                "kpi_entity": kpi_entity,
             },
         )
         if is_ro:
@@ -1676,6 +1686,15 @@ class Service:
                             f"which is not among its parameters {sorted(in_model.model_fields)}",
                             code="INVALID_WEBHOOK_IDEMPOTENCY_FIELD",
                         )
+                is_kpi, kpi_unit_norm, kpi_entity_norm = _validate_kpi_op(
+                    owner_name=cls.__name__,
+                    op_name=attr_name,
+                    is_kpi=bool(op_meta.get("kpi", False)),
+                    is_readonly=is_ro,
+                    params_model=in_model,
+                    kpi_unit=str(op_meta.get("kpi_unit") or ""),
+                    kpi_entity=op_meta.get("kpi_entity"),
+                )
                 ret_ann = inspect.signature(raw_val).return_annotation
                 out_type = Any if ret_ann is inspect.Signature.empty else _eval_annotation(ret_ann, eval_ns)
                 ops[attr_name] = ServiceMethodSpec(
@@ -1694,6 +1713,9 @@ class Service:
                     idempotency_field=idem_field,
                     requires_confirm=bool(op_meta.get("requires_confirm", False)),
                     ui_hidden=bool(op_meta.get("ui_hidden", False)),
+                    kpi=is_kpi,
+                    kpi_unit=kpi_unit_norm,
+                    kpi_entity=kpi_entity_norm,
                 )
                 op_raw_params[attr_name] = raw_p_map
                 op_raw_returns[attr_name] = out_type
@@ -1738,31 +1760,13 @@ class Service:
         # those contracts are externally exposed (`public=True`). Private internal @ops on the
         # same Service remain strictly internal (`public=False`) and cannot leak to OpenAPI/Gateway.
         if is_public:
-            updated_ops: dict[str, ServiceMethodSpec] = {}
-            for op_name, ospec in ops.items():
-                op_is_pub = (
-                    (op_name in contract_op_names or ospec.is_webhook)
-                    if contract_bases
-                    else True
+            ops = {
+                op_name: _dc_replace(
+                    ospec,
+                    public=(op_name in contract_op_names or ospec.is_webhook) if contract_bases else True,
                 )
-                updated_ops[op_name] = ServiceMethodSpec(
-                    name=ospec.name,
-                    service_name=ospec.service_name,
-                    fn=ospec.fn,
-                    readonly=ospec.readonly,
-                    roles=ospec.roles,
-                    description=ospec.description,
-                    params_model=ospec.params_model,
-                    return_type=ospec.return_type,
-                    ctx_param_name=ospec.ctx_param_name,
-                    injects_actor=ospec.injects_actor,
-                    public=op_is_pub,
-                    is_webhook=ospec.is_webhook,
-                    idempotency_field=ospec.idempotency_field,
-                    requires_confirm=ospec.requires_confirm,
-                    ui_hidden=ospec.ui_hidden,
-                )
-            ops = updated_ops
+                for op_name, ospec in ops.items()
+            }
 
         # Gate 6: Public operations cannot expose internal Entity or Ref[T] in params or return types
         if is_public:
@@ -2066,6 +2070,13 @@ class ServiceInterface:
                     continue
                 op_meta = getattr(raw_val, "__oo_op_meta__", None) or {}
                 is_ro = bool(op_meta.get("readonly", False) or getattr(raw_val, "__oo_readonly__", False))
+                _validate_kpi_op(
+                    owner_name=cls.__name__,
+                    op_name=attr_name,
+                    is_kpi=bool(op_meta.get("kpi", False)),
+                    is_readonly=is_ro,
+                    is_external_interface=True,
+                )
                 in_model, _, _, _ = _compile_params_model(
                     raw_val,
                     model_name=f"{cls.__name__}_{attr_name}_Input",
@@ -4012,6 +4023,9 @@ class Ontology:
         if op_spec.roles:
             if role in op_spec.roles:
                 return True
+            if role == "__public__" and svc_spec.public and op_spec.public:
+                if any(r in self.public_roles for r in op_spec.roles):
+                    return True
             if role_spec is not None and op_spec.full_name in role_spec.allowed_actions:
                 return True
             return False
@@ -4041,9 +4055,11 @@ class Ontology:
             return True
         if role_spec is not None and spec.name in role_spec.allowed_actions:
             return True
-        # Public Service @op(roles=()) is explicitly exposed to external/public callers (excluding @webhook)
-        if not spec.roles and svc_spec is not None and svc_spec.public and op_spec is not None and op_spec.public:
-            return True
+        # Public Service @op(roles=()) is explicitly exposed to external/public callers (excluding @webhook);
+        # also allow anonymous '__public__' on public Service @ops whose roles list names a declared public Role.
+        if svc_spec is not None and svc_spec.public and op_spec is not None and op_spec.public:
+            if not spec.roles or (role == "__public__" and any(r in self.public_roles for r in spec.roles)):
+                return True
         # Built-in WorkItem lifecycle actions are strictly scoped by to_target/from_role in engine.execute()
         if (
             not spec.roles

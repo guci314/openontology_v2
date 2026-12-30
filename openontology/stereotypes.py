@@ -20,6 +20,8 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, Sequence
 
+from .errors import GovernanceViolationError
+
 if TYPE_CHECKING:
     from .dsl import Entity, Ontology
 
@@ -258,3 +260,45 @@ def validate_satisfies_relations(onto: "Ontology") -> tuple[list[dict[str, str]]
                     }
                 )
     return violations, warnings
+
+
+def validate_kpi_op(
+    *,
+    owner_name: str,
+    op_name: str,
+    is_kpi: bool,
+    is_readonly: bool,
+    params_model: Any = None,
+    kpi_unit: str = "",
+    kpi_entity: Any = None,
+    is_external_interface: bool = False,
+) -> tuple[bool, str, str]:
+    """Enforce compile-time hard gates for ``@op(readonly=True, kpi=True)`` derived KPI operations."""
+    if not is_kpi:
+        return False, "", ""
+    if is_external_interface:
+        raise GovernanceViolationError(
+            f"External ServiceInterface {owner_name}.{op_name} cannot declare kpi=True "
+            "(homepage KPI refresh must never trigger external RPC)",
+            code="KPI_FORBIDDEN_ON_EXTERNAL_INTERFACE",
+        )
+    if not is_readonly:
+        raise GovernanceViolationError(
+            f"KPI operation {owner_name}.{op_name} must declare readonly=True",
+            code="KPI_MUST_BE_READONLY",
+        )
+    if params_model is not None:
+        req_params = [pname for pname, finfo in params_model.model_fields.items() if finfo.is_required()]
+        if req_params:
+            raise GovernanceViolationError(
+                f"KPI operation {owner_name}.{op_name} must take zero required parameters "
+                f"(besides self and ReadContext), got {req_params}",
+                code="KPI_MUST_BE_ZERO_ARG",
+            )
+    if kpi_entity is None:
+        norm_ent = ""
+    elif isinstance(kpi_entity, type):
+        norm_ent = kpi_entity.__name__
+    else:
+        norm_ent = str(kpi_entity).strip()
+    return True, str(kpi_unit or "").strip(), norm_ent

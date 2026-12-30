@@ -285,8 +285,8 @@ def test_cross_world_workbench_full_v2_lifecycle_in_transit_crl_and_paired_sandb
             "open_session",
             {
                 "runtime_module": "examples.person_clockin_demo.runtime.clockin_demo_runtime",
-                "role": "BaristaRole",
-                "actor_id": "human:barista_default",
+                "role": "StoreManagerRole",
+                "actor_id": "human:manager_default",
                 "mode": "live",
                 "db_path": str(cafe_db),
             },
@@ -443,7 +443,16 @@ def test_cross_world_workbench_full_v2_lifecycle_in_transit_crl_and_paired_sandb
         assert {"inward", "requires"}.issubset(bind_dirs), cafe_binds["data"]["bindings"]
         assert all(b.get("direction") in ("inward", "requires") and b.get("slot_label") for b in cafe_binds["data"]["bindings"])
 
-        # 6. Zhang San brews oat latte (35.00) in Cafe under person:P-ZHANG -> Cafe cash 1035.00
+        # 6. Zhang San clocks in & brews oat latte (35.00) in Cafe under person:P-ZHANG -> Cafe cash 1035.00
+        clock_in_res = srv.call_tool(
+            "invoke_action",
+            {
+                "session_id": sid_z_cafe,
+                "action": "CafeCounterService.clock_in",
+                "params": {"register_id": reg_id, "assignment_id": asgn_z},
+            },
+        )
+        assert clock_in_res["ok"] is True, clock_in_res
         ord_res = srv.call_tool(
             "invoke_action",
             {
@@ -569,8 +578,8 @@ def test_cross_world_workbench_full_v2_lifecycle_in_transit_crl_and_paired_sandb
             "open_session",
             {
                 "runtime_module": "examples.person_clockin_demo.runtime.clockin_demo_runtime",
-                "role": "BaristaRole",
-                "actor_id": "human:barista_default",
+                "role": "StoreManagerRole",
+                "actor_id": "human:manager_default",
                 "mode": "sandbox",
                 "db_path": str(cafe_db),
             },
@@ -694,8 +703,8 @@ def test_cross_world_workbench_full_v2_lifecycle_in_transit_crl_and_paired_sandb
             "open_session",
             {
                 "runtime_module": "examples.person_clockin_demo.runtime.clockin_demo_runtime",
-                "role": "BaristaRole",
-                "actor_id": "human:barista_default",
+                "role": "StoreManagerRole",
+                "actor_id": "human:manager_default",
                 "mode": "sandbox",
                 "federated_sandbox": True,
                 "sandbox_peer_session_id": sid_sb_np,

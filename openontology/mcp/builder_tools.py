@@ -715,7 +715,7 @@ def check_pim_gates(
 
         # Gate 7: Governance Integrity (dangling Role.allowed_actions, Role.can_delegate_to, Action.roles advisory)
         valid_targets = set(onto.roles.keys()) | set(onto.agent_interfaces.keys()) | set(onto.service_interfaces.keys())
-        valid_action_actors = valid_targets | {"admin", "__public__", "ClockDaemon"}
+        valid_action_actors = valid_targets | {"admin", "__public__", "ClockDaemon", "system"}
         for rname, rspec in onto.roles.items():
             for act_ref in rspec.allowed_actions:
                 if act_ref not in onto.actions:

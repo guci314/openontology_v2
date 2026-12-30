@@ -297,6 +297,12 @@ class WorldOpsParams(BaseModel):
         "list_ontology_registry",
         "instantiate_world",
         "open_society_world",
+        "delete_society_world",
+        "counter_open_thread",
+        "counter_send_message",
+        "counter_list_threads",
+        "counter_reply",
+        "counter_set_mode",
         "reset_sandbox",
         "reload",
         "close",
@@ -333,6 +339,13 @@ class WorldOpsParams(BaseModel):
     category: Literal["individual", "enterprise", "institution", "general"] | None = Field(default=None, description="Subject category filter or tag for registry/instantiation")
     query: str | None = Field(default=None, description="Optional search query for op='list_ontology_registry'")
     role: str | None = Field(default=None, description="Optional target Role name for op='open_society_world'")
+    surface: Literal["role", "public"] | None = Field(default=None, description="Optional target surface ('role' or 'public') for op='open_society_world'")
+    public_role: str | None = Field(default=None, description="Target public Role name (AgentInterface) for counter_* ops")
+    thread_id: str | None = Field(default=None, description="Target CounterThread ID for counter_send_message/counter_reply/counter_list_threads")
+    message: str | None = Field(default=None, description="Natural-language message body for counter_send_message/counter_reply")
+    caller_world_uri: str | None = Field(default=None, description="Caller WorldInstance URI for counter_open_thread/counter_send_message/counter_list_threads")
+    caller_display_name: str | None = Field(default=None, description="Caller display name for counter_open_thread")
+    handler_mode: Literal["ai", "human"] | None = Field(default=None, description="Counter handler mode ('ai' or 'human') for counter_set_mode")
     ui_initiated: bool = Field(default=False, description="Internal UI origin flag")
 
 
@@ -364,6 +377,20 @@ class EmptyParams(BaseModel):
 
 
 # -- Session Worker Supervisor ---------------------------------------------
+def _extract_role_dashboard_meta(card: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(card, Mapping) or card.get("card_type") != "role":
+        return None
+    p = card.get("payload")
+    if not isinstance(p, Mapping) or not isinstance(p.get("dashboard"), Mapping):
+        return None
+    role_obj = p.get("role") if isinstance(p.get("role"), Mapping) else {}
+    return {
+        "dashboard": dict(p["dashboard"]),
+        "sops": list(role_obj.get("sops") or []),
+        "managed_public_roles": list(role_obj.get("managed_public_roles") or []),
+    }
+
+
 @dataclass
 class _SessionRecord:
     session_id: str
@@ -377,6 +404,7 @@ class _SessionRecord:
     display_name: str = ""
     role_label: str = ""
     last_card: dict[str, Any] | None = None
+    last_role_meta: dict[str, Any] | None = None
     focus_seq: int = 0
     focus_card_id: str = ""
     world_id: str = "live"
@@ -443,6 +471,7 @@ class M0SessionManager:
         self._last_agent_focus_seq: int = 0
         self._last_ui_focus_sid: str | None = None
         self._last_ui_focus_seq: int = 0
+        self._counter_workers: dict[str, tuple[subprocess.Popen[bytes], bytearray]] = {}
         if self._store_path is not None:
             atexit.register(self.detach_all)
         else:
@@ -623,6 +652,7 @@ class M0SessionManager:
         )
         init_cfg["world_id"] = eff_world_id
         owns_sb = bool(entry.get("owns_sandbox_dir", init_cfg.get("mode") == "sandbox"))
+        init_role_meta = _extract_role_dashboard_meta(card) if isinstance(card, dict) else None
         rec = _SessionRecord(
             session_id=session_id,
             init_cfg=init_cfg,
@@ -635,6 +665,7 @@ class M0SessionManager:
             display_name=disp_name,
             role_label=role_lbl,
             last_card=card if isinstance(card, dict) else None,
+            last_role_meta=init_role_meta,
             focus_seq=int(entry.get("focus_seq") or 0),
             focus_card_id=str(entry.get("focus_card_id") or ""),
             world_id=eff_world_id,
@@ -862,11 +893,11 @@ class M0SessionManager:
             code = str(resp.get("error") or "M0_ERROR")
             msg = str(resp.get("message") or "M0 worker error")
             err: OpenOntologyError
-            if code in ("PERMISSION_DENIED", "ADMIN_ROLE_FORBIDDEN", "UNMASKED_FORBIDDEN", "LIVE_CLOCK_ADVANCE_FORBIDDEN", "ACTOR_LOCKED_MISMATCH", "RLS_WRITE_FORBIDDEN", "WILDCARD_RLS_FORBIDDEN", "WEBHOOK_DIRECT_INVOKE_FORBIDDEN", "PUBLIC_SURFACE_ENTITY_FORBIDDEN", "PUBLIC_SURFACE_WORKITEM_FORBIDDEN", "MAILBOX_SURFACE_ONTOLOGY_FORBIDDEN", "MAILBOX_COUNTERPARTY_SANDBOX_ONLY", "WORK_ITEM_ASSIGNED_TO_OTHER", "WORK_ITEM_CLAIMED_BY_OTHER", "ACTOR_DISABLED", "ACTOR_ROLE_MISMATCH", "ACTOR_NOT_REGISTERED", "ACTOR_RLS_MISMATCH", "BINDING_REVOKED", "IAM_ADMIN_REQUIRED", "REVOCATION_UNAUTHORIZED"):
+            if code in ("PERMISSION_DENIED", "ADMIN_ROLE_FORBIDDEN", "UNMASKED_FORBIDDEN", "LIVE_CLOCK_ADVANCE_FORBIDDEN", "ACTOR_LOCKED_MISMATCH", "RLS_WRITE_FORBIDDEN", "WILDCARD_RLS_FORBIDDEN", "WEBHOOK_DIRECT_INVOKE_FORBIDDEN", "PUBLIC_SURFACE_ENTITY_FORBIDDEN", "PUBLIC_SURFACE_WORKITEM_FORBIDDEN", "MAILBOX_SURFACE_ONTOLOGY_FORBIDDEN", "MAILBOX_COUNTERPARTY_SANDBOX_ONLY", "WORK_ITEM_ASSIGNED_TO_OTHER", "WORK_ITEM_CLAIMED_BY_OTHER", "ACTOR_DISABLED", "ACTOR_ROLE_MISMATCH", "ACTOR_NOT_REGISTERED", "ACTOR_RLS_MISMATCH", "BINDING_REVOKED", "IAM_ADMIN_REQUIRED", "REVOCATION_UNAUTHORIZED", "COUNTER_STAFF_FORBIDDEN", "COUNTER_RLS_FORBIDDEN", "COUNTER_CALLER_MISMATCH"):
                 err = PermissionDeniedError(msg, code=code)
-            elif code in ("NOT_FOUND", "UNKNOWN_ROLE", "UNKNOWN_ENTITY", "UNKNOWN_SERVICE", "UNKNOWN_OPERATION", "UNBOUND_SERVICE", "UNKNOWN_AGENT_INTERFACE", "UNKNOWN_ACTOR_TARGET", "ACTOR_NOT_FOUND"):
+            elif code in ("NOT_FOUND", "UNKNOWN_ROLE", "UNKNOWN_ENTITY", "UNKNOWN_SERVICE", "UNKNOWN_OPERATION", "UNBOUND_SERVICE", "UNKNOWN_AGENT_INTERFACE", "UNKNOWN_ACTOR_TARGET", "ACTOR_NOT_FOUND", "COUNTER_THREAD_NOT_FOUND", "UNKNOWN_PUBLIC_ROLE"):
                 err = NotFoundError(msg, code=code)
-            elif code in ("GOVERNANCE_VIOLATION", "SCHEMA_DRIFT_DETECTED", "PERSISTENCE_NOT_SUPPORTED", "PARAMS_HASH_MISMATCH", "STATE_DRIFT_SINCE_DRY_RUN", "PUBLIC_BOUNDARY_REQUIRED", "WEBHOOK_PUBLIC_SURFACE_FORBIDDEN", "UNKNOWN_RLS_TAG_KEY", "NO_PUBLIC_SURFACE", "ACTOR_ALREADY_EXISTS", "AMBIGUOUS_ACTOR_NAME", "ACTOR_TARGET_KIND_MISMATCH", "ACTOR_COUNTERPARTY_FORBIDDEN"):
+            elif code in ("GOVERNANCE_VIOLATION", "SCHEMA_DRIFT_DETECTED", "PERSISTENCE_NOT_SUPPORTED", "PARAMS_HASH_MISMATCH", "STATE_DRIFT_SINCE_DRY_RUN", "PUBLIC_BOUNDARY_REQUIRED", "WEBHOOK_PUBLIC_SURFACE_FORBIDDEN", "UNKNOWN_RLS_TAG_KEY", "NO_PUBLIC_SURFACE", "ACTOR_ALREADY_EXISTS", "AMBIGUOUS_ACTOR_NAME", "ACTOR_TARGET_KIND_MISMATCH", "ACTOR_COUNTERPARTY_FORBIDDEN", "EMPTY_COUNTER_MESSAGE", "COUNTER_THREAD_CLOSED", "INVALID_HANDLER_MODE"):
                 err = GovernanceViolationError(msg, code=code)
             else:
                 err = OpenOntologyError(msg, code=code)
@@ -1285,6 +1316,7 @@ class M0SessionManager:
             display_name=disp_name,
             role_label=role_lbl,
             last_card=card if isinstance(card, dict) else None,
+            last_role_meta=_extract_role_dashboard_meta(card) if isinstance(card, dict) else None,
             focus_seq=self._focus_seq,
             focus_card_id=str(card.get("card_id") or "") if isinstance(card, dict) else "",
             world_id=world_id,
@@ -1596,6 +1628,9 @@ class M0SessionManager:
     def _record_focus(self, rec: _SessionRecord, card: dict[str, Any], *, from_ui: bool = False) -> int:
         self._focus_seq += 1
         rec.last_card = card
+        rm = _extract_role_dashboard_meta(card)
+        if rm is not None:
+            rec.last_role_meta = rm
         rec.focus_seq = self._focus_seq
         rec.focus_card_id = str(card.get("card_id") or "")
         self._last_focused_session_id = rec.session_id
@@ -1626,6 +1661,19 @@ class M0SessionManager:
             raise
         if isinstance(result, dict) and isinstance(result.get("card"), dict):
             result["focus_seq"] = self._record_focus(rec, result["card"], from_ui=ui_initiated)
+            if (
+                cmd in ("invoke_action", "work_items")
+                and rec.init_cfg.get("surface", "role") == "role"
+                and result["card"].get("card_type") != "role"
+            ):
+                try:
+                    hb = self._rpc(rec.proc, rec.read_buf, "get_role_handbook", {})
+                    rm = _extract_role_dashboard_meta(hb.get("card") if isinstance(hb, dict) else None)
+                    if rm is not None:
+                        rec.last_role_meta = rm
+                        result["role_dashboard_meta"] = rm
+                except Exception:
+                    pass
         return result
 
     def reload_session(self, session_id: str) -> dict[str, Any]:
@@ -1808,6 +1856,173 @@ class M0SessionManager:
             "sessions": self.list_sessions(),
         }
 
+    def delete_society_world(
+        self,
+        *,
+        instance_id: str,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Close all live sessions/workers attached to ``instance_id`` and permanently delete the society world."""
+        self._require_society_allowed()
+        clean_id = str(instance_id or "").strip()
+        if not clean_id:
+            raise NotFoundError("instance_id 不能为空", code="SOCIETY_WORLD_NOT_FOUND")
+        rec = self.society.get_world(clean_id)
+        if rec is None:
+            raise NotFoundError(
+                f"虚拟社会中不存在编号为 {clean_id!r} 的世界实例",
+                code="SOCIETY_WORLD_NOT_FOUND",
+            )
+        target_db = ""
+        if rec.db_path and ":memory:" not in rec.db_path:
+            raw_db = rec.db_path[len("sqlite:///") :] if rec.db_path.startswith("sqlite:///") else rec.db_path
+            try:
+                target_db = str(Path(raw_db).expanduser().resolve())
+            except Exception:
+                target_db = raw_db
+        target_world_dir = (self.society.worlds_dir / rec.instance_id).resolve()
+
+        def _path_matches_target(raw_p: str) -> bool:
+            if not raw_p or ":memory:" in raw_p:
+                return False
+            c_p = raw_p[len("sqlite:///") :] if raw_p.startswith("sqlite:///") else raw_p
+            try:
+                resolved = Path(c_p).expanduser().resolve()
+            except Exception:
+                return bool(target_db and c_p == target_db)
+            if target_db and str(resolved) == target_db:
+                return True
+            try:
+                return resolved.is_relative_to(target_world_dir)
+            except Exception:
+                return False
+
+        # 1. Close every active M0 worker session bound to this world before touching disk
+        closed_sessions: list[str] = []
+        for sid, srec in list(self._sessions.items()):
+            cfg = srec.init_cfg
+            if (
+                str(cfg.get("instance_id") or "") == rec.instance_id
+                or str(cfg.get("world_uri") or "") == rec.world_uri
+                or srec.world_id == f"live:{rec.instance_id}"
+                or _path_matches_target(str(cfg.get("db_path") or ""))
+                or _path_matches_target(str(cfg.get("db_url") or ""))
+            ):
+                self.close_session(sid)
+                closed_sessions.append(sid)
+
+        # 2. Terminate any counter-chat public workers pointing at this world's DB
+        for wkey in list(self._counter_workers.keys()):
+            db_part = wkey.split("::", 1)[1] if "::" in wkey else ""
+            if _path_matches_target(db_part):
+                pair = self._counter_workers.pop(wkey, None)
+                if pair is not None:
+                    self._terminate_proc(pair[0])
+
+        # 3. Perform zero-gap CRL revocation + relay_worlds cleanup + safe directory deletion
+        deleted = self.society.delete_world(
+            rec.instance_id,
+            reason=str(reason or "").strip() or "主动注销世界实例",
+        )
+        return {
+            "deleted": deleted,
+            "closed_sessions": closed_sessions,
+            "society": self.society.overview(include_paths=False),
+            "sessions": self.list_sessions(),
+        }
+
+    def _resolve_society_target(
+        self,
+        *,
+        instance_id: str = "",
+        world_uri: str = "",
+    ) -> dict[str, Any]:
+        eff_inst_id = str(instance_id or "").strip()
+        eff_uri = str(world_uri or "").strip()
+        rec = self.society.get_world(eff_inst_id) if eff_inst_id else None
+        if rec is None and eff_uri:
+            ov_paths = self.society.overview(include_paths=True)
+            for w in ov_paths.get("enterprises", []) + ov_paths.get("institutions", []) + ov_paths.get("individual_hosts", []):
+                if w.get("world_uri") == eff_uri and w.get("instance_id"):
+                    rec = self.society.get_world(str(w["instance_id"]))
+                    break
+
+        if rec is not None:
+            return {
+                "runtime_module": rec.runtime_module,
+                "db_path": rec.db_path,
+                "host_instance_id": rec.instance_id,
+                "host_world_uri": rec.world_uri,
+                "host_display_name": rec.display_name,
+                "target_world_uri": rec.world_uri,
+                "target_display_name": rec.display_name,
+                "target_subject_id": "",
+                "default_role": rec.default_role,
+                "default_actor_id": rec.default_actor_id,
+                "public_roles": list(rec.public_roles),
+                "is_pooled_subject": False,
+            }
+
+        rw = next(
+            (w for w in self.society.relay.list_worlds() if eff_uri and w.get("world_uri") == eff_uri),
+            None,
+        )
+        if rw is None:
+            raise NotFoundError(
+                f"虚拟社会中未找到世界实例（instance_id={instance_id!r}, world_uri={world_uri!r}）",
+                code="SOCIETY_WORLD_NOT_FOUND",
+            )
+        rt_mod = str(rw.get("runtime_module") or "")
+        raw_db = str(rw.get("db_path") or "")
+        db_p = raw_db[len("sqlite:///") :] if raw_db.startswith("sqlite:///") else raw_db
+        prov = rw.get("provides") if isinstance(rw.get("provides"), dict) else {}
+        is_pooled_subject = isinstance(prov.get("public_profile"), dict)
+        host_uri = str(rw.get("world_uri") or "")
+        host_inst_id = str(rw.get("instance_id") or "")
+        host_disp = str(rw.get("display_name") or host_inst_id)
+        target_subj = ""
+        if is_pooled_subject:
+            target_subj = str(rw.get("instance_id") or "")
+            host_rec = None
+            if db_p and ":memory:" not in db_p:
+                canon_db = str(Path(db_p).expanduser().resolve())
+                mf_worlds = self.society._load_manifest().get("worlds") or {}
+                for raw_w in mf_worlds.values():
+                    if isinstance(raw_w, dict) and raw_w.get("db_path"):
+                        try:
+                            if str(Path(str(raw_w["db_path"])).expanduser().resolve()) == canon_db:
+                                host_rec = self.society.get_world(str(raw_w["instance_id"]))
+                                break
+                        except Exception:
+                            pass
+            if host_rec is not None:
+                host_uri = host_rec.world_uri
+                host_inst_id = host_rec.instance_id
+                host_disp = host_rec.display_name
+            else:
+                host_uri = ""
+                host_inst_id = ""
+                host_disp = ""
+        def_role = ""
+        if prov.get("subject_role"):
+            def_role = str(prov["subject_role"])
+        elif isinstance(prov.get("roles"), list) and prov["roles"]:
+            def_role = str(prov["roles"][0])
+        return {
+            "runtime_module": rt_mod,
+            "db_path": db_p,
+            "host_instance_id": host_inst_id,
+            "host_world_uri": host_uri,
+            "host_display_name": host_disp,
+            "target_world_uri": str(rw.get("world_uri") or ""),
+            "target_display_name": str(rw.get("display_name") or host_disp or rw.get("world_uri") or ""),
+            "target_subject_id": target_subj,
+            "default_role": def_role,
+            "default_actor_id": str(prov.get("subject_actor_id") or ""),
+            "public_roles": [p for p in (prov.get("public_roles") or ()) if isinstance(p, dict) and p.get("name")],
+            "is_pooled_subject": is_pooled_subject,
+        }
+
     def open_society_world(
         self,
         *,
@@ -1815,86 +2030,25 @@ class M0SessionManager:
         world_uri: str = "",
         role: str | None = None,
         actor_id: str | None = None,
+        surface: Literal["role", "public"] | None = None,
         ui_initiated: bool = False,
     ) -> dict[str, Any]:
         self._require_society_allowed()
-        rt_mod = ""
-        db_p = ""
-        eff_role = str(role or "").strip()
-        eff_actor = str(actor_id or "").strip() or None
-        eff_inst_id = str(instance_id or "").strip()
-        eff_disp = ""
-        eff_uri = str(world_uri or "").strip()
-
-        rec = self.society.get_world(eff_inst_id) if eff_inst_id else None
-        if rec is None and eff_uri:
-            for w in self.society.overview(include_paths=True).get("enterprises", []) + self.society.overview(include_paths=True).get("institutions", []) + self.society.overview(include_paths=True).get("individual_hosts", []):
-                if w.get("world_uri") == eff_uri and w.get("instance_id"):
-                    rec = self.society.get_world(str(w["instance_id"]))
-                    break
-
-        if rec is not None:
-            rt_mod = rec.runtime_module
-            db_p = rec.db_path
-            eff_inst_id = rec.instance_id
-            eff_disp = rec.display_name
-            eff_uri = rec.world_uri
-            if not eff_role:
-                eff_role = rec.default_role
-            if not eff_actor and rec.default_actor_id and eff_role == rec.default_role:
-                eff_actor = rec.default_actor_id
-        else:
-            # Resolve pooled individual or relay-registered world by world_uri
-            rw = next(
-                (w for w in self.society.relay.list_worlds() if eff_uri and w.get("world_uri") == eff_uri),
-                None,
-            )
-            if rw is None:
-                raise NotFoundError(
-                    f"虚拟社会中未找到世界实例（instance_id={instance_id!r}, world_uri={world_uri!r}）",
-                    code="SOCIETY_WORLD_NOT_FOUND",
-                )
-            rt_mod = str(rw.get("runtime_module") or "")
-            raw_db = str(rw.get("db_path") or "")
-            db_p = raw_db[len("sqlite:///") :] if raw_db.startswith("sqlite:///") else raw_db
-            prov = rw.get("provides") if isinstance(rw.get("provides"), dict) else {}
-            is_pooled_subject = isinstance(prov.get("public_profile"), dict)
-            if is_pooled_subject:
-                host_rec = None
-                if db_p and ":memory:" not in db_p:
-                    canon_db = str(Path(db_p).expanduser().resolve())
-                    mf_worlds = self.society._load_manifest().get("worlds") or {}
-                    for raw_w in mf_worlds.values():
-                        if isinstance(raw_w, dict) and raw_w.get("db_path"):
-                            try:
-                                if str(Path(str(raw_w["db_path"])).expanduser().resolve()) == canon_db:
-                                    host_rec = self.society.get_world(str(raw_w["instance_id"]))
-                                    break
-                            except Exception:
-                                pass
-                if host_rec is not None:
-                    eff_uri = host_rec.world_uri
-                    eff_inst_id = host_rec.instance_id
-                    eff_disp = host_rec.display_name
-                else:
-                    eff_uri = ""
-                    eff_inst_id = ""
-                    eff_disp = ""
-            else:
-                eff_uri = str(rw.get("world_uri") or "")
-                eff_inst_id = str(rw.get("instance_id") or "")
-                eff_disp = str(rw.get("display_name") or eff_inst_id)
-            if not eff_role:
-                if prov.get("subject_role"):
-                    eff_role = str(prov["subject_role"])
-                elif isinstance(prov.get("roles"), list) and prov["roles"]:
-                    eff_role = str(prov["roles"][0])
-            if not eff_actor and prov.get("subject_actor_id"):
-                eff_actor = str(prov["subject_actor_id"])
-
+        target = self._resolve_society_target(instance_id=instance_id, world_uri=world_uri)
+        rt_mod = str(target["runtime_module"] or "")
         if not rt_mod:
             raise GovernanceViolationError("该世界实例未关联可执行运行态模块", code="SOCIETY_WORLD_NO_RUNTIME")
-        eff_surface: Literal["role", "public", "mailbox"] = "role" if eff_role else "public"
+        db_p = str(target["db_path"] or "")
+        if surface == "public":
+            eff_surface: Literal["role", "public", "mailbox"] = "public"
+            eff_role = str(role or "").strip() or None
+            eff_actor = str(actor_id or "").strip() or None
+        else:
+            eff_role = str(role or "").strip() or str(target["default_role"] or "")
+            eff_actor = str(actor_id or "").strip() or None
+            if not eff_actor and target["default_actor_id"] and eff_role == target["default_role"]:
+                eff_actor = str(target["default_actor_id"])
+            eff_surface = "role" if eff_role else "public"
         opened = self.open_session(
             OpenSessionParams(
                 runtime_module=rt_mod,
@@ -1903,9 +2057,9 @@ class M0SessionManager:
                 surface=eff_surface,
                 actor_id=eff_actor,
                 mode="live",
-                instance_id=eff_inst_id or None,
-                display_name=eff_disp or None,
-                world_uri=eff_uri or None,
+                instance_id=str(target["host_instance_id"] or "") or None,
+                display_name=str(target["host_display_name"] or "") or None,
+                world_uri=str(target["host_world_uri"] or "") or None,
                 emit_cards=True,
                 ui_initiated=ui_initiated,
             )
@@ -1913,6 +2067,142 @@ class M0SessionManager:
         opened["sessions"] = self.list_sessions()
         opened["society"] = self.society.overview(include_paths=False)
         return opened
+
+    def handle_society_counter_op(
+        self,
+        *,
+        op: str,
+        instance_id: str = "",
+        world_uri: str = "",
+        public_role: str | None = None,
+        thread_id: str | None = None,
+        message: str | None = None,
+        caller_world_uri: str | None = None,
+        caller_display_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Route a Virtual-Society counter/private chat call to an isolated public-surface worker (zero session tab clutter)."""
+        self._require_society_allowed()
+        if op not in ("counter_open_thread", "counter_send_message", "counter_list_threads"):
+            raise PermissionDeniedError(
+                f"虚拟社会外部访客入口禁止执行柜台内部操作 {op!r}",
+                code="COUNTER_STAFF_FORBIDDEN",
+            )
+        target = self._resolve_society_target(instance_id=instance_id, world_uri=world_uri)
+        rt_mod = str(target["runtime_module"] or "")
+        if not rt_mod:
+            raise GovernanceViolationError("该世界实例未关联可执行运行态模块", code="SOCIETY_WORLD_NO_RUNTIME")
+        db_p = str(target["db_path"] or "")
+        canon_db = str(Path(db_p).expanduser().resolve()) if (db_p and ":memory:" not in db_p) else db_p
+        wkey = f"{rt_mod}::{canon_db}"
+        pair = self._counter_workers.get(wkey)
+        if pair is None or pair[0].poll() is not None:
+            if pair is not None:
+                self._terminate_proc(pair[0])
+            src_path = _resolve_runtime_source_path(rt_mod)
+            proj_root = infer_project_root(src_path) if src_path is not None else None
+            adapter_dir = str(Path(canon_db).parent) if (canon_db and ":memory:" not in canon_db) else ""
+            init_cfg: dict[str, Any] = {
+                "session_id": f"counter_{uuid.uuid4().hex[:8]}",
+                "runtime_module": rt_mod,
+                "surface": "public",
+                "role": "__public__",
+                "actor_id": "ext:society_visitor",
+                "rls_tags": {},
+                "mode": "live",
+                "world_id": f"live:{target['host_instance_id']}" if target["host_instance_id"] else "live",
+                "db_url": f"sqlite:///{canon_db}" if (canon_db and not canon_db.startswith("sqlite:")) else (canon_db or "sqlite:///:memory:"),
+                "db_path": canon_db,
+                "adapter_state_dir": adapter_dir,
+                "instance_id": str(target["host_instance_id"] or ""),
+                "display_name": str(target["host_display_name"] or ""),
+                "world_uri": str(target["host_world_uri"] or ""),
+                "emit_cards": False,
+                "allow_admin": False,
+            }
+            proc, read_buf, _summary = self._spawn_worker(init_cfg, proj_root)
+            self._counter_workers[wkey] = (proc, read_buf)
+            pair = (proc, read_buf)
+        payload: dict[str, Any] = {
+            "op": op,
+            "target_world_uri": str(target["target_world_uri"] or ""),
+            "target_display_name": str(target["target_display_name"] or ""),
+            "target_subject_id": str(target["target_subject_id"] or ""),
+        }
+        for k, v in (
+            ("public_role", public_role),
+            ("thread_id", thread_id),
+            ("message", message),
+            ("caller_world_uri", caller_world_uri),
+            ("caller_display_name", caller_display_name),
+        ):
+            if v is not None:
+                payload[k] = v
+        return self._rpc(pair[0], pair[1], "world_ops", payload)
+
+    def handle_society_counter_set_mode(
+        self,
+        *,
+        instance_id: str = "",
+        world_uri: str = "",
+        public_role: str | None = None,
+        thread_id: str | None = None,
+        handler_mode: str | None = None,
+    ) -> dict[str, Any]:
+        """Switch a target world's counter handler_mode (ai <-> human) from the Virtual Society Console.
+
+        Strictly blocked in production/locked mode (`_require_society_allowed`) and never exposed to
+        public/mailbox session callers.
+        """
+        self._require_society_allowed()
+        target = self._resolve_society_target(instance_id=instance_id, world_uri=world_uri)
+        rt_mod = str(target["runtime_module"] or "")
+        if not rt_mod:
+            raise GovernanceViolationError("该世界实例未关联可执行运行态模块", code="SOCIETY_WORLD_NO_RUNTIME")
+        db_p = str(target["db_path"] or "")
+        canon_db = str(Path(db_p).expanduser().resolve()) if (db_p and ":memory:" not in db_p) else db_p
+        wkey = f"{rt_mod}::{canon_db}"
+        pair = self._counter_workers.get(wkey)
+        if pair is None or pair[0].poll() is not None:
+            if pair is not None:
+                self._terminate_proc(pair[0])
+            src_path = _resolve_runtime_source_path(rt_mod)
+            proj_root = infer_project_root(src_path) if src_path is not None else None
+            adapter_dir = str(Path(canon_db).parent) if (canon_db and ":memory:" not in canon_db) else ""
+            init_cfg: dict[str, Any] = {
+                "session_id": f"counter_{uuid.uuid4().hex[:8]}",
+                "runtime_module": rt_mod,
+                "surface": "public",
+                "role": "__public__",
+                "actor_id": "ext:society_visitor",
+                "rls_tags": {},
+                "mode": "live",
+                "world_id": f"live:{target['host_instance_id']}" if target["host_instance_id"] else "live",
+                "db_url": f"sqlite:///{canon_db}" if (canon_db and not canon_db.startswith("sqlite:")) else (canon_db or "sqlite:///:memory:"),
+                "db_path": canon_db,
+                "adapter_state_dir": adapter_dir,
+                "instance_id": str(target["host_instance_id"] or ""),
+                "display_name": str(target["host_display_name"] or ""),
+                "world_uri": str(target["host_world_uri"] or ""),
+                "emit_cards": False,
+                "allow_admin": False,
+            }
+            proc, read_buf, _summary = self._spawn_worker(init_cfg, proj_root)
+            self._counter_workers[wkey] = (proc, read_buf)
+            pair = (proc, read_buf)
+        payload: dict[str, Any] = {
+            "op": "counter_set_mode",
+            "target_world_uri": str(target["target_world_uri"] or ""),
+            "target_display_name": str(target["target_display_name"] or ""),
+            "target_subject_id": str(target["target_subject_id"] or ""),
+            "_society_console_admin": True,
+        }
+        if public_role is not None:
+            payload["public_role"] = public_role
+        if thread_id is not None:
+            payload["thread_id"] = thread_id
+        if handler_mode is not None:
+            payload["handler_mode"] = handler_mode
+        return self._rpc(pair[0], pair[1], "world_ops", payload)
 
     def close_session(self, session_id: str) -> dict[str, Any]:
         rec = self._sessions.pop(session_id, None)
@@ -1941,6 +2231,13 @@ class M0SessionManager:
                     self._terminate_proc(rec.proc)
                 except Exception:
                     pass
+        for wkey in list(self._counter_workers.keys()):
+            pair = self._counter_workers.pop(wkey, None)
+            if pair is not None:
+                try:
+                    self._terminate_proc(pair[0])
+                except Exception:
+                    pass
 
     def close_all(self) -> None:
         for sid in list(self._sessions.keys()) + list(self._evicted.keys()):
@@ -1948,6 +2245,13 @@ class M0SessionManager:
                 self.close_session(sid)
             except Exception:
                 pass
+        for wkey in list(self._counter_workers.keys()):
+            pair = self._counter_workers.pop(wkey, None)
+            if pair is not None:
+                try:
+                    self._terminate_proc(pair[0])
+                except Exception:
+                    pass
 
 
 def create_m0_mcp_server(
@@ -2077,8 +2381,32 @@ def create_m0_mcp_server(
         category: str | None = None,
         query: str | None = None,
         role: str | None = None,
+        surface: str | None = None,
+        public_role: str | None = None,
+        thread_id: str | None = None,
+        message: str | None = None,
+        caller_world_uri: str | None = None,
+        caller_display_name: str | None = None,
+        handler_mode: str | None = None,
         ui_initiated: bool = False,
     ) -> dict[str, Any]:
+        if op in ("society_overview", "list_ontology_registry", "instantiate_world", "open_society_world", "delete_society_world"):
+            if mgr.switcher_mode == "production" or mgr.locked_actor is not None or mgr._production_bound_lock is not None:
+                raise PermissionDeniedError(
+                    f"world_ops op={op!r} is forbidden in production/locked mode",
+                    code="SOCIETY_OPS_FORBIDDEN_IN_PRODUCTION",
+                )
+            if session_id:
+                try:
+                    _caller_surf = str(mgr._get_session(session_id).init_cfg.get("surface") or "role")
+                except Exception:
+                    _caller_surf = "role"
+                if _caller_surf in ("public", "mailbox"):
+                    if op in ("society_overview", "instantiate_world", "list_ontology_registry", "delete_society_world") or (op == "open_society_world" and surface != "public"):
+                        raise PermissionDeniedError(
+                            f"world_ops op={op!r} is forbidden from surface={_caller_surf!r}",
+                            code="SURFACE_PRIVILEGE_FORBIDDEN",
+                        )
         if op == "society_overview":
             return mgr.society_overview()
         if op == "list_ontology_registry":
@@ -2090,13 +2418,38 @@ def create_m0_mcp_server(
                 display_name=str(display_name or ""),
                 category=str(category or ""),
             )
+        if op == "delete_society_world":
+            return mgr.delete_society_world(
+                instance_id=str(instance_id or ""),
+                reason=str(reason or ""),
+            )
         if op == "open_society_world":
             return mgr.open_society_world(
                 instance_id=str(instance_id or ""),
                 world_uri=str(world_uri or ""),
                 role=role,
                 actor_id=actor_id,
+                surface=surface if surface in ("role", "public") else None,  # type: ignore[arg-type]
                 ui_initiated=ui_initiated,
+            )
+        if op in ("counter_open_thread", "counter_send_message", "counter_list_threads") and (world_uri or instance_id):
+            return mgr.handle_society_counter_op(
+                op=op,
+                instance_id=str(instance_id or ""),
+                world_uri=str(world_uri or ""),
+                public_role=public_role,
+                thread_id=thread_id,
+                message=message,
+                caller_world_uri=caller_world_uri,
+                caller_display_name=caller_display_name,
+            )
+        if op == "counter_set_mode" and not session_id and (world_uri or instance_id):
+            return mgr.handle_society_counter_set_mode(
+                instance_id=str(instance_id or ""),
+                world_uri=str(world_uri or ""),
+                public_role=public_role,
+                thread_id=thread_id,
+                handler_mode=handler_mode,
             )
         if not session_id:
             raise ValueError(f"world_ops op={op!r} requires 'session_id'")
@@ -2134,6 +2487,12 @@ def create_m0_mcp_server(
             ("bound_kind", bound_kind),
             ("acceptance_mode", acceptance_mode),
             ("reason", reason),
+            ("public_role", public_role),
+            ("thread_id", thread_id),
+            ("message", message),
+            ("caller_world_uri", caller_world_uri),
+            ("caller_display_name", caller_display_name),
+            ("handler_mode", handler_mode),
         ):
             if v is not None:
                 payload[k] = v
@@ -2190,14 +2549,42 @@ def create_m0_mcp_server(
                 raise
             except Exception:
                 pass
+            # Re-query live entity detail/table cards & role sidebar counts so switching back after peer updates never shows stale cache
+            if isinstance(card, dict) and card.get("card_type") == "entity":
+                cp = card.get("payload") if isinstance(card.get("payload"), Mapping) else {}
+                et = str(cp.get("entity_type") or "")
+                view = str(cp.get("view") or "")
+                try:
+                    q_args: dict[str, Any] | None = None
+                    if et and view == "detail" and cp.get("primary_key_field") and cp.get("primary_key") is not None:
+                        q_args = {"entity": et, "where": {str(cp["primary_key_field"]): cp["primary_key"]}, "limit": 1}
+                    elif et and view == "table":
+                        q_args = {
+                            "entity": et,
+                            "where": dict(cp.get("applied_filters") or {}),
+                            "limit": int(cp.get("limit") or 20),
+                            "view_mode": "table",
+                        }
+                    if q_args is not None:
+                        q_res = mgr.call(target_sid, "query_objects", q_args, ui_initiated=True)
+                        if isinstance(q_res, dict) and isinstance(q_res.get("card"), dict):
+                            card = q_res["card"]
+                    hb_meta = mgr._rpc(rec.proc, rec.read_buf, "get_role_handbook", {})
+                    rm_fresh = _extract_role_dashboard_meta(hb_meta.get("card") if isinstance(hb_meta, dict) else None)
+                    if rm_fresh is not None:
+                        rec.last_role_meta = rm_fresh
+                except Exception:
+                    pass
         out: dict[str, Any] = {
             "sessions": sessions,
             "active_session_id": target_sid,
             "focus_seq": rec.focus_seq,
             "switcher_mode": mgr.switcher_mode,
         }
-        if society_data is not None:
+        if society_data is not None and rec.init_cfg.get("surface", "role") == "role":
             out["society"] = society_data
+        elif rec.init_cfg.get("surface", "role") in ("public", "mailbox"):
+            out["society"] = None
         if mgr.switcher_mode == "directory" and rec.init_cfg.get("surface", "role") == "role":
             try:
                 dir_info = mgr.get_identity_directory(target_sid)
@@ -2209,6 +2596,8 @@ def create_m0_mcp_server(
                 pass
         if card is not None:
             out["card"] = card
+            if rec.last_role_meta and isinstance(card, dict) and card.get("card_type") != "role":
+                out["role_dashboard_meta"] = rec.last_role_meta
         return out
 
     def _get_workbench_focus(
@@ -2302,6 +2691,11 @@ def create_m0_mcp_server(
             "switcher_mode": mgr.switcher_mode,
             "sessions": sessions,
             "card": card,
+            **(
+                {"role_dashboard_meta": rec.last_role_meta}
+                if (rec.last_role_meta and isinstance(card, dict) and card.get("card_type") != "role")
+                else {}
+            ),
         }
         if switched_from:
             who = rec.display_name or rec.role_label or str(rec.init_cfg.get("role") or "")

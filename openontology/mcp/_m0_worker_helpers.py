@@ -205,6 +205,13 @@ def format_object_label(
         "reason",
         "cancel_reason",
         "resolution",
+        "remark",
+        "remarks",
+        "note",
+        "notes",
+        "comment",
+        "comments",
+        "memo",
     }
     name_hints = ("name", "title", "label", "company", "department", "plan_name", "item_name", "material_name")
     noisy_suffixes = ("_note", "_notes", "_reason", "_remark", "_remarks", "_comment", "_level", "_grade", "_code", "_tag")
@@ -242,7 +249,10 @@ def format_object_label(
             sval = str(common_enum_zh.get(sval, common_enum_zh.get(sval.lower(), sval)))
         if sval in parts:
             continue
-        parts.append(sval[:24])
+        if len(sval) > 24:
+            clipped = sval[:22].rstrip("（(【[「『，,、· ")
+            sval = f"{clipped}…" if clipped else sval[:24]
+        parts.append(sval)
         if len(parts) >= 2:
             break
     if parts and pk_str:
@@ -337,6 +347,8 @@ def format_staged_outbox(
                         parsed_res = json.loads(str(raw_res))
                         if isinstance(parsed_res, Mapping):
                             rec["outbox_result"] = dict(parsed_res)
+                            if parsed_res.get("sandbox_intercepted"):
+                                rec["outbox_status"] = "SANDBOX_INTERCEPTED"
             except Exception:
                 pass
         out.append(rec)
@@ -662,6 +674,90 @@ def enrich_action_schema(worker: Any, raw_schema: Mapping[str, Any] | None, aspe
     return schema
 
 
+def _infer_mutated_ref_entities(fn: Any, candidate_entities: set[str]) -> set[str]:
+    """Statically detect which candidate entity classes are loaded and mutated inside ``fn``."""
+    if fn is None or not candidate_entities:
+        return set()
+    try:
+        src = textwrap.dedent(inspect.getsource(fn))
+        tree = ast.parse(src)
+    except Exception:
+        return set()
+    var_to_ent: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            call = node.value
+            if (
+                isinstance(call.func, ast.Attribute)
+                and call.func.attr in ("require", "get")
+                and call.args
+                and isinstance(call.args[0], ast.Name)
+                and call.args[0].id in candidate_entities
+            ):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        var_to_ent[tgt.id] = call.args[0].id
+    if not var_to_ent:
+        return set()
+    mutated: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for tgt in targets:
+                if isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name):
+                    ename = var_to_ent.get(tgt.value.id)
+                    if ename:
+                        mutated.add(ename)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+            ename = var_to_ent.get(node.func.value.id)
+            if ename and node.func.attr not in ("to_dict", "model_dump", "get", "copy"):
+                mutated.add(ename)
+    return mutated
+
+
+def _match_primary_entity_param(
+    aspec: Any,
+    hints: Mapping[str, Mapping[str, Any]],
+    pk_name: str,
+    target_mro_names: set[str],
+) -> str | None:
+    """Match a non-creation Service/@action to ``target_mro_names`` ONLY if it is the primary target entity.
+
+    Prevents document-edit actions that also reference master-data foreign keys
+    (e.g. ``revise(doc_id: Ref[Doc], partner_id: Ref[Partner], loc_id: Ref[Loc])``)
+    from leaking onto secondary referenced master entities' detail cards.
+    """
+    if aspec.params_model is None:
+        return None
+    ref_params: list[tuple[str, str, Any]] = []
+    for pname in aspec.params_model.model_fields:
+        h = hints.get(pname) or {}
+        if h.get("auto_id"):
+            continue
+        re_tgt = str(h.get("ref_entity") or "")
+        if re_tgt:
+            ref_params.append((pname, re_tgt, h.get("ref_where")))
+    if not ref_params:
+        return pk_name if pk_name in aspec.params_model.model_fields else None
+
+    # 1. Explicit Ref.where(...) filter pins the exact primary target(s)
+    where_params = [rp for rp in ref_params if isinstance(rp[2], Mapping) and rp[2]]
+    if where_params:
+        primary_candidates = where_params
+    elif len(ref_params) == 1:
+        primary_candidates = ref_params
+    else:
+        # 2. Multi-Ref action: prefer entities actually mutated inside fn; fallback to first declared Ref param
+        mutated = _infer_mutated_ref_entities(aspec.fn, {re_tgt for _, re_tgt, _ in ref_params})
+        mutated_params = [rp for rp in ref_params if rp[1] in mutated]
+        primary_candidates = mutated_params if mutated_params else [ref_params[0]]
+
+    for pname, re_tgt, _ in primary_candidates:
+        if re_tgt in target_mro_names:
+            return pname
+    return None
+
+
 def available_entity_actions(
     worker: Any,
     ecls: type[Any],
@@ -756,10 +852,7 @@ def available_entity_actions(
                         prefill_map[rls_k] = item.get(rls_k)
             else:
                 hints = worker.runtime.ontology.infer_action_param_hints(aspec)
-                matched_pk_param = pk_name if pk_name in aspec.params_model.model_fields else next(
-                    (pname for pname, h in hints.items() if str(h.get("ref_entity") or "") in target_mro_names),
-                    None,
-                )
+                matched_pk_param = _match_primary_entity_param(aspec, hints, pk_name, target_mro_names)
                 if not matched_pk_param:
                     continue
                 # Enforce Ref.where(...) filter constraints on the target entity (e.g. status="completed")
@@ -803,8 +896,9 @@ def available_entity_actions(
         seen_names.add(aspec.name)
         destructive = is_destructive_method(aspec.method_name)
         req_confirm = worker._action_requires_confirm(aspec, ecls)
-        emits_outbox = bool(worker.runtime.ontology._extract_service_outbox_dispatches(aspec.fn))
-        is_danger_style = destructive or emits_outbox or bool(getattr(aspec, "requires_confirm", False))
+        from ._workbench_dashboard import classify_action_style
+
+        is_danger_style = classify_action_style(worker.runtime.ontology, aspec, ecls) == "danger"
         desc = aspec.description
         if is_work_item and aspec.method_name in ("start", "release", "complete", "reject", "cancel"):
             wi_descs = {
@@ -855,11 +949,29 @@ def available_entity_actions(
                                     {k: r[k] for k in it_props if r.get(k) not in (None, "")} for r in rows
                                 ]
                                 break
+        # Never prefill a dead/rejected/completed WorkItem ID onto an action that creates/dispatches a NEW WorkItem
+        # (e.g. dispatch / reassign after rejection — reusing an old WI-* ID guarantees a PK collision!).
+        dispatches_new_wi = False
+        try:
+            dispatches_new_wi = bool(worker.runtime.ontology._extract_workitem_dispatches(aspec.fn))
+        except Exception:
+            dispatches_new_wi = False
+        if not dispatches_new_wi and any(
+            mlow == p or mlow.startswith(f"{p}_")
+            for p in ("dispatch", "reassign", "delegate", "assign", "send", "create", "open", "submit", "issue")
+        ):
+            dispatches_new_wi = True
         latest_any_receipt = next((r for r in work_item_receipts if r.get("status") in ("COMPLETED", "REJECTED")), None)
-        if latest_any_receipt is not None and latest_any_receipt.get("item_id"):
+        if not dispatches_new_wi and latest_any_receipt is not None and latest_any_receipt.get("item_id"):
             schema_props = (enriched_schema or {}).get("properties") or {}
+            aspec_hints = worker.runtime.ontology.infer_action_param_hints(aspec)
             for pname in schema_props:
-                if pname not in prefill_map and pname not in suggested_params and pname in ("work_item_id", "item_id", "clearance_item_id"):
+                if (
+                    pname not in prefill_map
+                    and pname not in suggested_params
+                    and pname in ("work_item_id", "item_id", "clearance_item_id")
+                    and not (aspec_hints.get(pname) or {}).get("auto_id")
+                ):
                     suggested_params[pname] = str(latest_any_receipt["item_id"])
         latest_ok_receipt = next((r for r in work_item_receipts if r.get("status") == "COMPLETED"), None)
         if latest_ok_receipt and aspec.entity_cls is ecls:
@@ -1205,3 +1317,179 @@ def resolve_sole_default_human_actor(
         and ({str(k): str(v) for k, v in dict(getattr(a, "rls_tags", None) or {}).items() if v} == req_rls)
     ]
     return cands[0] if len(cands) == 1 else None
+
+
+def managed_public_roles_for_actor(runtime: Any, actor: Any) -> list[dict[str, Any]]:
+    """Return metadata & pending counters for all ``public Role`` counters managed by this internal Actor."""
+    if actor is None or getattr(actor, "role", "") in ("", "__public__"):
+        return []
+    from ..runtime.counter_chat import get_counter_chat
+
+    chat = get_counter_chat(runtime)
+    try:
+        listing = chat.list_threads_for_staff(by_actor=actor)
+    except Exception:
+        return []
+    threads = listing.get("threads") or []
+    managed = listing.get("managed_public_roles") or []
+    out: list[dict[str, Any]] = []
+    for m in managed:
+        rname = str(m.get("name") or "")
+        role_threads = [t for t in threads if t.get("public_role") == rname]
+        out.append(
+            {
+                "name": rname,
+                "label": str(m.get("label") or rname),
+                "handler_mode": str(m.get("handler_mode") or "human"),
+                "waiting_count": sum(1 for t in role_threads if t.get("status") == "WAITING_STAFF"),
+                "open_count": sum(1 for t in role_threads if t.get("status") != "CLOSED"),
+            }
+        )
+    return out
+
+
+def handle_counter_ops(worker: Any, op: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    """Dispatch RFC-0012 ``counter_*`` operations strictly enforcing surface, RLS, and CRL boundaries."""
+    from ..errors import GovernanceViolationError, NotFoundError, PermissionDeniedError
+    from ..runtime.counter_chat import get_counter_chat
+
+    if worker.surface == "mailbox":
+        raise PermissionDeniedError(
+            f"world_ops op={op!r} is forbidden on surface='mailbox'",
+            code="MAILBOX_SURFACE_ONTOLOGY_FORBIDDEN",
+        )
+    chat = get_counter_chat(worker.runtime)
+    pub_roles = worker.runtime.ontology.public_roles
+
+    def _derive_server_target_rls() -> dict[str, str]:
+        subj = str(params.get("target_subject_id") or "").strip()
+        pooled = getattr(worker.runtime, "_pooled_runtime", None)
+        if subj and pooled is not None:
+            return {str(pooled.rls_tag_key): subj}
+        return dict(worker.actor.rls_tags)
+
+    def _resolve_public_role(raw_role: str | None) -> str:
+        r = str(raw_role or "").strip()
+        if not r and getattr(worker, "_public_role_filter", ""):
+            r = str(worker._public_role_filter)
+        if not r and len(pub_roles) == 1:
+            r = next(iter(pub_roles))
+        if not r:
+            raise NotFoundError(
+                f"请指定目标对外接待岗位（public_role），当前世界可用：{sorted(pub_roles.keys())}",
+                code="UNKNOWN_PUBLIC_ROLE",
+            )
+        return r
+
+    if op in ("counter_open_thread", "counter_send_message") or (
+        op == "counter_list_threads" and worker.surface == "public"
+    ):
+        target_uri = str(params.get("target_world_uri") or worker.runtime.world_uri)
+        target_disp = str(
+            params.get("target_display_name")
+            or getattr(worker, "_world_display_name", "")
+            or worker._ontology_display_label()
+        )
+        target_rls = _derive_server_target_rls()
+        caller_uri = str(params.get("caller_world_uri") or worker.actor.actor_id or "ext:visitor")
+        caller_disp = str(params.get("caller_display_name") or "").strip() or "访客"
+
+        if op == "counter_open_thread":
+            pr = _resolve_public_role(params.get("public_role"))
+            res = chat.open_thread(
+                pr,
+                target_world_uri=target_uri,
+                target_rls_tags=target_rls,
+                caller_world_uri=caller_uri,
+                caller_display_name=caller_disp,
+            )
+            res["target_display_name"] = target_disp
+            return res
+
+        if op == "counter_send_message":
+            tid = str(params.get("thread_id") or "").strip()
+            msg = str(params.get("message") or "")
+            if not tid:
+                raise GovernanceViolationError("缺少对话线程编号（thread_id）", code="COUNTER_THREAD_NOT_FOUND")
+            res = chat.send_caller_message(
+                tid,
+                msg,
+                caller_world_uri=caller_uri,
+                world_label=target_disp,
+            )
+            res["target_display_name"] = target_disp
+            return res
+
+        pr = _resolve_public_role(params.get("public_role"))
+        res = chat.list_threads_for_caller(
+            pr,
+            target_world_uri=target_uri,
+            target_rls_tags=target_rls,
+            caller_world_uri=caller_uri,
+            thread_id=str(params.get("thread_id") or "").strip() or None,
+        )
+        res["target_display_name"] = target_disp
+        return res
+
+    # Staff-side reception queue operations (strictly forbidden on surface='public' unless trusted society-console admin)
+    society_console_admin = bool(params.get("_society_console_admin", False)) and op == "counter_set_mode"
+    if worker.surface != "role" and not society_console_admin:
+        raise PermissionDeniedError(
+            f"外部访客禁止执行柜台内部接待操作 {op!r}",
+            code="COUNTER_STAFF_FORBIDDEN",
+        )
+
+    if op == "counter_list_threads":
+        return chat.list_threads_for_staff(
+            by_actor=worker.actor,
+            public_role=str(params.get("public_role") or "").strip() or None,
+            thread_id=str(params.get("thread_id") or "").strip() or None,
+        )
+
+    if op == "counter_reply":
+        tid = str(params.get("thread_id") or "").strip()
+        msg = str(params.get("message") or "")
+        if not tid:
+            raise GovernanceViolationError("缺少对话线程编号（thread_id）", code="COUNTER_THREAD_NOT_FOUND")
+        return chat.reply_as_staff(
+            tid,
+            msg,
+            by_actor=worker.actor,
+            sender_display_name=worker.actor_display_name or worker.actor.actor_id,
+        )
+
+    if op == "counter_set_mode":
+        raw_pr = str(params.get("public_role") or "").strip()
+        if not raw_pr:
+            managed = managed_public_roles_for_actor(worker.runtime, worker.actor)
+            if len(managed) == 1:
+                raw_pr = str(managed[0]["name"])
+        pr = _resolve_public_role(raw_pr)
+        raw_mode = str(params.get("handler_mode") or "").strip().lower()
+        if raw_mode not in ("ai", "human"):
+            raise GovernanceViolationError(
+                f"无效的接待模式 {raw_mode!r}，仅支持 'ai' 或 'human'",
+                code="INVALID_HANDLER_MODE",
+            )
+        from ..dsl import Actor as _Actor
+        eff_actor = (
+            _Actor(actor_id="system:society_console", role="admin", rls_tags={}, unmasked=False)
+            if society_console_admin
+            else worker.actor
+        )
+        eff_rls = _derive_server_target_rls() if society_console_admin else worker.actor.rls_tags
+        target_disp = str(
+            params.get("target_display_name")
+            or getattr(worker, "_world_display_name", "")
+            or worker._ontology_display_label()
+        )
+        return chat.set_handler_mode(
+            pr,
+            raw_mode,  # type: ignore[arg-type]
+            by_actor=eff_actor,
+            target_rls_tags=eff_rls,
+            thread_id=str(params.get("thread_id") or "").strip() or None,
+            target_display_name=target_disp,
+        )
+
+    raise ValueError(f"Unsupported counter op: {op!r}")

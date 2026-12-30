@@ -10,3 +10,5 @@ __pycache__/
 *.db*
 node_modules/
 .DS_Store
+.venv/
+uv.lock

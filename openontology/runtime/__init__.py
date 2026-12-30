@@ -30,6 +30,17 @@ from .brain_sim import (
     resolve_simulation_model,
 )
 from .clock import Clock, ScheduledJob
+from .counter_chat import (
+    CounterChatManager,
+    CounterLLMCaller,
+    CounterReceipt,
+    CounterThreadRecord,
+    CounterTurnRecord,
+    HandlerMode,
+    get_counter_chat,
+    has_configured_counter_llm,
+    set_counter_default_mode,
+)
 from .bindings import (
     ObjectWorldInstance,
     OntologyWorldInstance,
@@ -58,6 +69,7 @@ from .falsifier import (
     extract_coverage_universe,
 )
 from .gateway import GatewayCallResult, RuntimeGateway
+from .inter_world_chat import run_agent_to_counter_negotiation
 from .openai_agents import OpenAIAgentsRoleRunner, OpenAICompatibleLLMClient
 from .osdk import OSDK, ActionsClient, ObjectProxy, ObjectSet, ServicesClient, WorkItemsClient
 from .runner import LLMClient, LLMResponse, RoleRunner, RunnerTrace, StepRecord, ToolCall
@@ -110,8 +122,18 @@ __all__ = [
     "resolve_default_society_dir",
     "RuntimeGateway",
     "GatewayCallResult",
+    "run_agent_to_counter_negotiation",
     "Clock",
     "ScheduledJob",
+    "CounterChatManager",
+    "CounterLLMCaller",
+    "CounterReceipt",
+    "CounterThreadRecord",
+    "CounterTurnRecord",
+    "HandlerMode",
+    "get_counter_chat",
+    "has_configured_counter_llm",
+    "set_counter_default_mode",
     "OSDK",
     "ObjectProxy",
     "ObjectSet",

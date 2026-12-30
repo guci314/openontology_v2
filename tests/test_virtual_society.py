@@ -53,11 +53,11 @@ def test_zero_config_cold_start_shared_relay_and_path_isolation(tmp_path: Path, 
         cafe_db = tmp_path / "cafe_zero_cfg.sqlite3"
         res_cafe = srv.call_tool(
             "open_session",
-            {"runtime_module": CAFE_RUNTIME, "role": "BaristaRole", "mode": "live", "db_path": str(cafe_db)},
+            {"runtime_module": CAFE_RUNTIME, "role": "StoreManagerRole", "mode": "live", "db_path": str(cafe_db)},
         )
         assert res_cafe["ok"], res_cafe
         cafe_sid = res_cafe["data"]["session_id"]
-        assert res_cafe["data"]["actor"]["actor_id"] == "human:barista_default", "Must auto-bind sole default human barista"
+        assert res_cafe["data"]["actor"]["actor_id"] == "human:manager_default", "Must auto-bind sole default human store manager"
 
         # 3. Register Zhang San in NP world -> Cafe discovers him ZERO-CONFIG via shared society relay!
         reg_p = srv.call_tool(
@@ -157,8 +157,9 @@ def test_ontology_registry_single_multi_instance_and_composed(tmp_path: Path, mo
         assert "workspace:hello_world" not in ids, "Zero-entity/zero-role stubs must be filtered out"
         assert by_id["stdlib:order_to_cash"]["category"] == "enterprise"
         assert by_id["stdlib:procure_to_pay"]["category"] == "enterprise"
-        if "workspace:cn_tax_authority" in by_id:
-            assert by_id["workspace:cn_tax_authority"]["category"] == "institution"
+        assert by_id["workspace:person_clockin_demo"]["category"] == "enterprise"
+        assert by_id["stdlib:public_treasury"]["category"] == "institution"
+        assert by_id["stdlib:clearing_bank"]["category"] == "institution"
         for entry in reg_res["data"]["entries"]:
             assert "module_path" not in entry and "runtime_module" not in entry
 
@@ -499,3 +500,448 @@ def test_pending_withdraw_and_production_lock_security(tmp_path: Path, monkeypat
         assert wb["ok"] and "society" not in wb["data"]
     finally:
         prod_mgr.close_all()
+
+
+def test_infer_category_zero_text_heuristics_and_explicit_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M2 _infer_category must never guess 'institution' from description substrings and must honor explicit category."""
+    from openontology import Ontology
+    from openontology.runtime.society import WorldSociety, _infer_category
+
+    monkeypatch.delenv("OO_FEDERATION_RELAY_DB", raising=False)
+    monkeypatch.delenv("OO_FEDERATION_RELAY_MODE", raising=False)
+
+    # 1. Ordinary enterprise whose description mentions 清算/税务/财政/招投标/政府/仲裁 without explicit institution tag -> enterprise!
+    onto_biz = Ontology(
+        "biz_settlement_demo",
+        description="门店收银与考勤系统：跨世界发薪清算、税务发票对账、财政补贴与招投标报价管理",
+    )
+    assert _infer_category(onto_biz, tags=("workspace", "biz_settlement_demo"), source="workspace") == "enterprise"
+
+    # 2. Explicit institution tag OR stdlib L2 layer -> institution
+    onto_inst = Ontology("plain_registry", description="普通登记服务")
+    assert _infer_category(onto_inst, tags=("institution",), source="workspace") == "institution"
+    assert _infer_category(onto_inst, tags=("l2",), source="stdlib") == "institution"
+
+    # 3. Explicit enterprise tag takes precedence over institutional tags
+    assert _infer_category(onto_inst, tags=("enterprise", "tax"), source="stdlib") == "enterprise"
+
+    # 4. WorldSociety.instantiate_world strictly honors user-selected explicit category over registry default
+    soc = WorldSociety(tmp_path / "soc_cat", workspace_root=REPO_ROOT)
+    rec_as_inst = soc.instantiate_world(
+        ontology_ids=["stdlib:order_to_cash"],
+        instance_id="custom_inst",
+        display_name="自定义监管机构实例",
+        category="institution",
+    )
+    assert rec_as_inst.category == "institution"
+    rec_as_ent = soc.instantiate_world(
+        ontology_ids=["stdlib:clearing_bank"],
+        instance_id="custom_ent",
+        display_name="商业清算企业实例",
+        category="enterprise",
+    )
+    assert rec_as_ent.category == "enterprise"
+    ov = soc.overview(include_paths=False)
+    assert any(w["instance_id"] == "custom_inst" for w in ov["institutions"])
+    assert any(w["instance_id"] == "custom_ent" for w in ov["enterprises"])
+
+
+def test_registry_discovers_composite_ontology_over_imported_parents(tmp_path: Path) -> None:
+    """_extract_ontology_from_module MUST select the top-level composite Ontology over imported parent ontologies."""
+    from openontology.runtime.society import OntologyRegistry
+
+    base_dir = tmp_path / "alpha_base" / "domain"
+    base_dir.mkdir(parents=True)
+    (base_dir / "alpha_base_domain.py").write_text(
+        '''from openontology.dsl import Entity, Ontology, Role, field
+
+alpha_base = Ontology("alpha_base", description="基础子域")
+
+@alpha_base.entity(kind="master")
+class BaseAsset(Entity):
+    asset_id: str = field(primary_key=True, description="资产编号")
+
+@alpha_base.role
+class BaseClerk(Role):
+    entities = (BaseAsset,)
+''',
+        encoding="utf-8",
+    )
+
+    comp_dir = tmp_path / "omega_composite" / "domain"
+    comp_dir.mkdir(parents=True)
+    (comp_dir / "omega_composite_domain.py").write_text(
+        f'''import importlib.util
+from openontology.dsl import Entity, Ontology, Role, field
+
+_spec = importlib.util.spec_from_file_location("_tmp_alpha_base", {str(base_dir / "alpha_base_domain.py")!r})
+assert _spec and _spec.loader
+_bmod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_bmod)
+imported_parent = _bmod.alpha_base
+
+omega_composite = Ontology("omega_composite", description="顶层复合本体", extends=(imported_parent,))
+
+@omega_composite.entity(kind="document")
+class CompositeCase(Entity):
+    case_id: str = field(primary_key=True, description="案件编号")
+
+@omega_composite.role
+class CompositeController(Role):
+    entities = (CompositeCase,)
+''',
+        encoding="utf-8",
+    )
+
+    reg = OntologyRegistry(tmp_path)
+    entries = {e.ontology_id: e for e in reg.list_entries()}
+    assert "workspace:alpha_base" in entries
+    assert "workspace:omega_composite" in entries, f"Composite ontology swallowed by imported parent: {sorted(entries)}"
+    assert entries["workspace:omega_composite"].name == "omega_composite"
+
+    # Real workspace composite ontology erp_s4_unified must be discovered cleanly
+    repo_entries = {e.ontology_id: e for e in OntologyRegistry(REPO_ROOT).list_entries()}
+    assert "workspace:erp_s4_unified" in repo_entries, f"Missing workspace:erp_s4_unified: {sorted(repo_entries)}"
+
+
+def test_delete_society_world_crl_revocation_handle_block_reinstantiate_and_security(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Full M2 Virtual Society world deletion ratchet:
+    1) Deleting a world closes active M0 worker sessions, cleans society.json & worlds/<id>/, and removes relay_worlds;
+    2) Cross-world bindings (including pooled logical subjects) are synchronously revoked into CRL (relay_revocations);
+    3) Old federated handle in surviving host world is immediately blocked with BINDING_REVOKED (zero window);
+    4) Deleted instance_id can be cleanly re-instantiated from scratch with empty ledger;
+    5) Unknown instance_id -> SOCIETY_WORLD_NOT_FOUND; production mode & public surface are hard-blocked.
+    """
+    monkeypatch.delenv("OO_FEDERATION_RELAY_DB", raising=False)
+    monkeypatch.delenv("OO_FEDERATION_RELAY_MODE", raising=False)
+    monkeypatch.delenv("OO_SOCIETY_DIR", raising=False)
+
+    soc_dir = tmp_path / "soc_del"
+    srv = create_m0_mcp_server(allow_admin=True, society_dir=soc_dir, workspace_root=REPO_ROOT)
+    mgr = srv.session_manager  # type: ignore[attr-defined]
+    try:
+        # Instantiate Natural Person host + Enterprise host
+        w_np = srv.call_tool(
+            "world_ops",
+            {"op": "instantiate_world", "ontology_ids": ["stdlib:natural_person"], "instance_id": "citizens_del", "display_name": "市民池"},
+        )
+        assert w_np["ok"], w_np
+        w_cafe = srv.call_tool(
+            "world_ops",
+            {"op": "instantiate_world", "ontology_ids": ["workspace:person_clockin_demo"], "instance_id": "cafe_host", "display_name": "星海门店"},
+        )
+        assert w_cafe["ok"], w_cafe
+
+        s_np = srv.call_tool("world_ops", {"op": "open_society_world", "instance_id": "citizens_del"})
+        assert s_np["ok"], s_np
+        np_sid = s_np["data"]["session_id"]
+        s_cafe = srv.call_tool("world_ops", {"op": "open_society_world", "instance_id": "cafe_host"})
+        assert s_cafe["ok"], s_cafe
+        cafe_sid = s_cafe["data"]["session_id"]
+
+        # Register person P-DEL, open cafe register, hire P-DEL -> ACTIVE cross-world binding
+        assert srv.call_tool(
+            "invoke_action",
+            {
+                "session_id": np_sid,
+                "action": "NaturalPersonService.register_person",
+                "params": {"person_id": "P-DEL", "full_name": "待注销自然人", "skill_tier": "skilled", "initial_deposit": "300.00"},
+            },
+        )["ok"]
+        reg_r = srv.call_tool(
+            "invoke_action",
+            {
+                "session_id": cafe_sid,
+                "action": "CafeCounterService.open_register",
+                "params": {"shop_name": "星海门店", "opening_cash": "1000.00"},
+            },
+        )
+        assert reg_r["ok"], reg_r
+        reg_id = srv.call_tool("query_objects", {"session_id": cafe_sid, "entity": "CafeRegister"})["data"]["items"][0]["register_id"]
+        hire = srv.call_tool(
+            "invoke_action",
+            {
+                "session_id": cafe_sid,
+                "action": "CafeCounterService.hire_federated_barista",
+                "params": {"person_id": "P-DEL", "barista_name": "待注销自然人", "hourly_wage": "30.00"},
+            },
+        )
+        assert hire["ok"], hire
+        asgn_id = hire["data"]["card"]["payload"]["return_value"]["聘任单编号"]
+        # Open a live federated worker session for P-DEL inside cafe_host BEFORE deleting citizens_del!
+        fed_barista = srv.call_tool(
+            "world_ops",
+            {"op": "open_society_world", "instance_id": "cafe_host", "role": "BaristaRole", "actor_id": "person:P-DEL"},
+        )
+        assert fed_barista["ok"], fed_barista
+        fed_sid = fed_barista["data"]["session_id"]
+
+        # Verify P-DEL can clock in while binding is ACTIVE
+        ci_ok = srv.call_tool(
+            "invoke_action",
+            {"session_id": fed_sid, "action": "CafeCounterService.clock_in", "params": {"register_id": reg_id, "assignment_id": asgn_id}},
+        )
+        assert ci_ok["ok"], ci_ok
+
+        # Security check: public surface session MUST NOT be allowed to call delete_society_world
+        pub_s = srv.call_tool("world_ops", {"op": "open_society_world", "instance_id": "cafe_host", "surface": "public"})
+        assert pub_s["ok"], pub_s
+        pub_del = srv.call_tool(
+            "world_ops",
+            {"session_id": pub_s["data"]["session_id"], "op": "delete_society_world", "instance_id": "citizens_del"},
+        )
+        assert not pub_del["ok"] and pub_del.get("error") == "SURFACE_PRIVILEGE_FORBIDDEN", pub_del
+
+        # Delete citizens_del (which hosts pooled subject world://std_natural_person/P-DEL)
+        assert (soc_dir / "worlds" / "citizens_del").is_dir()
+        del_np = srv.call_tool(
+            "world_ops",
+            {"op": "delete_society_world", "instance_id": "citizens_del", "reason": "市民池整体注销"},
+        )
+        assert del_np["ok"], del_np
+        d_info = del_np["data"]["deleted"]
+        assert d_info["instance_id"] == "citizens_del"
+        assert d_info["removed_dir"] is True
+        assert d_info["revoked_count"] >= 1, f"Expected pooled cross-world bindings to be revoked: {d_info}"
+        assert np_sid in del_np["data"]["closed_sessions"]
+        assert not (soc_dir / "worlds" / "citizens_del").exists(), "World directory must be deleted from disk"
+        mf = json.loads((soc_dir / "society.json").read_text(encoding="utf-8"))
+        assert "citizens_del" not in mf.get("worlds", {})
+        ov_after_np = del_np["data"]["society"]
+        assert ov_after_np["counts"]["individual_hosts"] == 0
+        assert ov_after_np["counts"]["individuals"] == 0
+        assert ov_after_np["counts"]["active_bindings"] == 0
+        assert len(ov_after_np["revocations"]) >= 1
+
+        # Old federated handle in surviving cafe_host MUST IMMEDIATELY be blocked by authoritative CRL (BINDING_REVOKED)!
+        ci_blocked = srv.call_tool(
+            "invoke_action",
+            {"session_id": fed_sid, "action": "CafeCounterService.clock_in", "params": {"register_id": reg_id, "assignment_id": asgn_id}},
+        )
+        assert not ci_blocked["ok"] and ci_blocked.get("error") == "BINDING_REVOKED", f"Stale handle escaped CRL: {ci_blocked}"
+
+        # Now delete cafe_host while live sessions are open -> cleanly tears down sessions & allows fresh re-instantiation!
+        del_cafe = srv.call_tool("world_ops", {"op": "delete_society_world", "instance_id": "cafe_host", "reason": "重置重建"})
+        assert del_cafe["ok"], del_cafe
+        assert cafe_sid in del_cafe["data"]["closed_sessions"]
+        assert not (soc_dir / "worlds" / "cafe_host").exists()
+        assert del_cafe["data"]["society"]["counts"]["enterprises"] == 0
+
+        # Unknown instance_id returns SOCIETY_WORLD_NOT_FOUND
+        del_missing = srv.call_tool("world_ops", {"op": "delete_society_world", "instance_id": "no_such_world"})
+        assert not del_missing["ok"] and del_missing.get("error") == "SOCIETY_WORLD_NOT_FOUND", del_missing
+
+        # Cleanly re-instantiate exact same instance_id `cafe_host` with brand-new empty ledger!
+        re_cafe = srv.call_tool(
+            "world_ops",
+            {"op": "instantiate_world", "ontology_ids": ["workspace:person_clockin_demo"], "instance_id": "cafe_host", "display_name": "星海门店（重建）"},
+        )
+        assert re_cafe["ok"], re_cafe
+        s_cafe2 = srv.call_tool("world_ops", {"op": "open_society_world", "instance_id": "cafe_host"})
+        assert s_cafe2["ok"], s_cafe2
+        regs = srv.call_tool("query_objects", {"session_id": s_cafe2["data"]["session_id"], "entity": "CafeRegister"})
+        assert regs["ok"] and regs["data"]["items"] == [], "Re-instantiated world must start with empty ledger"
+    finally:
+        mgr.close_all()
+
+    # Production mode hard-forbids delete_society_world
+    prod_srv = create_m0_mcp_server(allow_admin=False, switcher_mode="production", society_dir=tmp_path / "soc_prod_del", workspace_root=REPO_ROOT)
+    try:
+        r_prod = prod_srv.call_tool("world_ops", {"op": "delete_society_world", "instance_id": "cafe_host"})
+        assert not r_prod["ok"] and r_prod.get("error") == "SOCIETY_OPS_FORBIDDEN_IN_PRODUCTION", r_prod
+    finally:
+        prod_srv.session_manager.close_all()
+
+
+def test_society_macro_kpis_and_sanitized_clearing_flows(tmp_path: Path) -> None:
+    """Verify domain-agnostic society macro_kpis & sanitized relay clearing flows:
+    - Aggregates ONLY from society.json + relay metadata (ZERO private world DB queries);
+    - Sums positive scalar `amount` across delivered vs in-transit (pending + unknown_outcome) vs rejected/compensated;
+    - Strips ALL arbitrary payload_json secrets (auth codes, memos, notes) from clearing_flows;
+    - Maps Chinese display names from relay_worlds / bindings and toggles alert flags accurately.
+    """
+    from openontology.runtime.relay import DefiniteRejectError
+    from openontology.runtime.society import WorldSociety
+    from openontology.world import WorldBinding, WorldRef
+
+    soc = WorldSociety(tmp_path / "soc_macro", workspace_root=REPO_ROOT)
+    relay = soc.relay
+
+    # Register 2 worlds in relay_worlds (no private DB files exist at all -> proves zero private DB peeking!)
+    relay.register_world(
+        WorldRef(world_uri="world://corp_demo/ent_alpha", display_name="星海实体企业", kind="ontology"),
+        provides={"category": "enterprise", "instance_id": "ent_alpha"},
+    )
+    relay.register_world(
+        WorldRef(world_uri="world://person_demo/p_01", display_name="陈明远", kind="ontology"),
+        provides={"public_profile": {"person_id": "P-01", "full_name": "陈明远", "status": "active"}},
+    )
+
+    # 1 active binding + 1 pending binding + 1 revoked binding (CRL)
+    relay.upsert_binding(
+        WorldBinding(
+            binding_id="B-ACT",
+            host_world_uri="world://corp_demo/ent_alpha",
+            slot_kind="role",
+            slot_name="StaffRole",
+            bound_world_uri="world://person_demo/p_01",
+            bound_display_name="陈明远",
+            status="active",
+        )
+    )
+    relay.upsert_binding(
+        WorldBinding(
+            binding_id="B-PEND",
+            host_world_uri="world://corp_demo/ent_alpha",
+            slot_kind="service",
+            slot_name="PeerSvc",
+            bound_world_uri="world://peer_demo/p_02",
+            bound_display_name="远端合作方",
+            status="pending",
+        )
+    )
+
+    # Empty clearing state check first
+    ov0 = soc.overview(include_paths=False)
+    assert ov0["clearing_summary"]["total_messages"] == 0
+    assert ov0["clearing_flows"] == []
+    assert [k["label"] for k in ov0["macro_kpis"]] == [
+        "社会主体总数",
+        "活跃跨世界绑定",
+        "跨世界已清算总额",
+        "在途清算金额",
+    ]
+    assert ov0["macro_kpis"][0]["formatted_value"] == "2 个"
+    assert ov0["macro_kpis"][1]["formatted_value"] == "1 条" and ov0["macro_kpis"][1]["alert"] is True
+    assert ov0["macro_kpis"][2]["formatted_value"] == "¥0.00"
+    assert ov0["macro_kpis"][3]["formatted_value"] == "¥0.00" and ov0["macro_kpis"][3]["alert"] is False
+    assert "清算零滞留" in ov0["macro_kpis"][3]["subtitle"]
+
+    # Enqueue 5 heterogeneous cross-world relay messages (with sensitive secret fields that MUST be stripped!)
+    # 1) Delivered push clearing payment (68.50: ent_alpha -> p_01)
+    relay.send_service_message(
+        idempotency_key="clr-1",
+        from_world_uri="world://corp_demo/ent_alpha",
+        to_world_uri="world://person_demo/p_01",
+        interface_name="ClearingPort",
+        operation="settle_transfer",
+        payload={"amount": "68.50", "flow_direction": "push", "secret_auth_code": "AUTH-TOP-SECRET-999", "private_memo": "禁止泄露摘要"},
+        handler=lambda p: {"ok": True},
+    )
+    # 1b) Delivered pull clearing debit (31.50: ent_alpha pulls from p_01 -> net money flow p_01 -> ent_alpha!)
+    relay.send_service_message(
+        idempotency_key="clr-1b",
+        from_world_uri="world://corp_demo/ent_alpha",
+        to_world_uri="world://person_demo/p_01",
+        interface_name="ClearingPort",
+        operation="pull_debit",
+        payload={"amount": "31.50", "flow_direction": "pull", "debit_secret": "DEBIT-SECRET-888"},
+        handler=lambda p: {"ok": True},
+    )
+    # 2) Delivered non-monetary coordination message (no amount)
+    relay.send_service_message(
+        idempotency_key="clr-2",
+        from_world_uri="world://person_demo/p_01",
+        to_world_uri="world://corp_demo/ent_alpha",
+        interface_name="NoticePort",
+        operation="ack_status",
+        payload={"note": "ping_secret_token"},
+        handler=lambda p: {"ok": True},
+    )
+    # 3) Pending in-transit clearing (120.00)
+    relay.send_service_message(
+        idempotency_key="clr-3",
+        from_world_uri="world://person_demo/p_01",
+        to_world_uri="world://corp_demo/ent_alpha",
+        interface_name="ClearingPort",
+        operation="settle_transfer",
+        payload={"amount": "120.00", "auth_token": "SECRET-PENDING-TOKEN"},
+    )
+    # 4) Unknown-outcome in-transit clearing (30.00)
+    def _boom(_p: dict) -> dict:
+        raise TimeoutError("link timeout")
+
+    relay.send_service_message(
+        idempotency_key="clr-4",
+        from_world_uri="world://corp_demo/ent_alpha",
+        to_world_uri="world://person_demo/p_01",
+        interface_name="ClearingPort",
+        operation="settle_transfer",
+        payload={"amount": "30.00", "pin_code": "SECRET-PIN-777"},
+        handler=_boom,
+    )
+    # 5) Definite reject + compensated (50.00 — MUST NOT count in settled or in-transit!)
+    def _reject(_p: dict) -> dict:
+        raise DefiniteRejectError("quota exceeded")
+
+    m_rej, _ = relay.send_service_message(
+        idempotency_key="clr-5",
+        from_world_uri="world://corp_demo/ent_alpha",
+        to_world_uri="world://person_demo/p_01",
+        interface_name="ClearingPort",
+        operation="settle_transfer",
+        payload={"amount": "50.00", "secret_note": "SECRET-REJ-NOTE"},
+        handler=_reject,
+    )
+    relay.mark_compensated(m_rej.message_id, note="auto reversed")
+
+    ov1 = soc.overview(include_paths=False)
+    cs = ov1["clearing_summary"]
+    assert cs["total_messages"] == 6
+    assert cs["delivered_count"] == 3
+    assert cs["in_transit_count"] == 2
+    assert cs["rejected_count"] == 1
+    assert cs["settled_clearing_count"] == 2
+    assert cs["settled_clearing_volume"] == "100.00"
+    assert cs["in_transit_clearing_volume"] == "150.00"
+
+    kpis = {k["label"]: k for k in ov1["macro_kpis"]}
+    assert kpis["跨世界已清算总额"]["formatted_value"] == "¥100.00"
+    assert kpis["跨世界已清算总额"]["subtitle"] == "2 笔资金 · 共 3 笔已达"
+    assert kpis["在途清算金额"]["formatted_value"] == "¥150.00"
+    assert kpis["在途清算金额"]["alert"] is True
+    assert "2 笔在途 · 1 笔拒收退回" in kpis["在途清算金额"]["subtitle"]
+
+    # Sanitization ratchet: ZERO secret payload fields leaked anywhere in overview / clearing_flows!
+    dumped = json.dumps(ov1, ensure_ascii=False)
+    for secret in ("AUTH-TOP-SECRET-999", "DEBIT-SECRET-888", "禁止泄露摘要", "ping_secret_token", "SECRET-PENDING-TOKEN", "SECRET-PIN-777", "SECRET-REJ-NOTE"):
+        assert secret not in dumped, f"Arbitrary relay payload field leaked into society overview: {secret!r}"
+
+    flows = ov1["clearing_flows"]
+    assert len(flows) == 6
+    allowed_keys = {
+        "message_id",
+        "from_world_uri",
+        "to_world_uri",
+        "from_display_name",
+        "to_display_name",
+        "flow_direction",
+        "payer_world_uri",
+        "payee_world_uri",
+        "payer_display_name",
+        "payee_display_name",
+        "operation",
+        "status",
+        "amount",
+        "created_at",
+        "updated_at",
+    }
+    for f in flows:
+        assert set(f.keys()) == allowed_keys
+        assert f["from_display_name"] in ("星海实体企业", "陈明远")
+        assert f["to_display_name"] in ("星海实体企业", "陈明远")
+    # Pull clearing swaps payer/payee to to -> from while preserving original from/to
+    pull_flow = next(f for f in flows if f["operation"] == "pull_debit")
+    assert pull_flow["flow_direction"] == "pull"
+    assert pull_flow["from_display_name"] == "星海实体企业" and pull_flow["to_display_name"] == "陈明远"
+    assert pull_flow["payer_display_name"] == "陈明远" and pull_flow["payee_display_name"] == "星海实体企业"
+    assert pull_flow["payer_world_uri"] == "world://person_demo/p_01" and pull_flow["payee_world_uri"] == "world://corp_demo/ent_alpha"
+    # Push clearing keeps payer=from, payee=to
+    push_flow = next(f for f in flows if f["amount"] == "68.50")
+    assert push_flow["flow_direction"] == "push"
+    assert push_flow["payer_display_name"] == "星海实体企业" and push_flow["payee_display_name"] == "陈明远"
+    # Non-monetary message has empty amount and empty flow_direction
+    non_money = next(f for f in flows if f["operation"] == "ack_status")
+    assert non_money["amount"] == "" and non_money["flow_direction"] == ""

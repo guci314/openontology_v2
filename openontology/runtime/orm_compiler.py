@@ -214,6 +214,12 @@ def compile_entity(cls: type[Entity]) -> Table:
     """Imperatively map a pure PIM ``Entity`` subclass onto SQLAlchemy 2.0 (thread-safe)."""
     with _ORM_COMPILE_LOCK:
         if cls in _COMPILED_TABLES and _is_mapped(cls):
+            parent_existing: type[Entity] | None = cls.__oo_parent_entity__
+            if parent_existing is not None and _is_mapped(parent_existing):
+                p_mapper = sa_inspect(parent_existing)
+                c_mapper = sa_inspect(cls)
+                if p_mapper.polymorphic_map.get(cls.__name__) is not c_mapper:
+                    p_mapper.polymorphic_map[cls.__name__] = c_mapper
             return _COMPILED_TABLES[cls]
 
         parent: type[Entity] | None = cls.__oo_parent_entity__

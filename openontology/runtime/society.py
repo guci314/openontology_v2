@@ -19,10 +19,12 @@ import inspect
 import json
 import os
 import re
+import shutil
 import sqlite3
 import uuid
 from contextlib import closing
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 
@@ -54,24 +56,7 @@ _INSTITUTION_TAGS = frozenset(
         "public_goods",
         "institution",
         "jurisdiction",
-        "arbitration",
-        "samr",
-        "bidding",
     }
-)
-_INSTITUTION_TEXT_HINTS = (
-    "税务",
-    "工商",
-    "市场监督",
-    "清算",
-    "财政",
-    "国库",
-    "仲裁",
-    "招投标",
-    "政府",
-    "交易所",
-    "合规稽核",
-    "法域覆层",
 )
 
 
@@ -148,6 +133,8 @@ class SocietyWorldRecord(BaseModel):
     default_role: str = ""
     default_actor_id: str = ""
     roles: list[dict[str, str]] = Field(default_factory=list)
+    public_roles: list[dict[str, str]] = Field(default_factory=list)
+    public_services: list[str] = Field(default_factory=list)
     unbound_requires: list[str] = Field(default_factory=list)
     created_at: str = ""
     updated_at: str = ""
@@ -157,7 +144,7 @@ def _infer_category(onto: Ontology, tags: Sequence[str] = (), *, source: str = "
     low_tags = {str(t).strip().lower() for t in tags if str(t).strip()}
     if low_tags & _INDIVIDUAL_TAGS:
         return "individual"
-    # Structural heuristic: pooled party entity carrying rls_tag + unscoped steward role -> individual pool
+    # Structural fact: pooled party entity carrying rls_tag + unscoped steward role -> individual pool
     has_party_rls = any(
         getattr(e, "__oo_archetype__", None) == "party" and bool(getattr(e, "__oo_rls__", ()))
         for e in onto.entities.values()
@@ -171,21 +158,41 @@ def _infer_category(onto: Ontology, tags: Sequence[str] = (), *, source: str = "
         return "institution"
     if source == "stdlib" and "l2" in low_tags:
         return "institution"
-    hay_text = f"{onto.name} {onto.description} {' '.join(low_tags)}".lower()
-    if any(tok in hay_text for tok in _INSTITUTION_TAGS) or any(zh in hay_text for zh in _INSTITUTION_TEXT_HINTS):
-        return "institution"
     return "enterprise"
 
 
 def _extract_ontology_from_module(mod: Any) -> Ontology | None:
-    ontos = [v for v in vars(mod).values() if isinstance(v, Ontology)]
+    seen_ids: set[int] = set()
+    ontos: list[Ontology] = []
+    for v in vars(mod).values():
+        if isinstance(v, Ontology) and id(v) not in seen_ids:
+            seen_ids.add(id(v))
+            ontos.append(v)
+    if not ontos:
+        return None
     if len(ontos) == 1:
         return ontos[0]
     for name in ("ontology", "domain", "onto"):
         val = getattr(mod, name, None)
         if isinstance(val, Ontology):
             return val
-    return ontos[0] if ontos else None
+    # Exclude ontologies that are merely imported parent bases of a composite Ontology in the same module
+    imported_parent_ids: set[int] = set()
+    for o in ontos:
+        for p in getattr(o, "parents", ()):
+            imported_parent_ids.add(id(p))
+    top_level = [o for o in ontos if id(o) not in imported_parent_ids] or ontos
+    mod_file = str(getattr(mod, "__file__", "") or "").lower()
+    top_level.sort(
+        key=lambda o: (
+            1 if (o.name and o.name.lower() in mod_file) else 0,
+            len(getattr(o, "parents", ())),
+            len(o.entities),
+            len(o.services) + len(o.roles),
+        ),
+        reverse=True,
+    )
+    return top_level[0]
 
 
 def _summarize_ontology(
@@ -323,6 +330,12 @@ class OntologyRegistry:
                 if onto.name in seen_onto_names:
                     continue
                 seen_onto_names.add(onto.name)
+                mod_doc = ""
+                if getattr(mod, "__doc__", None):
+                    first_doc = str(mod.__doc__).strip().splitlines()[0].strip()
+                    if first_doc:
+                        mod_doc = re.sub(r"\s*(?:—|--)?\s*\(?pure\s+PIM[^)]*\)?\.?$", "", first_doc, flags=re.IGNORECASE).strip(" .—-")
+                eff_desc = str(onto.description or "").strip() or mod_doc
                 oid = f"workspace:{slug}"
                 entries[oid] = _summarize_ontology(
                     ontology_id=oid,
@@ -332,7 +345,7 @@ class OntologyRegistry:
                     module_path=str(dom_path),
                     runtime_module=rt_path,
                     tags=["workspace", slug],
-                    description=onto.description,
+                    description=eff_desc,
                 )
                 ontos[oid] = onto
         return entries, ontos
@@ -640,9 +653,10 @@ class WorldSociety:
         eff_display = str(display_name or "").strip() or (
             selected_entries[0].label if len(selected_entries) == 1 else " + ".join(e.label for e in selected_entries)
         )
+        clean_cat = str(category or "").strip()
         eff_cat: SubjectCategory = (
-            category  # type: ignore[assignment]
-            if category in ("individual", "enterprise", "institution", "general")
+            clean_cat  # type: ignore[assignment]
+            if clean_cat in ("individual", "enterprise", "institution", "general")
             else selected_entries[0].category
         )
 
@@ -709,6 +723,19 @@ class WorldSociety:
                 {"name": rname, "label": _short_label(rspec.description, rname)}
                 for rname, rspec in non_public_roles
             ]
+            public_roles_list = [
+                {"name": rname, "label": _short_label(rspec.description, rname)}
+                for rname, rspec in sorted(rt.ontology.public_roles.items())
+            ]
+            public_services_list = sorted(
+                sname
+                for sname, sspec in rt.ontology.public_services.items()
+                if (not sspec.implements)
+                and any(
+                    op.public and not op.is_webhook and not getattr(op, "ui_hidden", False)
+                    for op in sspec.operations.values()
+                )
+            )
             def_role = roles_list[0]["name"] if roles_list else ""
             def_actor = by_target[def_role][0].actor_id if (def_role and by_target.get(def_role)) else ""
             unbound_req = sorted(
@@ -728,7 +755,9 @@ class WorldSociety:
                 provides={
                     "roles": [r["name"] for r in roles_list],
                     "services": sorted(rt.ontology.public_services.keys()),
+                    "public_services": public_services_list,
                     "agents": sorted(rt.ontology.public_roles.keys()),
+                    "public_roles": public_roles_list,
                     "category": eff_cat,
                     "instance_id": eff_inst_id,
                     "ontology_ids": [e.ontology_id for e in selected_entries],
@@ -751,6 +780,8 @@ class WorldSociety:
             default_role=def_role,
             default_actor_id=def_actor,
             roles=roles_list,
+            public_roles=public_roles_list,
+            public_services=public_services_list,
             unbound_requires=unbound_req,
             created_at=now,
             updated_at=now,
@@ -759,6 +790,116 @@ class WorldSociety:
         mf["worlds"] = worlds_map
         self._save_manifest(mf)
         return record
+
+    def delete_world(
+        self,
+        instance_id: str,
+        *,
+        reason: str = "主动注销世界实例",
+    ) -> dict[str, Any]:
+        """Permanently deregister & delete a society world instance with zero-gap CRL revocation.
+
+        1. Verifies ``instance_id`` exists in manifest (raises ``NotFoundError`` otherwise);
+        2. Collects the world's URI and any pooled logical subject URIs hosted in its DB;
+        3. Synchronously revokes every non-revoked cross-world binding touching any affected URI
+           in the authoritative ``relay_revocations`` CRL & ``relay_bindings`` table;
+        4. Unregisters matching catalog entries from ``relay_worlds``;
+        5. Removes the entry from ``society.json`` and safely deletes ``worlds/<instance_id>/``
+           only after asserting strict parent-directory containment (path-traversal proof).
+        """
+        clean_id = str(instance_id or "").strip()
+        if not clean_id:
+            raise NotFoundError("instance_id 不能为空", code="SOCIETY_WORLD_NOT_FOUND")
+        mf = self._load_manifest()
+        worlds_map: dict[str, Any] = dict(mf.get("worlds") or {})
+        raw_entry = worlds_map.get(clean_id)
+        if not isinstance(raw_entry, dict):
+            raise NotFoundError(
+                f"虚拟社会中不存在编号为 {clean_id!r} 的世界实例",
+                code="SOCIETY_WORLD_NOT_FOUND",
+            )
+        rec = SocietyWorldRecord.model_validate(raw_entry)
+        clean_reason = str(reason or "").strip() or "主动注销世界实例"
+
+        # Normalize DB path to locate any pooled logical subjects (e.g. individual pool) inside this world DB
+        canon_db = ""
+        if rec.db_path and ":memory:" not in rec.db_path:
+            raw_db = rec.db_path[len("sqlite:///") :] if rec.db_path.startswith("sqlite:///") else rec.db_path
+            try:
+                canon_db = str(Path(raw_db).expanduser().resolve())
+            except Exception:
+                canon_db = raw_db
+
+        affected_uris: set[str] = {rec.world_uri} if rec.world_uri else set()
+        for rw in self._relay.list_worlds():
+            wuri = str(rw.get("world_uri") or "")
+            prov = rw.get("provides") if isinstance(rw.get("provides"), dict) else {}
+            raw_rw_db = str(rw.get("db_path") or "")
+            rw_clean = raw_rw_db[len("sqlite:///") :] if raw_rw_db.startswith("sqlite:///") else raw_rw_db
+            rw_canon = ""
+            if rw_clean and ":memory:" not in rw_clean:
+                try:
+                    rw_canon = str(Path(rw_clean).expanduser().resolve())
+                except Exception:
+                    rw_canon = rw_clean
+            if (
+                wuri == rec.world_uri
+                or str(prov.get("instance_id") or "") == rec.instance_id
+                or (canon_db and rw_canon and rw_canon == canon_db)
+            ):
+                if wuri:
+                    affected_uris.add(wuri)
+
+        # Zero-gap CRL revocation for every non-revoked cross-world binding touching this world or its pooled subjects
+        revoked_bindings: list[str] = []
+        for b in self._relay.list_bindings(include_revoked=True):
+            if b.status == "revoked":
+                continue
+            if b.host_world_uri in affected_uris or b.bound_world_uri in affected_uris:
+                revoker = b.host_world_uri if b.host_world_uri in affected_uris else b.bound_world_uri
+                self._relay.revoke_in_crl(
+                    revoker_world_uri=revoker,
+                    host_world_uri=b.host_world_uri,
+                    bound_world_uri=b.bound_world_uri,
+                    slot_name=b.slot_name,
+                    binding_id=b.binding_id,
+                    reason=clean_reason,
+                )
+                revoked_bindings.append(b.binding_id)
+
+        unregistered_worlds = self._relay.unregister_worlds(
+            sorted(affected_uris),
+            db_paths=[canon_db] if canon_db else (),
+        )
+
+        # Remove from society.json manifest
+        worlds_map.pop(clean_id, None)
+        mf["worlds"] = worlds_map
+        self._save_manifest(mf)
+
+        # Path-traversal-safe deletion of worlds/<instance_id>/
+        removed_dir = False
+        worlds_root = self.worlds_dir.resolve()
+        candidate_dir = (self.worlds_dir / rec.instance_id).resolve()
+        if candidate_dir.parent != worlds_root:
+            raise GovernanceViolationError(
+                f"非法世界目录路径，已拦截路径穿越：{rec.instance_id!r}",
+                code="SOCIETY_PATH_TRAVERSAL_BLOCKED",
+            )
+        if candidate_dir.exists() and candidate_dir.is_dir():
+            shutil.rmtree(candidate_dir)
+            removed_dir = True
+
+        return {
+            "instance_id": rec.instance_id,
+            "world_uri": rec.world_uri,
+            "display_name": rec.display_name,
+            "revoked_bindings": revoked_bindings,
+            "revoked_count": len(revoked_bindings),
+            "unregistered_worlds": unregistered_worlds,
+            "removed_dir": removed_dir,
+            "reason": clean_reason,
+        }
 
     def register_observed_world(
         self,
@@ -844,6 +985,10 @@ class WorldSociety:
 
         seen_world_uris: set[str] = set()
         seen_db_paths: set[str] = set()
+        relay_prov_by_uri = {
+            str(rw.get("world_uri") or ""): (rw.get("provides") if isinstance(rw.get("provides"), dict) else {})
+            for rw in relay_worlds
+        }
         # 1. Include all manifest worlds
         for rec in manifest_worlds.values():
             seen_world_uris.add(rec.world_uri)
@@ -852,6 +997,13 @@ class WorldSociety:
                     seen_db_paths.add(str(Path(rec.db_path).expanduser().resolve()))
                 except Exception:
                     seen_db_paths.add(rec.db_path)
+            rprov = relay_prov_by_uri.get(rec.world_uri) or {}
+            pub_roles_val = list(rec.public_roles) or [
+                p for p in (rprov.get("public_roles") or ()) if isinstance(p, dict) and p.get("name")
+            ]
+            pub_svcs_val = list(rec.public_services) or [
+                str(s) for s in (rprov.get("public_services") or ()) if isinstance(s, str)
+            ]
             item: dict[str, Any] = {
                 "instance_id": rec.instance_id,
                 "world_uri": rec.world_uri,
@@ -862,6 +1014,8 @@ class WorldSociety:
                 "default_role": rec.default_role,
                 "default_actor_id": rec.default_actor_id,
                 "roles": list(rec.roles),
+                "public_roles": pub_roles_val,
+                "public_services": pub_svcs_val,
                 "unbound_requires": list(rec.unbound_requires),
                 "active_bindings_count": active_by_host.get(rec.world_uri, 0),
                 "created_at": rec.created_at,
@@ -898,6 +1052,9 @@ class WorldSociety:
                         "status": str(safe_prof.get("status") or "active"),
                         "subject_role": str(prov.get("subject_role") or ""),
                         "subject_actor_id": str(prov.get("subject_actor_id") or ""),
+                        "public_roles": [
+                            p for p in (prov.get("public_roles") or ()) if isinstance(p, dict) and p.get("name")
+                        ],
                         "active_bindings_count": active_by_bound.get(wuri, 0),
                         **({"runtime_module": rw.get("runtime_module", ""), "db_path": rw.get("db_path", "")} if include_paths else {}),
                     }
@@ -927,6 +1084,12 @@ class WorldSociety:
                 "default_role": (prov.get("roles") or [""])[0] if isinstance(prov.get("roles"), list) and prov.get("roles") else "",
                 "default_actor_id": "",
                 "roles": [{"name": r, "label": r} for r in (prov.get("roles") or ()) if isinstance(r, str)],
+                "public_roles": [
+                    p for p in (prov.get("public_roles") or ()) if isinstance(p, dict) and p.get("name")
+                ],
+                "public_services": [
+                    str(s) for s in (prov.get("public_services") or ()) if isinstance(s, str)
+                ],
                 "unbound_requires": list(prov.get("unbound_requires") or ()),
                 "active_bindings_count": active_by_host.get(wuri, 0),
             }
@@ -940,6 +1103,86 @@ class WorldSociety:
             else:
                 enterprises.append(item_rw)
 
+        display_name_map: dict[str, str] = {}
+        for grp in (individual_hosts, individuals, enterprises, institutions):
+            for entry in grp:
+                u = str(entry.get("world_uri") or "").strip()
+                dn = str(entry.get("display_name") or "").strip()
+                if u and dn:
+                    display_name_map[u] = dn
+        for b in bindings_raw:
+            if b.bound_world_uri and b.bound_display_name and b.bound_world_uri not in display_name_map:
+                display_name_map[b.bound_world_uri] = b.bound_display_name
+
+        try:
+            clearing_data = self._relay.summarize_messages(limit=20, display_names=display_name_map)
+            clearing_summary = clearing_data["summary"]
+            clearing_flows = clearing_data["flows"]
+        except Exception:
+            clearing_summary = {
+                "total_messages": 0,
+                "delivered_count": 0,
+                "in_transit_count": 0,
+                "rejected_count": 0,
+                "settled_clearing_count": 0,
+                "settled_clearing_volume": "0.00",
+                "in_transit_clearing_volume": "0.00",
+            }
+            clearing_flows = []
+
+        active_bindings_cnt = sum(1 for b in bindings_out if b.get("status") == "active")
+        pending_bindings_cnt = sum(1 for b in bindings_out if b.get("status") == "pending")
+        settled_vol = Decimal(str(clearing_summary.get("settled_clearing_volume") or "0.00"))
+        in_transit_vol = Decimal(str(clearing_summary.get("in_transit_clearing_volume") or "0.00"))
+        delivered_cnt = int(clearing_summary.get("delivered_count") or 0)
+        in_transit_cnt = int(clearing_summary.get("in_transit_count") or 0)
+        rejected_cnt = int(clearing_summary.get("rejected_count") or 0)
+        settled_cnt = int(clearing_summary.get("settled_clearing_count") or 0)
+        total_subjects = len(enterprises) + len(institutions) + len(individuals)
+        macro_kpis = [
+            {
+                "label": "社会主体总数",
+                "value": str(total_subjects),
+                "formatted_value": f"{total_subjects} 个",
+                "subtitle": f"{len(enterprises)} 企业 · {len(individuals)} 自然人 · {len(institutions)} 机构",
+                "kind": "number",
+                "alert": False,
+            },
+            {
+                "label": "活跃跨世界绑定",
+                "value": str(active_bindings_cnt),
+                "formatted_value": f"{active_bindings_cnt} 条",
+                "subtitle": f"{pending_bindings_cnt} 待确认 · {len(revocations)} 次权威吊销",
+                "kind": "number",
+                "alert": pending_bindings_cnt > 0,
+            },
+            {
+                "label": "跨世界已清算总额",
+                "value": f"{settled_vol:.2f}",
+                "formatted_value": f"¥{settled_vol:,.2f}",
+                "subtitle": f"{settled_cnt} 笔资金 · 共 {delivered_cnt} 笔已达",
+                "kind": "money",
+                "alert": False,
+            },
+            {
+                "label": "在途清算金额",
+                "value": f"{in_transit_vol:.2f}",
+                "formatted_value": f"¥{in_transit_vol:,.2f}",
+                "subtitle": (
+                    f"{in_transit_cnt} 笔在途 · {rejected_cnt} 笔拒收退回"
+                    if (in_transit_cnt > 0 or rejected_cnt > 0)
+                    else "0 笔在途 · 清算零滞留"
+                ),
+                "kind": "money",
+                "alert": in_transit_cnt > 0,
+            },
+        ]
+
+        try:
+            negotiation_threads = self._relay.list_counter_threads(limit=20, display_names=display_name_map)
+        except Exception:
+            negotiation_threads = []
+
         return {
             "society_id": str(mf.get("society_id") or "default"),
             "name": str(mf.get("name") or "默认虚拟社会"),
@@ -949,12 +1192,16 @@ class WorldSociety:
             "institutions": institutions,
             "bindings": bindings_out,
             "revocations": revocations,
+            "clearing_summary": clearing_summary,
+            "clearing_flows": clearing_flows,
+            "negotiation_threads": negotiation_threads,
+            "macro_kpis": macro_kpis,
             "counts": {
                 "individuals": len(individuals),
                 "individual_hosts": len(individual_hosts),
                 "enterprises": len(enterprises),
                 "institutions": len(institutions),
-                "active_bindings": sum(1 for b in bindings_out if b.get("status") == "active"),
+                "active_bindings": active_bindings_cnt,
             },
         }
 

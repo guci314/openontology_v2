@@ -114,7 +114,7 @@ _FILTER_VALUE_ZH: dict[str, str] = {
     "OPEN": "待处理",
     "IN_PROGRESS": "处理中",
     "COMPLETED": "已完成",
-    "REJECTED": "已驳回",
+    "REJECTED": "已退回",
     "CANCELLED": "已取消",
 }
 
@@ -173,6 +173,7 @@ def build_role_card(
     role_labels: Mapping[str, str] | None = None,
     field_labels: Mapping[str, str] | None = None,
     ontology_label: str = "",
+    dashboard: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a ``role`` human-operator workbench card (RFC-0003 §3.1)."""
     formatted_items: list[dict[str, Any]] = []
@@ -278,6 +279,7 @@ def build_role_card(
                 "claimed_by": claimed_by,
                 "claimed_by_label": str(act_lbls.get(claimed_by) or _clean_actor_label(claimed_by, "", r_lbls)),
                 "operation": str(wi.get("operation") or ""),
+                **({"operation_label": str(wi["operation_label"])} if wi.get("operation_label") else {}),
                 "summary": str(wi.get("summary") or ""),
                 "status": st,
                 "created_at": str(wi.get("created_at") or ""),
@@ -361,6 +363,7 @@ def build_role_card(
                 **({"entity_modules": dict(entity_modules)} if entity_modules else {}),
                 **({"module_labels": dict(module_labels)} if module_labels else {}),
             },
+            **({"dashboard": dict(dashboard)} if dashboard else {}),
         },
         interactions=[],
     )
@@ -487,6 +490,7 @@ def build_mailbox_card(
                 "bucket": str(wi.get("_bucket") or "mine"),
                 "urgent": bool(wi.get("_urgent", False)),
                 "operation": str(wi.get("operation") or ""),
+                **({"operation_label": str(wi["operation_label"])} if wi.get("operation_label") else {}),
                 "summary": str(wi.get("summary") or ""),
                 "status": st,
                 "created_at": str(wi.get("created_at") or ""),
@@ -578,6 +582,8 @@ def build_entity_detail_card(
     actor_labels: Mapping[str, str] | None = None,
     ontology_label: str = "",
     unmasked: bool = False,
+    row_actions: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    create_actions: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Build an ``entity`` detail card with FSM progress, masked badges, Ref links, child tables & available actions."""
     pk_val = item.get(primary_key_field)
@@ -614,7 +620,8 @@ def build_entity_detail_card(
         if ref_target and val is not None and str(val) != "" and not hide_val:
             target_pk = (ref_pk_map or {}).get(str(ref_target))
             where_clause = {target_pk: val} if target_pk else {}
-            btn_ref_text = disp_val or str(val)
+            raw_ref_text = disp_val or str(val)
+            btn_ref_text = str(val) if len(raw_ref_text) > 32 else raw_ref_text
             ref_disp_type = (entity_labels or {}).get(str(ref_target)) or str(ref_target)
             interactions.append(
                 CardActionIntent(
@@ -623,7 +630,7 @@ def build_entity_detail_card(
                     style="secondary",
                     execution=CardExecution(
                         tool="query_objects",
-                        params={"session_id": session_id, "entity": str(ref_target), "where": where_clause},
+                        params={"session_id": session_id, "entity": str(ref_target), "where": where_clause, "limit": 1},
                     ),
                     fallback_prompt=f"查看关联 {ref_disp_type} 主键 {val} 的详情",
                 )
@@ -674,6 +681,10 @@ def build_entity_detail_card(
         payload_dict["notice"] = notice
     if state_labels:
         payload_dict["state_labels"] = dict(state_labels)
+    if row_actions:
+        payload_dict["row_actions"] = {str(k): list(v) for k, v in row_actions.items()}
+    if create_actions:
+        payload_dict["create_actions"] = [dict(a) for a in create_actions]
 
     env = CardEnvelope(
         card_type="entity",
@@ -717,6 +728,8 @@ def build_entity_table_card(
     actor_labels: Mapping[str, str] | None = None,
     ontology_label: str = "",
     unmasked: bool = False,
+    row_actions: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    create_actions: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Build an ``entity`` table card for multi-row, searched, filtered, or empty ``query_objects`` results."""
     disp_entity = entity_label or entity_type
@@ -735,6 +748,56 @@ def build_entity_table_card(
     status_idx = next((i for i, c in enumerate(columns) if c["name"] == "status"), None)
     if status_idx is not None and status_idx > 1:
         columns.insert(1, columns.pop(status_idx))
+    # For wide enterprise tables (> 8 columns), hoist up to 3 core non-masked numeric/monetary columns right after
+    # PK + status + primary subject so key totals/balances/exposures appear on the first 1440px viewport without scrolling
+    if len(columns) > 8:
+        _KEY_NUM_HINTS = (
+            "total", "amount", "gross", "net", "tax", "balance", "open", "exposure",
+            "payable", "receivable", "credit", "limit", "price", "qty", "quantity",
+            "额", "价", "税", "余额", "敞口", "核销", "数量",
+        )
+        anchor = 2 if (status_idx is not None) else 1
+        if len(columns) > anchor:
+            # Keep 1 primary Ref/name/title subject column right after PK/status if present
+            subj_idx = next(
+                (
+                    i
+                    for i in range(anchor, len(columns))
+                    if not columns[i]["masked"]
+                    and (
+                        columns[i].get("ref_target")
+                        or any(tok in columns[i]["name"].lower() for tok in ("name", "title", "label"))
+                    )
+                    and not columns[i]["name"].lower().endswith(("_org", "_company", "_unit", "_group"))
+                ),
+                None,
+            )
+            if subj_idx is not None and subj_idx > anchor:
+                columns.insert(anchor, columns.pop(subj_idx))
+            anchor += 1
+        key_num_indices = [
+            i
+            for i in range(anchor, len(columns))
+            if not columns[i]["masked"]
+            and (
+                "decimal" in columns[i]["type"].lower()
+                or any(tok in f"{columns[i]['name'].lower()} {columns[i]['label']}" for tok in _KEY_NUM_HINTS)
+            )
+            and not any(tok in columns[i]["name"].lower() for tok in ("rate", "pct", "ratio", "days", "seq", "id"))
+        ]
+        # Prefer explicit Decimal monetary/total fields first
+        key_num_indices.sort(
+            key=lambda i: (
+                0 if "decimal" in columns[i]["type"].lower() else 1,
+                0 if any(tok in columns[i]["name"].lower() for tok in ("total", "gross", "amount", "balance", "open", "exposure")) else 1,
+                i,
+            )
+        )
+        hoisted = [columns[i] for i in key_num_indices[:3]]
+        hoisted_names = {c["name"] for c in hoisted}
+        if hoisted:
+            rest = [c for c in columns[anchor:] if c["name"] not in hoisted_names]
+            columns = columns[:anchor] + hoisted + rest
     masked_cols = {c["name"] for c in columns if c["masked"]}
     safe_rows = [
         dict(r) if unmasked else {k: ("***" if k in masked_cols else v) for k, v in dict(r).items()}
@@ -783,6 +846,10 @@ def build_entity_table_card(
     }
     if state_labels:
         payload_dict["state_labels"] = dict(state_labels)
+    if row_actions:
+        payload_dict["row_actions"] = {str(k): list(v) for k, v in row_actions.items()}
+    if create_actions:
+        payload_dict["create_actions"] = [dict(a) for a in create_actions]
     env = CardEnvelope(
         card_type="entity",
         card_id=f"card_tbl_{uuid.uuid4().hex[:8]}",
@@ -903,8 +970,24 @@ def _format_entity_diffs(
         }
         if et_state_map:
             entry["state_labels"] = et_state_map
-        if et_choice_map:
-            entry["choice_labels"] = et_choice_map
+        if et_choice_map and changes:
+            pruned_choice_map: dict[str, dict[str, str]] = {}
+            for ch in changes:
+                cf = str(ch.get("field") or "")
+                cmap = et_choice_map.get(cf)
+                if not cmap:
+                    continue
+                matched_kv: dict[str, str] = {}
+                for raw_v in (ch.get("before"), ch.get("after")):
+                    if raw_v is None:
+                        continue
+                    sv = str(raw_v)
+                    if sv in cmap:
+                        matched_kv[sv] = cmap[sv]
+                if matched_kv:
+                    pruned_choice_map.setdefault(cf, {}).update(matched_kv)
+            if pruned_choice_map:
+                entry["choice_labels"] = pruned_choice_map
         formatted.append(entry)
     op_order = {"UPDATE": 0, "CREATE": 1, "DELETE": 2}
     formatted.sort(key=lambda item: (op_order.get(item["op"], 9), item["entity_type"], item["entity_id"]))
@@ -957,6 +1040,7 @@ def build_service_card(
     diff_hash: str | None = None,
     staged_outbox: Sequence[Mapping[str, Any]] = (),
     requires_confirm: bool = False,
+    action_style: Literal["primary", "danger"] | None = None,
     state_labels: Mapping[str, str] | None = None,
     state_labels_by_entity: Mapping[str, Mapping[str, str]] | None = None,
     choice_labels_by_entity: Mapping[str, Mapping[str, Mapping[str, str]]] | None = None,
@@ -1006,9 +1090,13 @@ def build_service_card(
         "readonly_result": "查询（不修改业务数据）",
         "form": "请填写业务参数后提交",
         "dry_run_preview": (
-            "提交前确认核对（尚未生效，含待发送外部系统指令，请核对后确认）"
-            if safe_outbox
-            else "提交前确认核对（尚未生效，请核对以下变动明细）"
+            "沙盘演练确认核对（确认后不会向真实外部系统写入，外部指令将自动熔断）"
+            if (mode == "sandbox" and safe_outbox)
+            else (
+                "提交前确认核对（尚未生效，含待发送外部系统指令，请核对后确认）"
+                if safe_outbox
+                else "提交前确认核对（尚未生效，请核对以下变动明细）"
+            )
         ),
         "committed": (
             sync_reject_summary
@@ -1159,6 +1247,7 @@ def build_service_card(
                 "kind": target_kind,
                 "readonly": readonly,
                 "description": description,
+                **({"style": action_style} if action_style in ("primary", "danger") else {}),
             },
             "params": safe_params,
             "input_schema": dict(input_schema) if input_schema is not None else None,

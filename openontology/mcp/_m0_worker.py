@@ -34,6 +34,7 @@ from ..runtime import (
     RuntimeGateway,
     SandboxAdapterGuard,
     enforce_runtime_caller_access,
+    get_counter_chat,
     resolve_simulation_model,
 )
 from ..runtime.loader import build_persistent_runtime as _build_persistent_runtime
@@ -59,15 +60,23 @@ from ._m0_worker_helpers import (
     friendly_error as _friendly_error_helper,
     handle_actor_ops as _handle_actor_ops,
     handle_binding_ops as _handle_binding_ops,
+    handle_counter_ops as _handle_counter_ops,
     infer_action_target_states as _infer_action_target_states,
     infer_allowed_guard_states as _infer_allowed_guard_states,
     is_creation_method as _is_creation_method,
     is_destructive_method as _is_destructive_method,
+    managed_public_roles_for_actor as _managed_public_roles_for_actor,
     order_role_entities as _order_role_entities,
     query_ref_options as _query_ref_options_helper,
     redact_masked as _redact_masked,
     resolve_sole_default_human_actor as _resolve_sole_default_human_actor,
     resolve_workitem_payload_field_labels as _resolve_wi_payload_labels,
+)
+from ._workbench_dashboard import (
+    build_role_dashboard as _build_role_dashboard,
+    classify_action_style as _classify_action_style,
+    compute_row_actions_for_entity as _compute_row_actions_for_entity,
+    skill_operation_labels as _skill_operation_labels,
 )
 from .cards import (
     CardActionIntent,
@@ -388,8 +397,11 @@ class M0SessionWorker:
 
     def _choice_labels_by_entity_map(self) -> dict[str, dict[str, dict[str, str]]]:
         out: dict[str, dict[str, dict[str, str]]] = {}
+        op_labels = _skill_operation_labels(self.runtime.ontology)
         for en, ec in self.runtime.ontology.entities.items():
             fmap = {fn: dict(fm.choice_labels) for fn, fm in ec.__oo_fields__.items() if getattr(fm, "choice_labels", None)}
+            if op_labels and issubclass(ec, WorkItem):
+                fmap.setdefault("operation", {}).update(op_labels)
             if fmap:
                 out[en] = fmap
         return out
@@ -691,30 +703,8 @@ class M0SessionWorker:
                                 "input_schema": self._enrich_action_schema(ospec.input_schema(), aspec),
                             }
                         )
-        wi_types = self._work_item_types()
-        for rname, rspec in sorted(self.runtime.ontology.public_roles.items()):
-            if self._public_role_filter and rname != self._public_role_filter:
-                continue
-            for aname in rspec.allowed_actions:
-                if aname in seen_write:
-                    continue
-                aspec = self.runtime.ontology.actions.get(aname)
-                if aspec is None:
-                    continue
-                if aspec.entity_cls is not None and aspec.entity_cls.__name__ in wi_types:
-                    continue
-                if not self.runtime.ontology.is_role_allowed(rname, aspec, role_spec=rspec):
-                    continue
-                seen_write.add(aname)
-                write_ops.append(
-                    {
-                        "name": aname,
-                        "kind": "service_op" if aspec.service_cls is not None else "entity_action",
-                        "description": aspec.description or aname,
-                        "input_schema": self._enrich_action_schema(aspec.json_schema(), aspec),
-                        "public_role": rname,
-                    }
-                )
+        # RFC-0012 Decision 1: surface='public' exposes symbolic public Service ops ONLY;
+        # public Role (Provides: AgentInterface) is served exclusively via conversational counter_chat!
         return write_ops, readonly_ops
 
     def _display_label_from_doc(self, desc: str | None, fallback: str) -> str:
@@ -824,9 +814,19 @@ class M0SessionWorker:
             write_ops, readonly_ops = self._public_surface_ops()
             pub_sops: list[dict[str, str]] = []
             pub_desc_parts: list[str] = []
+            pub_roles_meta: list[dict[str, str]] = []
+            chat_mgr = get_counter_chat(self.runtime)
             for rname, rspec in sorted(self.runtime.ontology.public_roles.items()):
                 if self._public_role_filter and rname != self._public_role_filter:
                     continue
+                pub_roles_meta.append(
+                    {
+                        "name": rname,
+                        "label": self._display_label_from_doc(rspec.description, rname),
+                        "description": rspec.description or rname,
+                        "handler_mode": chat_mgr.get_handler_mode(rname, self.actor.rls_tags),
+                    }
+                )
                 if rspec.description:
                     pub_desc_parts.append(rspec.description)
                 for s in rspec.sops:
@@ -846,8 +846,11 @@ class M0SessionWorker:
                 "name": portal_title,
                 "description": "；".join(pub_desc_parts)
                 if pub_desc_parts
-                else "对外开放服务入口：可直接在下方填写参数发起查询或提交请求。",
+                else "对外开放服务入口：可直接通过自助服务表单提交，或联系柜台开启对话。",
                 "public": True,
+                "world_uri": self.runtime.world_uri,
+                "world_display_name": self._world_display_name or self._ontology_display_label(),
+                "public_roles": pub_roles_meta,
                 "can_delegate_to": [],
                 "sops": pub_sops,
             }
@@ -865,7 +868,7 @@ class M0SessionWorker:
                 readonly_ops=readonly_ops,
                 entities=[],
             )
-            card["title"] = f"{self._ontology_display_label()} · {portal_title}"
+            card["title"] = f"{self._world_display_name or self._ontology_display_label()} · {portal_title}"
             return card
 
         role_spec = self.runtime.ontology.roles.get(self.actor.role)
@@ -957,7 +960,7 @@ class M0SessionWorker:
                     "kind": kind,
                     "description": tool["description"],
                     "requires_confirm": req_conf,
-                    "style": "danger" if (req_conf or _is_destructive_method(aspec.method_name if aspec else None)) else "primary",
+                    "style": _classify_action_style(self.runtime.ontology, aspec),
                     "input_schema": in_schema,
                 }
             )
@@ -969,7 +972,7 @@ class M0SessionWorker:
         for sname, sspec in sorted(self.runtime.ontology.services.items()):
             svc_lbl = self._display_label_from_doc(sspec.description, sname)
             for oname, ospec in sorted(sspec.operations.items()):
-                if not ospec.readonly or getattr(ospec, "ui_hidden", False):
+                if not ospec.readonly or getattr(ospec, "ui_hidden", False) or getattr(ospec, "kpi", False):
                     continue
                 if not self.runtime.ontology.is_service_op_allowed(self.actor.role, sspec, ospec, role_spec=role_spec):
                     continue
@@ -1016,6 +1019,8 @@ class M0SessionWorker:
             "display_name": role_disp,
             "description": role_spec.description if role_spec else "System administrator",
             "public": bool(role_spec.public) if role_spec else False,
+            "world_uri": self.runtime.world_uri,
+            "managed_public_roles": _managed_public_roles_for_actor(self.runtime, self.actor),
             "can_delegate_to": list(role_spec.can_delegate_to) if role_spec else [],
             "sops": [
                 {"name": s.name, "trigger": s.trigger, "instructions": s.instructions}
@@ -1152,6 +1157,18 @@ class M0SessionWorker:
             if n in self.runtime.ontology.entity_modules
         }
         module_labels_map = {mname: mspec.label for mname, mspec in self.runtime.ontology.modules.items()}
+        dashboard_payload = _build_role_dashboard(
+            self,
+            role_spec,
+            write_ops=write_ops,
+            readonly_ops=readonly_ops,
+            role_entities=role_entities,
+            entity_labels=entity_labels_map,
+            entity_counts=entity_counts,
+            entity_kinds=entity_kinds_map,
+            inbox_items=active_items,
+            reply_items=_json_safe(reply_items[:20]),
+        )
         return build_role_card(
             ontology=self.runtime.ontology.name,
             ontology_label=self._ontology_display_label(),
@@ -1167,6 +1184,7 @@ class M0SessionWorker:
             readonly_ops=readonly_ops,
             entities=role_entities,
             entity_labels=entity_labels_map,
+            dashboard=dashboard_payload,
             entity_counts=entity_counts,
             entity_kinds=entity_kinds_map,
             entity_modules=entity_modules_map,
@@ -1287,6 +1305,7 @@ class M0SessionWorker:
         if not ordered_ids:
             return []
         enriched: list[dict[str, Any]] = []
+        op_labels = _skill_operation_labels(self.runtime.ontology)
         with self.runtime._session_factory() as session:
             for iid in ordered_ids:
                 entry = dict(by_id[iid])
@@ -1299,6 +1318,9 @@ class M0SessionWorker:
                     res_text = str(getattr(wi, "resolution", "") or "")
                     if res_text:
                         entry["resolution"] = res_text
+                op_key = str(entry.get("operation") or "")
+                if op_key and op_key in op_labels:
+                    entry["operation_label"] = op_labels[op_key]
                 enriched.append(entry)
         return enriched
 
@@ -1434,6 +1456,27 @@ class M0SessionWorker:
                                 )
                             else:
                                 sr["_receipt_summary"] = ""
+                    # Put subclass business fields BEFORE verbose base WorkItem summary so key columns stay visible in 1440px viewports
+                    base_wi_fields = set(WorkItem.__oo_fields__.keys())
+                    pk_cname = child_cls.primary_key_name()
+                    def _wi_col_rank(col: Mapping[str, Any]) -> tuple[int, int]:
+                        cn = str(col["name"])
+                        if cn == pk_cname:
+                            return (0, 0)
+                        if cn == "status":
+                            return (1, 0)
+                        if cn not in base_wi_fields and cn != "_receipt_summary":
+                            return (2, 0)
+                        if cn == "claimed_by":
+                            return (3, 0)
+                        if cn == "resolution":
+                            return (4, 0)
+                        if cn == "_receipt_summary":
+                            return (5, 0)
+                        if cn == "summary":
+                            return (7, 0)
+                        return (6, 0)
+                    child_cols.sort(key=_wi_col_rank)
                 tables.append({
                     "entity_type": child_name, "label": self._entity_display_label(child_cls),
                     "ref_field": fname, "ref_field_label": str(fmeta.description or "").strip() or fname,
@@ -2138,6 +2181,10 @@ class M0SessionWorker:
                 if issubclass(target_cls, WorkItem):
                     wi_hide = {"reply_role", "operation", "from_role", "to_target", "assignee_actor_id", "payload", "result_payload", "rls_scope"}
                     tbl_specs = {k: v for k, v in tbl_specs.items() if k not in wi_hide}
+                tbl_row_acts: dict[str, list[dict[str, Any]]] = {}
+                tbl_create_acts: list[dict[str, Any]] = []
+                if not issubclass(target_cls, WorkItem):
+                    tbl_row_acts, tbl_create_acts, _ = _compute_row_actions_for_entity(self, target_cls, items)
                 out_q["card"] = build_entity_table_card(
                     ontology=self.runtime.ontology.name,
                     ontology_label=self._ontology_display_label(),
@@ -2163,6 +2210,8 @@ class M0SessionWorker:
                     role_labels=self._role_labels_map(),
                     actor_labels=self._actor_labels_map(),
                     unmasked=self.actor.unmasked,
+                    row_actions=tbl_row_acts,
+                    create_actions=tbl_create_acts,
                 )
         return out_q
 
@@ -2246,27 +2295,12 @@ class M0SessionWorker:
                         "系统回调接口仅限外部通道验签推送，禁止在对外公开服务台直接触发",
                         code="WEBHOOK_PUBLIC_SURFACE_FORBIDDEN",
                     )
-                return ("service", aspec.service_cls.__name__, aspec.method_name or "")
-        wi_types = self._work_item_types()
-        if aspec.entity_cls is None or aspec.entity_cls.__name__ not in wi_types:
-            for rname, rspec in sorted(self.runtime.ontology.public_roles.items()):
-                if self._public_role_filter and rname != self._public_role_filter:
-                    continue
-                if action_name in rspec.allowed_actions and self.runtime.ontology.is_role_allowed(rname, aspec, role_spec=rspec):
-                    return ("public_role", rname, action_name)
+                if self.runtime.ontology.is_role_allowed(self.actor.role, aspec):
+                    return ("service", aspec.service_cls.__name__, aspec.method_name or "")
         raise GovernanceViolationError(
-            f"Action {action_name!r} is private and cannot be invoked on surface='public'",
+            f"Action {action_name!r} is not a public Service @op; external visitors must use public Services or converse with a public Role counter",
             code="PUBLIC_BOUNDARY_REQUIRED",
         )
-
-    def _public_role_sdk(self, role_name: str) -> Any:
-        pub_actor = Actor(
-            actor_id=self.actor.actor_id,
-            role=role_name,
-            rls_tags=dict(self.actor.rls_tags),
-            unmasked=False,
-        )
-        return self.runtime.osdk(pub_actor)
 
     def invoke_action(self, params: Mapping[str, Any]) -> dict[str, Any]:
         action_name = str(params["action"])
@@ -2315,25 +2349,6 @@ class M0SessionWorker:
                     "return_value": _json_safe(gw_res.result),
                     "diff": [],
                     "diff_hash": None,
-                    "staged_outbox": [],
-                }
-            elif self.surface == "public" and pub_kind == "public_role":
-                pub_sdk = self._public_role_sdk(pub_target)
-                res = pub_sdk.actions.invoke(
-                    action_name,
-                    expected_diff_hash=str(expected_diff_hash) if expected_diff_hash else None,
-                    **action_params,
-                )
-                res_run_id = res.run_id
-                res_diff_hash = res.diff_hash
-                res_staged_outbox = list(res.staged_outbox or ())
-                # Encapsulate internal entity raw diffs on surface='public'
-                result_dict = {
-                    "action": action_name,
-                    "run_id": res_run_id,
-                    "return_value": _json_safe(res.return_value),
-                    "diff": [],
-                    "diff_hash": res_diff_hash,
                     "staged_outbox": [],
                 }
             else:
@@ -2388,6 +2403,7 @@ class M0SessionWorker:
                 diff_hash=res_diff_hash,
                 staged_outbox=formatted_outbox,
                 requires_confirm=self._action_requires_confirm(aspec),
+                action_style=_classify_action_style(self.runtime.ontology, aspec),
                 state_labels_by_entity=self._state_labels_by_entity_map(),
                 choice_labels_by_entity=self._choice_labels_by_entity_map(),
             )
@@ -2419,17 +2435,15 @@ class M0SessionWorker:
                     params=action_params,
                     input_schema=in_schema,
                     requires_confirm=req_confirm,
+                    action_style=_classify_action_style(self.runtime.ontology, aspec),
                 )
             return out_form
         raw_user_params = dict(action_params)
         action_params = self._fill_auto_id_params(action_name, action_params)
         try:
-            pub_kind, pub_target, _pub_op = self._assert_public_action_allowed(action_name)
+            self._assert_public_action_allowed(action_name)
             self._sync_live_clock(persist=False)
-            if self.surface == "public" and pub_kind == "public_role":
-                res = self._public_role_sdk(pub_target).actions.dry_run(action_name, **action_params)
-            else:
-                res = self.sdk.actions.dry_run(action_name, **action_params)
+            res = self.sdk.actions.dry_run(action_name, **action_params)
         except Exception as exc:
             if self.emit_cards:
                 setattr(exc, "_oo_card", self._build_rejected_service_card(action_name, raw_user_params, exc))
@@ -2462,6 +2476,7 @@ class M0SessionWorker:
                 diff_hash=res.diff_hash,
                 staged_outbox=formatted_outbox,
                 requires_confirm=req_confirm,
+                action_style=_classify_action_style(self.runtime.ontology, aspec),
                 state_labels_by_entity=self._state_labels_by_entity_map(),
                 choice_labels_by_entity=self._choice_labels_by_entity_map(),
             )
@@ -2829,6 +2844,8 @@ class M0SessionWorker:
 
     def world_ops(self, params: Mapping[str, Any]) -> dict[str, Any]:
         op = str(params["op"])
+        if op in ("counter_open_thread", "counter_send_message", "counter_list_threads", "counter_reply", "counter_set_mode"):
+            return _handle_counter_ops(self, op, params)
         if self.surface in ("public", "mailbox"):
             raise PermissionDeniedError(
                 f"world_ops op={op!r} is forbidden on surface={self.surface!r}",

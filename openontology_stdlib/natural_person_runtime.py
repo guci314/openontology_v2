@@ -15,18 +15,20 @@ import os
 from pathlib import Path
 from typing import Any
 
-from openontology import Actor, WorldRef, make_world_uri
+from openontology import Actor, InvariantError, WorldRef, make_world_uri
 from openontology.runtime import (
     DefiniteRejectError,
     OntologyRuntime,
     PooledWorldRuntime,
     SQLiteFederationRelay,
+    set_counter_default_mode,
 )
 
 from .l1.natural_person import (
     NaturalPerson,
     NaturalPersonRole,
     NaturalPersonService,
+    PersonalReceptionRole,
     PersonBalanceSheet,
     PersonEmploymentLink,
     PersonRegistrySteward,
@@ -90,7 +92,8 @@ def _sync_person_mirrors(
                 db_path=rt.db_url,
                 provides={
                     "services": ["WorkerDirectoryInterface"],
-                    "agents": ["WorkerAgentInterface"],
+                    "agents": ["WorkerAgentInterface", "PersonalReceptionRole"],
+                    "public_roles": [{"name": "PersonalReceptionRole", "label": "个人私聊与洽谈"}],
                     "events": [EVENT_TOPIC_BINDING_REVOKED],
                     "subject_role": "NaturalPersonRole",
                     "subject_actor_id": f"person:{pid}",
@@ -172,6 +175,54 @@ def process_natural_person_relay_inbox(
                         "net_worth": f"{bs.net_worth:.2f}" if bs is not None else f"{Decimal(str(new_bal)):.2f}",
                     }
 
+                if op_name == "collect_customer_payment":
+                    pid = str(payload.get("person_id") or "").strip()
+                    auth_code = str(payload.get("payment_auth_code") or "").strip()
+                    amt = Decimal(str(payload["amount"]))
+                    try:
+                        res = sdk.services.invoke(
+                            NaturalPersonService,
+                            "consume_payment_auth",
+                            person_id=pid,
+                            payment_auth_code=auth_code,
+                            amount=amt,
+                        ).return_value
+                    except InvariantError as exc:
+                        raise DefiniteRejectError(str(exc), code=exc.code) from exc
+                    return {
+                        "ok": True,
+                        "person_id": pid,
+                        "payment_auth_code": auth_code,
+                        "debited": f"{amt:.2f}",
+                        "deposit_balance": str(res.get("扣后存款余额（元）") or ""),
+                        "net_worth": str(res.get("扣后净资产（元）") or ""),
+                    }
+
+                if op_name == "refund_customer_payment":
+                    pid = str(payload.get("person_id") or "").strip()
+                    p_obj = sdk.objects(NaturalPerson).get(pid)
+                    if p_obj is None or p_obj.status != "active":
+                        raise DefiniteRejectError(
+                            f"自然人 {pid} 账户不可退回入账（不存在或非正常存续状态），明确拒收",
+                            code="PERSON_ACCOUNT_INACTIVE",
+                        )
+                    amt = Decimal(str(payload["amount"]))
+                    new_bal = sdk.services.invoke(
+                        NaturalPersonService,
+                        "credit_income",
+                        person_id=pid,
+                        amount=amt,
+                        income_kind="other",
+                    ).return_value
+                    bs = sdk.objects(PersonBalanceSheet).get(pid)
+                    return {
+                        "ok": True,
+                        "person_id": pid,
+                        "refunded": f"{amt:.2f}",
+                        "deposit_balance": f"{Decimal(str(new_bal)):.2f}",
+                        "net_worth": f"{bs.net_worth:.2f}" if bs is not None else f"{Decimal(str(new_bal)):.2f}",
+                    }
+
                 if op_name == "notify_binding_revoked":
                     # Strictly idempotent & terminal-safe (RFC-0010 v2 P1-8: never errors on already-resigned links!)
                     pid = str(payload["person_id"])
@@ -234,6 +285,8 @@ def build_runtime(
             rt.bind_role(rspec.cls)
         else:
             rt.bind_human_role(rspec.cls)
+    # RFC-0012 Decision 2: Natural-person private chat defaults to AI Agent proxy (switchable to human anytime)
+    set_counter_default_mode(rt, PersonalReceptionRole, "ai")
 
     admin = Actor(actor_id="system:bootstrap", role="admin", unmasked=True)
     if rt.actors.get("human:registry_steward") is None:
@@ -269,8 +322,9 @@ def build_runtime(
                 "category": "individual",
                 "instance_id": eff_inst,
                 "roles": ["PersonRegistrySteward", "NaturalPersonRole"],
+                "public_roles": [{"name": "PersonalReceptionRole", "label": "个人私聊与洽谈"}],
                 "services": ["WorkerDirectoryInterface"],
-                "agents": ["WorkerAgentInterface"],
+                "agents": ["WorkerAgentInterface", "PersonalReceptionRole"],
                 "events": [EVENT_TOPIC_BINDING_REVOKED],
             },
         )

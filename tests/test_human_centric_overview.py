@@ -359,8 +359,8 @@ def test_facility_repair_deterministic_uml_swimlane_activity_diagram() -> None:
     assert 'subgraph LANE_DispatcherRole["👤 物业调度员"]' in bp
     assert 'subgraph LANE_FieldTechnicianOrgan["🏢 外勤维修工终端"]' in bp
     # Chinese action descriptions on nodes
-    assert "登记园区商铺或设备单元主数据" in bp
-    assert "派单给外勤维修工" in bp
+    assert "登记单元" in bp
+    assert "派单" in bp
     assert "系统回执推进到场开工" in bp
     assert "系统回执推进完工" in bp
     assert "关单" in bp

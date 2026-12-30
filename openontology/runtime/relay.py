@@ -31,10 +31,12 @@ import fcntl
 import hashlib
 import hmac
 import json
+import re
 import sqlite3
 import uuid
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
@@ -68,6 +70,54 @@ def _normalize_utc_iso(raw: str | None, fallback: str) -> str:
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _strip_markdown_preview(text: str | None, max_len: int = 120) -> str:
+    """Strip common Markdown syntax into clean single-line plain text truncated to ``max_len``."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    lines = []
+    for ln in raw.replace("\r\n", "\n").split("\n"):
+        s = ln.strip()
+        if not s:
+            continue
+        if re.match(r"^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$", s):
+            continue
+        s = re.sub(r"^\s*#{1,6}\s+", "", s)
+        s = re.sub(r"^\s*>\s*", "", s)
+        s = re.sub(r"^\s*[-*+]\s+", "", s)
+        lines.append(s)
+    joined = " ".join(lines)
+    joined = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", joined)
+    joined = re.sub(r"[`*_~]+", "", joined)
+    joined = joined.replace("|", " ")
+    joined = " ".join(joined.split())
+    if len(joined) > max_len:
+        return joined[: max_len - 1] + "…"
+    return joined
+
+
+def _parse_clearing_envelope(raw_payload_json: str | None) -> tuple[Decimal | None, str]:
+    """Extract positive finite Decimal ``amount`` and normalized ``flow_direction`` ('push'|'pull'|'') from relay payload."""
+    try:
+        parsed = json.loads(raw_payload_json or "{}")
+    except Exception:
+        return None, ""
+    if not isinstance(parsed, Mapping) or "amount" not in parsed:
+        return None, ""
+    raw = parsed.get("amount")
+    if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, float, Decimal, str)):
+        return None, ""
+    try:
+        val = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError):
+        return None, ""
+    if not val.is_finite() or val <= Decimal("0"):
+        return None, ""
+    raw_dir = str(parsed.get("flow_direction") or "").strip().lower()
+    norm_dir = "pull" if raw_dir in ("pull", "inbound") else "push"
+    return val, norm_dir
 
 
 def _canonical(payload: Mapping[str, Any]) -> str:
@@ -231,6 +281,24 @@ class SQLiteFederationRelay:
                         updated_at TEXT NOT NULL,
                         PRIMARY KEY (consumer_world_uri, topic)
                     );
+
+                    CREATE TABLE IF NOT EXISTS relay_counter_threads (
+                        thread_id TEXT PRIMARY KEY,
+                        caller_world_uri TEXT NOT NULL,
+                        caller_display_name TEXT NOT NULL DEFAULT '',
+                        target_world_uri TEXT NOT NULL,
+                        target_display_name TEXT NOT NULL DEFAULT '',
+                        public_role TEXT NOT NULL,
+                        public_role_label TEXT NOT NULL DEFAULT '',
+                        handler_mode TEXT NOT NULL DEFAULT 'ai',
+                        status TEXT NOT NULL DEFAULT 'OPEN',
+                        turn_count INTEGER NOT NULL DEFAULT 0,
+                        receipts_count INTEGER NOT NULL DEFAULT 0,
+                        last_sender_side TEXT NOT NULL DEFAULT '',
+                        last_text_preview TEXT NOT NULL DEFAULT '',
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_rct_updated ON relay_counter_threads(updated_at DESC);
                     """
                 )
 
@@ -403,6 +471,52 @@ class SQLiteFederationRelay:
             }
             for r in rows
         ]
+
+    def unregister_worlds(
+        self,
+        world_uris: Sequence[str] = (),
+        *,
+        db_paths: Sequence[str] = (),
+    ) -> int:
+        """Remove deregistered world catalog rows from ``relay_worlds`` (preserving CRL history)."""
+        uris = {str(u).strip() for u in world_uris if str(u or "").strip()}
+        canon_dbs: set[str] = set()
+        for raw_p in db_paths:
+            s = str(raw_p or "").strip()
+            if not s or ":memory:" in s:
+                continue
+            clean = s[len("sqlite:///") :] if s.startswith("sqlite:///") else s
+            canon_dbs.add(s)
+            canon_dbs.add(clean)
+            try:
+                canon_dbs.add(str(Path(clean).expanduser().resolve()))
+                canon_dbs.add(f"sqlite:///{Path(clean).expanduser().resolve()}")
+            except Exception:
+                pass
+        if not uris and not canon_dbs:
+            return 0
+        removed = 0
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT world_uri, db_path FROM relay_worlds").fetchall()
+            to_delete: list[str] = []
+            for r in rows:
+                wu = str(r["world_uri"] or "")
+                dp = str(r["db_path"] or "")
+                dp_clean = dp[len("sqlite:///") :] if dp.startswith("sqlite:///") else dp
+                dp_resolved = ""
+                if dp_clean and ":memory:" not in dp_clean:
+                    try:
+                        dp_resolved = str(Path(dp_clean).expanduser().resolve())
+                    except Exception:
+                        dp_resolved = dp_clean
+                if wu in uris or (canon_dbs and (dp in canon_dbs or dp_clean in canon_dbs or dp_resolved in canon_dbs)):
+                    to_delete.append(wu)
+            if to_delete:
+                with conn:
+                    for wu in to_delete:
+                        cur = conn.execute("DELETE FROM relay_worlds WHERE world_uri = ?", (wu,))
+                        removed += int(cur.rowcount or 0)
+        return removed
 
     # -- Cross-World Binding Mirror ----------------------------------------
     def upsert_binding(self, binding: WorldBinding) -> None:
@@ -654,6 +768,260 @@ class SQLiteFederationRelay:
         updated = self.get_message(message_id)
         assert updated is not None
         return updated
+
+    def summarize_messages(
+        self,
+        limit: int = 20,
+        *,
+        display_names: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Return sanitized cross-world clearing summary & recent flows purely from relay metadata.
+
+        NEVER peeks into any world's private DB and NEVER exposes arbitrary ``payload_json`` fields
+        beyond the generic positive clearing scalar ``amount``.
+        """
+        eff_limit = max(0, int(limit))
+        name_map: dict[str, str] = {}
+        total_messages = 0
+        delivered_count = 0
+        in_transit_count = 0
+        rejected_count = 0
+        settled_clearing_count = 0
+        settled_clearing_volume = Decimal("0.00")
+        in_transit_clearing_volume = Decimal("0.00")
+        flows: list[dict[str, Any]] = []
+
+        with closing(self._connect()) as conn:
+            for wr in conn.execute("SELECT world_uri, display_name FROM relay_worlds").fetchall():
+                u = str(wr["world_uri"] or "").strip()
+                dn = str(wr["display_name"] or "").strip()
+                if u and dn:
+                    name_map[u] = dn
+            for br in conn.execute("SELECT bound_world_uri, bound_display_name FROM relay_bindings").fetchall():
+                u = str(br["bound_world_uri"] or "").strip()
+                dn = str(br["bound_display_name"] or "").strip()
+                if u and dn and u not in name_map:
+                    name_map[u] = dn
+            if display_names:
+                for u, dn in display_names.items():
+                    ku = str(u or "").strip()
+                    vdn = str(dn or "").strip()
+                    if ku and vdn:
+                        name_map[ku] = vdn
+
+            rows = conn.execute(
+                """
+                SELECT message_id, from_world_uri, to_world_uri, operation,
+                       payload_json, status, created_at, updated_at
+                FROM relay_messages
+                ORDER BY updated_at DESC, rowid DESC
+                """
+            ).fetchall()
+
+        for r in rows:
+            total_messages += 1
+            st = str(r["status"] or "")
+            amt, flow_dir = _parse_clearing_envelope(r["payload_json"])
+            if st == "delivered":
+                delivered_count += 1
+                if amt is not None:
+                    settled_clearing_count += 1
+                    settled_clearing_volume += amt
+            elif st in ("pending", "unknown_outcome"):
+                in_transit_count += 1
+                if amt is not None:
+                    in_transit_clearing_volume += amt
+            elif st in ("definite_reject", "compensated"):
+                rejected_count += 1
+
+            if len(flows) < eff_limit:
+                from_u = str(r["from_world_uri"] or "")
+                to_u = str(r["to_world_uri"] or "")
+                from_disp = name_map.get(from_u) or from_u
+                to_disp = name_map.get(to_u) or to_u
+                if flow_dir == "pull":
+                    payer_u, payee_u = to_u, from_u
+                    payer_disp, payee_disp = to_disp, from_disp
+                else:
+                    payer_u, payee_u = from_u, to_u
+                    payer_disp, payee_disp = from_disp, to_disp
+                flows.append(
+                    {
+                        "message_id": str(r["message_id"] or ""),
+                        "from_world_uri": from_u,
+                        "to_world_uri": to_u,
+                        "from_display_name": from_disp,
+                        "to_display_name": to_disp,
+                        "flow_direction": flow_dir,
+                        "payer_world_uri": payer_u,
+                        "payee_world_uri": payee_u,
+                        "payer_display_name": payer_disp,
+                        "payee_display_name": payee_disp,
+                        "operation": str(r["operation"] or ""),
+                        "status": st,
+                        "amount": f"{amt.quantize(Decimal('0.01'))}" if amt is not None else "",
+                        "created_at": str(r["created_at"] or ""),
+                        "updated_at": str(r["updated_at"] or ""),
+                    }
+                )
+
+        return {
+            "summary": {
+                "total_messages": total_messages,
+                "delivered_count": delivered_count,
+                "in_transit_count": in_transit_count,
+                "rejected_count": rejected_count,
+                "settled_clearing_count": settled_clearing_count,
+                "settled_clearing_volume": f"{settled_clearing_volume.quantize(Decimal('0.01'))}",
+                "in_transit_clearing_volume": f"{in_transit_clearing_volume.quantize(Decimal('0.01'))}",
+            },
+            "flows": flows,
+        }
+
+    # -- Inter-World Negotiation Thread Metadata Index ---------------------
+    def upsert_counter_thread_summary(
+        self,
+        *,
+        thread_id: str,
+        caller_world_uri: str,
+        caller_display_name: str,
+        target_world_uri: str,
+        target_display_name: str,
+        public_role: str,
+        public_role_label: str = "",
+        handler_mode: str = "ai",
+        status: str = "OPEN",
+        turn_count: int = 0,
+        receipts_count: int = 0,
+        last_sender_side: str = "",
+        last_text_preview: str = "",
+        updated_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Idempotently record sanitized inter-world negotiation metadata (ZERO private ledger peeking)."""
+        tid = str(thread_id or "").strip()
+        if not tid:
+            raise GovernanceViolationError("thread_id is required for counter thread summary", code="COUNTER_THREAD_NOT_FOUND")
+        clean_preview = _strip_markdown_preview(last_text_preview, max_len=120)
+        now = _normalize_utc_iso(updated_at, _utc_now())
+        rec = {
+            "thread_id": tid,
+            "caller_world_uri": str(caller_world_uri or "").strip(),
+            "caller_display_name": str(caller_display_name or "").strip(),
+            "target_world_uri": str(target_world_uri or "").strip(),
+            "target_display_name": str(target_display_name or "").strip(),
+            "public_role": str(public_role or "").strip(),
+            "public_role_label": str(public_role_label or public_role or "").strip(),
+            "handler_mode": str(handler_mode or "ai").strip(),
+            "status": str(status or "OPEN").strip(),
+            "turn_count": max(0, int(turn_count)),
+            "receipts_count": max(0, int(receipts_count)),
+            "last_sender_side": str(last_sender_side or "").strip(),
+            "last_text_preview": clean_preview,
+            "updated_at": now,
+        }
+        with closing(self._connect()) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO relay_counter_threads (
+                        thread_id, caller_world_uri, caller_display_name,
+                        target_world_uri, target_display_name, public_role,
+                        public_role_label, handler_mode, status, turn_count,
+                        receipts_count, last_sender_side, last_text_preview, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(thread_id) DO UPDATE SET
+                        caller_world_uri=excluded.caller_world_uri,
+                        caller_display_name=CASE WHEN excluded.caller_display_name != '' THEN excluded.caller_display_name ELSE relay_counter_threads.caller_display_name END,
+                        target_world_uri=excluded.target_world_uri,
+                        target_display_name=CASE WHEN excluded.target_display_name != '' THEN excluded.target_display_name ELSE relay_counter_threads.target_display_name END,
+                        public_role=excluded.public_role,
+                        public_role_label=CASE WHEN excluded.public_role_label != '' THEN excluded.public_role_label ELSE relay_counter_threads.public_role_label END,
+                        handler_mode=excluded.handler_mode,
+                        status=excluded.status,
+                        turn_count=excluded.turn_count,
+                        receipts_count=excluded.receipts_count,
+                        last_sender_side=excluded.last_sender_side,
+                        last_text_preview=excluded.last_text_preview,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        rec["thread_id"],
+                        rec["caller_world_uri"],
+                        rec["caller_display_name"],
+                        rec["target_world_uri"],
+                        rec["target_display_name"],
+                        rec["public_role"],
+                        rec["public_role_label"],
+                        rec["handler_mode"],
+                        rec["status"],
+                        rec["turn_count"],
+                        rec["receipts_count"],
+                        rec["last_sender_side"],
+                        rec["last_text_preview"],
+                        rec["updated_at"],
+                    ),
+                )
+        return rec
+
+    def list_counter_threads(
+        self,
+        limit: int = 20,
+        *,
+        display_names: Mapping[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """List recent inter-world negotiation thread summaries ordered by ``updated_at DESC``."""
+        eff_limit = max(0, int(limit))
+        if eff_limit == 0:
+            return []
+        name_map: dict[str, str] = {}
+        with closing(self._connect()) as conn:
+            for wr in conn.execute("SELECT world_uri, display_name FROM relay_worlds").fetchall():
+                u = str(wr["world_uri"] or "").strip()
+                dn = str(wr["display_name"] or "").strip()
+                if u and dn:
+                    name_map[u] = dn
+            if display_names:
+                for u, dn in display_names.items():
+                    ku = str(u or "").strip()
+                    vdn = str(dn or "").strip()
+                    if ku and vdn:
+                        name_map[ku] = vdn
+            rows = conn.execute(
+                """
+                SELECT thread_id, caller_world_uri, caller_display_name,
+                       target_world_uri, target_display_name, public_role,
+                       public_role_label, handler_mode, status, turn_count,
+                       receipts_count, last_sender_side, last_text_preview, updated_at
+                FROM relay_counter_threads
+                ORDER BY updated_at DESC, rowid DESC
+                LIMIT ?
+                """,
+                (eff_limit,),
+            ).fetchall()
+
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            cu = str(r["caller_world_uri"] or "")
+            tu = str(r["target_world_uri"] or "")
+            out.append(
+                {
+                    "thread_id": str(r["thread_id"] or ""),
+                    "caller_world_uri": cu,
+                    "caller_display_name": str(r["caller_display_name"] or "") or name_map.get(cu) or cu,
+                    "target_world_uri": tu,
+                    "target_display_name": str(r["target_display_name"] or "") or name_map.get(tu) or tu,
+                    "public_role": str(r["public_role"] or ""),
+                    "public_role_label": str(r["public_role_label"] or r["public_role"] or ""),
+                    "handler_mode": str(r["handler_mode"] or "ai"),
+                    "status": str(r["status"] or "OPEN"),
+                    "turn_count": int(r["turn_count"] or 0),
+                    "receipts_count": int(r["receipts_count"] or 0),
+                    "last_sender_side": str(r["last_sender_side"] or ""),
+                    "last_text_preview": str(r["last_text_preview"] or ""),
+                    "updated_at": str(r["updated_at"] or ""),
+                }
+            )
+        return out
 
     def pending_messages_for(self, to_world_uri: str) -> list[RelayMessageRecord]:
         with closing(self._connect()) as conn:
