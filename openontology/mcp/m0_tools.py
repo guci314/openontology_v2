@@ -1573,6 +1573,8 @@ class M0SessionManager:
                 "sessions": own_sessions,
                 "linked_identities": [],
                 "roster": None,
+                "allow_admin_switch": False,
+                "admin_identity": None,
             }
 
         visible_raw: list[dict[str, Any]] = []
@@ -1691,12 +1693,34 @@ class M0SessionManager:
         except Exception:
             roster = None
 
+        allow_admin_switch = bool(
+            self.allow_admin
+            and self.switcher_mode != "production"
+            and self.locked_actor is None
+            and self._production_bound_lock is None
+        )
+        admin_identity = (
+            {
+                "role": "admin",
+                "role_label": "系统管理员",
+                "actor_id": "admin:workbench",
+                "display_name": "系统管理员（槽位与租约管理）",
+                "surface": "role",
+                "actor_type": "human",
+                "rls_tags": {},
+            }
+            if allow_admin_switch
+            else None
+        )
+
         return {
             "switcher_mode": self.switcher_mode,
             "active_session_id": active_sid,
             "sessions": [_strip_paths(s) for s in visible_raw],
             "linked_identities": linked_identities,
             "roster": roster,
+            "allow_admin_switch": allow_admin_switch,
+            "admin_identity": admin_identity,
         }
 
     def _record_focus(self, rec: _SessionRecord, card: dict[str, Any], *, from_ui: bool = False) -> int:
@@ -2669,6 +2693,12 @@ def create_m0_mcp_server(
                 str(os.environ.get("OO_ALLOW_LOOPBACK_A2A") or "").strip().lower() in ("1", "true", "yes")
             )
             payload["_host_mcp_url"] = str(os.environ.get("OO_HOST_MCP_URL") or "").strip()
+            payload["_host_allow_admin_switch"] = bool(
+                mgr.allow_admin
+                and mgr.switcher_mode != "production"
+                and mgr.locked_actor is None
+                and mgr._production_bound_lock is None
+            )
         return mgr.call(session_id, "world_ops", payload, ui_initiated=ui_initiated)
 
     def _open_m0_workbench(session_id: str | None = None) -> dict[str, Any]:

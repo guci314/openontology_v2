@@ -185,9 +185,11 @@ export function renderIdentitySwitcher(
       ? "📬"
       : active && active.surface === "public"
         ? "🌐"
-        : curIsAgent
-          ? "🤖"
-          : "👤";
+        : active && active.role === "admin"
+          ? "🛡"
+          : curIsAgent
+            ? "🤖"
+            : "👤";
   const curRoleDisp = active ? active.role_label || formatActorRole(active.role) : "未选择岗位";
   const curWho = active && active.display_name && active.display_name !== curRoleDisp
     ? `${active.display_name} · ${curRoleDisp}`
@@ -681,6 +683,25 @@ export function renderIdentitySwitcher(
     renderGroupSection("对外公开窗口", publicGroups);
     renderGroupSection("外部终端", externalGroups);
 
+    if (switcherMode === "directory" && state._allowAdminSwitch && state._adminIdentity) {
+      const admEntry = {
+        ...state._adminIdentity,
+        ontology: curOnto,
+        mode: selWorld ? selWorld.mode : "live",
+        world_id: selWorld ? selWorld.world_id : "live",
+        peer_session_id: (selWorld && selWorld.peerSessionId) || state.activeSessionId || "",
+      };
+      if (matchesQuery(admEntry, q)) {
+        const admSec = el("div", "oo-switcher-sec");
+        admSec.setAttribute("data-oo-switcher-admin-section", "1");
+        admSec.appendChild(el("div", "oo-switcher-sec-title", "🛡 系统管理"));
+        const admRow = makeActorRow(admEntry, { showRoleSubtitle: false });
+        admRow.setAttribute("data-oo-switcher-admin-entry", "1");
+        admSec.appendChild(admRow);
+        bodyBox.appendChild(admSec);
+      }
+    }
+
     const otherDefaults = defaultEntries.filter((d) => matchesQuery(d, q));
     const otherWorldSessions = selWorld
       ? ontoSessions.filter((s) => (s.world_id || (s.mode === "sandbox" ? `sb_${String(s.session_id || "").slice(-6)}` : "live")) !== selWorld.world_id && matchesQuery(s, q))
@@ -929,6 +950,7 @@ export function createSwitcherCallbacks({ state, bridge, extractToolPayload, inv
         emit_cards: true,
         ui_initiated: true,
       };
+      if (spec.display_name) args.actor_display_name = spec.display_name;
       if (spec.runtime_module) args.runtime_module = spec.runtime_module;
       else if (spec.peer_session_id) args.peer_session_id = spec.peer_session_id;
       if (spec.db_path) args.db_path = spec.db_path;
@@ -978,6 +1000,8 @@ export function createSwitcherCallbacks({ state, bridge, extractToolPayload, inv
           if (d.switcher_mode) state.switcherMode = d.switcher_mode;
           if (d.roster !== undefined) state.identityRoster = d.roster;
           if (Array.isArray(d.linked_identities)) state.linkedIdentities = d.linked_identities;
+          state._allowAdminSwitch = Boolean(d.allow_admin_switch && d.switcher_mode !== "production");
+          state._adminIdentity = state._allowAdminSwitch && d.admin_identity ? d.admin_identity : null;
           state._switcherError = "";
         }
         if (state._switcherOpen) render();

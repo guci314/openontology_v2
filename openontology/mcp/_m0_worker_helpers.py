@@ -1174,6 +1174,7 @@ def handle_binding_ops(runtime: Any, actor: Any, op: str, params: Mapping[str, A
         return {
             "world_uri": runtime.world_uri,
             "can_manage": bool(actor.role == "admin"),
+            "can_switch_admin": bool(params.get("_host_allow_admin_switch", False)) and actor.role != "admin",
             "allow_loopback_a2a": allow_loopback_a2a,
             "available_roles": available_roles,
             "declared_slots": [s.model_dump(mode="json") for s in wb.describe_declared_slots()],

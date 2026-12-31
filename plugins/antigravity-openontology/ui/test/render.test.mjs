@@ -7254,3 +7254,156 @@ test("M2 external agent lease binding form, one-time token card dismissal/refres
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(root.querySelector('[data-oo-bind-agent-toggle="1"]'), null, "Non-admin read-only view must hide bind agent toggle");
 });
+
+test("M2 admin identity switch entry: hidden when disallowed, 1-click admin switch in switcher & bindings drawer", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  let allowAdminSwitch = false;
+  let sessionsList = [
+    { session_id: "s-biz-1", ontology: "qa_demo", role: "Coordinator", role_label: "验收总控", display_name: "质控总控官", mode: "live", active: true },
+  ];
+
+  const bridge = {
+    canSendMessage: () => true,
+    callServerTool: async ({ name, arguments: args }) => {
+      calls.push({ name, args });
+      if (name === "world_ops" && args.op === "identity_directory") {
+        return wrapToolResult({
+          switcher_mode: "directory",
+          active_session_id: args.session_id,
+          sessions: sessionsList,
+          linked_identities: [],
+          roster: { ontology: "qa_demo", world_id: "live", groups: [] },
+          allow_admin_switch: allowAdminSwitch,
+          admin_identity: allowAdminSwitch
+            ? {
+                role: "admin",
+                role_label: "系统管理员",
+                actor_id: "admin:workbench",
+                display_name: "系统管理员（槽位与租约管理）",
+                surface: "role",
+                actor_type: "human",
+                rls_tags: {},
+              }
+            : null,
+        });
+      }
+      if (name === "world_ops" && args.op === "list_bindings") {
+        const isAdm = args.session_id === "s-adm-new";
+        return wrapToolResult({
+          world_uri: "world://qa/default",
+          can_manage: isAdm,
+          can_switch_admin: !isAdm && allowAdminSwitch,
+          allow_loopback_a2a: true,
+          available_roles: [{ name: "Coordinator", label: "验收总控" }],
+          count: 1,
+          bindings: [
+            {
+              binding_id: "actor::coord:1",
+              slot_kind: "role",
+              slot_name: "Coordinator",
+              slot_label: "验收总控",
+              bound_world_uri: "world://_local/coord:1",
+              bound_display_name: "质控总控官",
+              bound_kind: "human",
+              status: "active",
+              rls_tags: {},
+              a2a_endpoint: "",
+              active_lease_count: 0,
+            },
+          ],
+        });
+      }
+      if (name === "open_session" && args.role === "admin") {
+        const admSess = {
+          session_id: "s-adm-new",
+          ontology: "qa_demo",
+          role: "admin",
+          role_label: "系统管理员",
+          display_name: args.actor_display_name || "系统管理员（槽位与租约管理）",
+          mode: "live",
+          active: true,
+        };
+        sessionsList = [...sessionsList.filter((s) => s.session_id !== "s-adm-new"), admSess];
+        return wrapToolResult({
+          session_id: "s-adm-new",
+          switcher_mode: "directory",
+          sessions: sessionsList,
+          card: {
+            schema: "oo.card/v1",
+            card_type: "role",
+            title: "系统管理员",
+            card_id: "role:admin:qa_demo",
+            ontology: "qa_demo",
+            session_id: "s-adm-new",
+            mode: "live",
+            actor: { actor_id: "admin:workbench", role: "admin", display_name: "系统管理员（槽位与租约管理）" },
+            payload: { role: { name: "admin", description: "系统管理员" }, shortcuts: { entities: [] }, inbox: { items: [], count: 0 } },
+            interactions: [],
+          },
+        });
+      }
+      if (name === "list_active_sessions") {
+        return wrapToolResult({ switcher_mode: "directory", sessions: sessionsList });
+      }
+      return wrapToolResult({});
+    },
+  };
+
+  const ctrl = createM0CardController({ root, documentRef: doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      session_id: "s-biz-1",
+      switcher_mode: "directory",
+      sessions: sessionsList,
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        title: "验收总控",
+        card_id: "role:Coordinator:qa_demo",
+        ontology: "qa_demo",
+        session_id: "s-biz-1",
+        mode: "live",
+        actor: { actor_id: "coord:1", role: "Coordinator", display_name: "质控总控官" },
+        payload: { role: { name: "Coordinator", description: "验收总控" }, shortcuts: { entities: [] }, inbox: { items: [], count: 0 } },
+        interactions: [],
+      },
+    })
+  );
+
+  // 1. When allow_admin_switch=false -> switcher hides admin section & bindings hides shortcut
+  const swToggle = root.querySelector('[data-oo-switcher-toggle="1"]');
+  await swToggle.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(root.querySelector('[data-oo-switcher-admin-section="1"]'), null, "Admin section must stay hidden when allow_admin_switch=false");
+
+  const bindToggle = root.querySelector('[data-oo-bindings-toggle="1"]');
+  await bindToggle.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(root.querySelector('[data-oo-switch-admin-bindings="1"]'), null, "Switch-to-admin button must stay hidden when can_switch_admin=false");
+
+  // 2. When allow_admin_switch=true -> switcher shows 🛡 系统管理 & bindings drawer shows 🛡 切至系统管理员操作
+  allowAdminSwitch = true;
+  await swToggle.dispatch("click"); // close
+  await swToggle.dispatch("click"); // reopen & reload identity_directory
+  await new Promise((r) => setTimeout(r, 0));
+  const admSec = root.querySelector('[data-oo-switcher-admin-section="1"]');
+  assert.ok(admSec && admSec.textContent.includes("系统管理"));
+  assert.ok(root.querySelector('[data-oo-switcher-admin-entry="1"]').textContent.includes("系统管理员（槽位与租约管理）"));
+
+  // Refresh bindings panel while still non-admin -> shortcut button appears
+  const refBtn = Array.from(root.querySelectorAll("button")).find((b) => b.textContent.includes("刷新"));
+  await refBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  const swAdmBtn = root.querySelector('[data-oo-switch-admin-bindings="1"]');
+  assert.ok(swAdmBtn && swAdmBtn.textContent.includes("切至系统管理员操作"));
+
+  // 3. Clicking 🛡 切至系统管理员操作 opens role='admin', keeps bindings panel open, and immediately unlocks + 绑定外部智能体!
+  await swAdmBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  const openAdmCall = calls.find((c) => c.name === "open_session" && c.args.role === "admin");
+  assert.ok(openAdmCall && openAdmCall.args.actor_id === "admin:workbench" && openAdmCall.args.peer_session_id === "s-biz-1");
+  assert.ok(root.querySelector('[data-oo-bindings-panel="1"]'), "Bindings drawer must stay open after switching to admin");
+  assert.ok(root.querySelector('[data-oo-bind-agent-toggle="1"]'), "+ 绑定外部智能体 button must appear immediately after switching to admin");
+  assert.equal(root.querySelector('[data-oo-switch-admin-bindings="1"]'), null, "Switch-to-admin button must vanish once already admin");
+});

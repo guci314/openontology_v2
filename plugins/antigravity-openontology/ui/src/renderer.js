@@ -236,6 +236,8 @@ export function createM0CardController({ root, doc, bridge }) {
     if (prev && prev.session_id && card.session_id && prev.session_id !== card.session_id) {
       // Cross-session switch always closes switcher/bindings drawers & isolates cross-world state
       state._switcherOpen = false;
+      state._allowAdminSwitch = false;
+      state._adminIdentity = null;
       state._bindingsOpen = false;
       state._bindingsData = null;
       state._bindingsError = null;
@@ -2159,6 +2161,7 @@ export function createM0CardController({ root, doc, bridge }) {
             onToggleBindAgentForm: bindCbs.toggleBindAgentForm,
             onBindExternalAgent: bindCbs.bindExternalAgent,
             onDismissIssuedLease: bindCbs.dismissIssuedLease,
+            onSwitchToAdmin: bindCbs.switchToAdmin,
             onRender: render,
           })
         );

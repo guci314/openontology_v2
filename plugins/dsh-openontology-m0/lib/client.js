@@ -559,7 +559,7 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
   const activeSbMap = buildSandboxMap(activeOnto);
   const bar = el("div", "oo-session-bar oo-switcher-bar");
   const curIsAgent = active && active.actor_type === "agent" || Boolean(state.currentCard && state.currentCard.actor && state.currentCard.actor.actor_type === "agent");
-  const curIcon = active && active.surface === "mailbox" ? "\uD83D\uDCEC" : active && active.surface === "public" ? "\uD83C\uDF10" : curIsAgent ? "\uD83E\uDD16" : "\uD83D\uDC64";
+  const curIcon = active && active.surface === "mailbox" ? "\uD83D\uDCEC" : active && active.surface === "public" ? "\uD83C\uDF10" : active && active.role === "admin" ? "\uD83D\uDEE1" : curIsAgent ? "\uD83E\uDD16" : "\uD83D\uDC64";
   const curRoleDisp = active ? active.role_label || formatActorRole(active.role) : "未选择岗位";
   const curWho = active && active.display_name && active.display_name !== curRoleDisp ? `${active.display_name} · ${curRoleDisp}` : curRoleDisp;
   const cachedDash = active && state._dashboardBySession ? state._dashboardBySession[active.session_id] : null;
@@ -948,6 +948,24 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
     renderGroupSection("内部岗位", internalGroups);
     renderGroupSection("对外公开窗口", publicGroups);
     renderGroupSection("外部终端", externalGroups);
+    if (switcherMode === "directory" && state._allowAdminSwitch && state._adminIdentity) {
+      const admEntry = {
+        ...state._adminIdentity,
+        ontology: curOnto,
+        mode: selWorld ? selWorld.mode : "live",
+        world_id: selWorld ? selWorld.world_id : "live",
+        peer_session_id: selWorld && selWorld.peerSessionId || state.activeSessionId || ""
+      };
+      if (matchesQuery(admEntry, q)) {
+        const admSec = el("div", "oo-switcher-sec");
+        admSec.setAttribute("data-oo-switcher-admin-section", "1");
+        admSec.appendChild(el("div", "oo-switcher-sec-title", "\uD83D\uDEE1 系统管理"));
+        const admRow = makeActorRow(admEntry, { showRoleSubtitle: false });
+        admRow.setAttribute("data-oo-switcher-admin-entry", "1");
+        admSec.appendChild(admRow);
+        bodyBox.appendChild(admSec);
+      }
+    }
     const otherDefaults = defaultEntries.filter((d) => matchesQuery(d, q));
     const otherWorldSessions = selWorld ? ontoSessions.filter((s) => (s.world_id || (s.mode === "sandbox" ? `sb_${String(s.session_id || "").slice(-6)}` : "live")) !== selWorld.world_id && matchesQuery(s, q)) : [];
     const totalOther = otherDefaults.length + otherWorldSessions.length;
@@ -1172,6 +1190,8 @@ function createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServ
         emit_cards: true,
         ui_initiated: true
       };
+      if (spec.display_name)
+        args.actor_display_name = spec.display_name;
       if (spec.runtime_module)
         args.runtime_module = spec.runtime_module;
       else if (spec.peer_session_id)
@@ -1229,6 +1249,8 @@ function createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServ
             state.identityRoster = d.roster;
           if (Array.isArray(d.linked_identities))
             state.linkedIdentities = d.linked_identities;
+          state._allowAdminSwitch = Boolean(d.allow_admin_switch && d.switcher_mode !== "production");
+          state._adminIdentity = state._allowAdminSwitch && d.admin_identity ? d.admin_identity : null;
           state._switcherError = "";
         }
         if (state._switcherOpen)
@@ -1405,6 +1427,38 @@ function createBindingsCallbacks({ state, bridge, extractToolPayload, invokeServ
     state._issuedAgentLease = null;
     render();
   };
+  const switchToAdmin = async () => {
+    if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function")
+      return;
+    const prevSid = state.activeSessionId;
+    const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+    const active = sessions.find((s) => s.session_id === prevSid) || sessions[0] || null;
+    const targetMode = active && active.mode === "sandbox" ? "sandbox" : "live";
+    const openArgs = {
+      role: "admin",
+      surface: "role",
+      actor_id: "admin:workbench",
+      actor_display_name: "系统管理员（槽位与租约管理）",
+      peer_session_id: prevSid,
+      mode: targetMode,
+      emit_cards: true,
+      ui_initiated: true
+    };
+    if (targetMode === "sandbox")
+      openArgs.sandbox_peer_session_id = prevSid;
+    await invokeServerTool("open_session", openArgs, "正在切换至「系统管理员（槽位与租约管理）」...");
+    try {
+      const lres = extractToolPayload(await bridge.callServerTool({ name: "list_active_sessions", arguments: {} }));
+      if (lres.sessions)
+        state.sessions = lres.sessions;
+      if (lres.data && lres.data.switcher_mode)
+        state.switcherMode = lres.data.switcher_mode;
+    } catch (_) {}
+    if (state.activeSessionId && state.activeSessionId !== prevSid) {
+      state._bindingsOpen = true;
+      await loadBindings();
+    }
+  };
   const closeBindings = () => {
     state._bindingsOpen = false;
     state._issuedAgentLease = null;
@@ -1423,6 +1477,7 @@ function createBindingsCallbacks({ state, bridge, extractToolPayload, invokeServ
     bindExternalAgent,
     toggleBindAgentForm,
     dismissIssuedLease,
+    switchToAdmin,
     closeBindings
   };
 }
@@ -1629,18 +1684,27 @@ function renderBindingsPanel(el, state, {
   onToggleBindAgentForm,
   onBindExternalAgent,
   onDismissIssuedLease,
+  onSwitchToAdmin,
   onRender
 }) {
   const wrap = el("div", "oo-bindings-drawer");
   wrap.setAttribute("data-oo-bindings-panel", "1");
   const data = state._bindingsData;
   const canManage = data && data.can_manage !== undefined ? Boolean(data.can_manage) : true;
+  const canSwitchAdmin = Boolean(!canManage && data && data.can_switch_admin && typeof onSwitchToAdmin === "function");
   const head = el("div", "oo-bindings-head");
   const titleWrap = el("div", "oo-bindings-title-wrap");
   titleWrap.appendChild(el("strong", "", "\uD83D\uDD17 槽位与在岗绑定管理"));
-  titleWrap.appendChild(el("span", "oo-kv", canManage ? "查看并管理本世界的对内进驻与对下外部依赖，支持外部智能体租约进驻，解除绑定后权限立即失效" : "当前岗位为只读视角，如需解聘或离岗请使用业务办理功能，或由系统管理员操作"));
+  titleWrap.appendChild(el("span", "oo-kv", canManage ? "查看并管理本世界的对内进驻与对下外部依赖，支持外部智能体租约进驻，解除绑定后权限立即失效" : "当前岗位为只读视角，如需解聘、绑定外部智能体或签发租约，请切换至系统管理员操作"));
   head.appendChild(titleWrap);
   const controls = el("div", "oo-actions oo-actions-inline");
+  if (canSwitchAdmin) {
+    const swAdmBtn = el("button", "oo-btn oo-btn-primary", "\uD83D\uDEE1 切至系统管理员操作");
+    swAdmBtn.type = "button";
+    swAdmBtn.setAttribute("data-oo-switch-admin-bindings", "1");
+    swAdmBtn.addEventListener("click", () => onSwitchToAdmin());
+    controls.appendChild(swAdmBtn);
+  }
   if (canManage && typeof onToggleBindAgentForm === "function") {
     const addAgentBtn = el("button", state._bindAgentFormOpen ? "oo-btn" : "oo-btn oo-btn-primary", state._bindAgentFormOpen ? "收起绑定表单" : "+ 绑定外部智能体");
     addAgentBtn.type = "button";
@@ -6475,6 +6539,8 @@ function createM0CardController({ root, doc, bridge }) {
       state._staffQueue.open = false;
     if (prev && prev.session_id && card.session_id && prev.session_id !== card.session_id) {
       state._switcherOpen = false;
+      state._allowAdminSwitch = false;
+      state._adminIdentity = null;
       state._bindingsOpen = false;
       state._bindingsData = null;
       state._bindingsError = null;
@@ -8101,6 +8167,7 @@ function createM0CardController({ root, doc, bridge }) {
           onToggleBindAgentForm: bindCbs.toggleBindAgentForm,
           onBindExternalAgent: bindCbs.bindExternalAgent,
           onDismissIssuedLease: bindCbs.dismissIssuedLease,
+          onSwitchToAdmin: bindCbs.switchToAdmin,
           onRender: render
         }));
       }

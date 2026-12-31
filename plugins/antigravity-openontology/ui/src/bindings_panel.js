@@ -176,6 +176,35 @@ export function createBindingsCallbacks({ state, bridge, extractToolPayload, inv
     render();
   };
 
+  const switchToAdmin = async () => {
+    if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function") return;
+    const prevSid = state.activeSessionId;
+    const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+    const active = sessions.find((s) => s.session_id === prevSid) || sessions[0] || null;
+    const targetMode = active && active.mode === "sandbox" ? "sandbox" : "live";
+    const openArgs = {
+      role: "admin",
+      surface: "role",
+      actor_id: "admin:workbench",
+      actor_display_name: "系统管理员（槽位与租约管理）",
+      peer_session_id: prevSid,
+      mode: targetMode,
+      emit_cards: true,
+      ui_initiated: true,
+    };
+    if (targetMode === "sandbox") openArgs.sandbox_peer_session_id = prevSid;
+    await invokeServerTool("open_session", openArgs, "正在切换至「系统管理员（槽位与租约管理）」...");
+    try {
+      const lres = extractToolPayload(await bridge.callServerTool({ name: "list_active_sessions", arguments: {} }));
+      if (lres.sessions) state.sessions = lres.sessions;
+      if (lres.data && lres.data.switcher_mode) state.switcherMode = lres.data.switcher_mode;
+    } catch (_) {}
+    if (state.activeSessionId && state.activeSessionId !== prevSid) {
+      state._bindingsOpen = true;
+      await loadBindings();
+    }
+  };
+
   const closeBindings = () => {
     state._bindingsOpen = false;
     state._issuedAgentLease = null;
@@ -195,6 +224,7 @@ export function createBindingsCallbacks({ state, bridge, extractToolPayload, inv
     bindExternalAgent,
     toggleBindAgentForm,
     dismissIssuedLease,
+    switchToAdmin,
     closeBindings,
   };
 }
@@ -444,6 +474,7 @@ export function renderBindingsPanel(
     onToggleBindAgentForm,
     onBindExternalAgent,
     onDismissIssuedLease,
+    onSwitchToAdmin,
     onRender,
   }
 ) {
@@ -452,6 +483,7 @@ export function renderBindingsPanel(
 
   const data = state._bindingsData;
   const canManage = data && data.can_manage !== undefined ? Boolean(data.can_manage) : true;
+  const canSwitchAdmin = Boolean(!canManage && data && data.can_switch_admin && typeof onSwitchToAdmin === "function");
 
   const head = el("div", "oo-bindings-head");
   const titleWrap = el("div", "oo-bindings-title-wrap");
@@ -462,12 +494,19 @@ export function renderBindingsPanel(
       "oo-kv",
       canManage
         ? "查看并管理本世界的对内进驻与对下外部依赖，支持外部智能体租约进驻，解除绑定后权限立即失效"
-        : "当前岗位为只读视角，如需解聘或离岗请使用业务办理功能，或由系统管理员操作"
+        : "当前岗位为只读视角，如需解聘、绑定外部智能体或签发租约，请切换至系统管理员操作"
     )
   );
   head.appendChild(titleWrap);
 
   const controls = el("div", "oo-actions oo-actions-inline");
+  if (canSwitchAdmin) {
+    const swAdmBtn = el("button", "oo-btn oo-btn-primary", "🛡 切至系统管理员操作");
+    swAdmBtn.type = "button";
+    swAdmBtn.setAttribute("data-oo-switch-admin-bindings", "1");
+    swAdmBtn.addEventListener("click", () => onSwitchToAdmin());
+    controls.appendChild(swAdmBtn);
+  }
   if (canManage && typeof onToggleBindAgentForm === "function") {
     const addAgentBtn = el(
       "button",

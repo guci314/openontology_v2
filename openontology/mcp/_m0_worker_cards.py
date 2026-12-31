@@ -307,7 +307,7 @@ def build_role_workbench_card(w: "M0SessionWorker") -> dict[str, Any]:
     role_info = {
         "name": w.actor.role,
         "display_name": role_disp,
-        "description": role_spec.description if role_spec else "System administrator",
+        "description": role_spec.description if role_spec else "系统管理员（槽位绑定、外部智能体租约与全局运维管理）",
         "public": bool(role_spec.public) if role_spec else False,
         "world_uri": w.runtime.world_uri,
         "managed_public_roles": _managed_public_roles_for_actor(w.runtime, w.actor),

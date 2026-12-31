@@ -579,6 +579,33 @@ def build_runtime(*, db_url: str | None = None, **kwargs):
         rev_row = next(b for b in lb_revoked["data"]["bindings"] if b["binding_id"] == idata["binding_id"])
         assert rev_row["status"] == "revoked"
         assert rev_row["active_lease_count"] == 0
+
+        # 7. Admin switch entry: visible ONLY when allow_admin=True & directory mode (NEVER in allow_admin=False or production!)
+        dir_ok = m0.call_tool("world_ops", {"session_id": s_spec, "op": "identity_directory"})
+        assert dir_ok["ok"] is True
+        assert dir_ok["data"]["allow_admin_switch"] is True
+        assert dir_ok["data"]["admin_identity"]["role"] == "admin"
+        assert dir_ok["data"]["admin_identity"]["actor_id"] == "admin:workbench"
+        assert lb_spec["data"]["can_switch_admin"] is True
+        assert lb_after["data"]["can_switch_admin"] is False  # already admin
+
+        # Switching via peer_session_id from non-admin session to role='admin' renders clean handbook card & unlocks can_manage=True
+        r_sw = m0.call_tool(
+            "open_session",
+            {
+                "peer_session_id": s_spec,
+                "role": "admin",
+                "actor_id": "admin:workbench",
+                "actor_display_name": "系统管理员（槽位与租约管理）",
+                "mode": "live",
+            },
+        )
+        assert r_sw["ok"] is True, r_sw
+        s_sw = r_sw["data"]["session_id"]
+        assert r_sw["data"]["card"]["card_type"] == "role"
+        lb_sw = m0.call_tool("world_ops", {"session_id": s_sw, "op": "list_bindings"})
+        assert lb_sw["ok"] is True and lb_sw["data"]["can_manage"] is True
+        m0.call_tool("world_ops", {"session_id": s_sw, "op": "close"})
     finally:
         for sid in (locals().get("s_adm"), locals().get("s_spec")):
             if sid:
@@ -586,3 +613,53 @@ def build_runtime(*, db_url: str | None = None, **kwargs):
                     m0.call_tool("world_ops", {"session_id": sid, "op": "close"})
                 except Exception:
                     pass
+
+    # Verify allow_admin=False strictly hides admin switch entry
+    m0_no_adm = create_m0_mcp_server(allow_admin=False)
+    s_no_adm = None
+    try:
+        r_na = m0_no_adm.call_tool(
+            "open_session",
+            {
+                "runtime_module": str(rt_file),
+                "role": "SpecialistRole",
+                "actor_id": "spec:na",
+                "rls_tags": {"slot": "ux"},
+                "mode": "live",
+                "db_path": str(db_file),
+            },
+        )
+        assert r_na["ok"] is True
+        s_no_adm = r_na["data"]["session_id"]
+        dir_na = m0_no_adm.call_tool("world_ops", {"session_id": s_no_adm, "op": "identity_directory"})
+        assert dir_na["ok"] is True and dir_na["data"]["allow_admin_switch"] is False and dir_na["data"]["admin_identity"] is None
+        lb_na = m0_no_adm.call_tool("world_ops", {"session_id": s_no_adm, "op": "list_bindings"})
+        assert lb_na["ok"] is True and lb_na["data"]["can_manage"] is False and lb_na["data"]["can_switch_admin"] is False
+    finally:
+        if s_no_adm:
+            m0_no_adm.call_tool("world_ops", {"session_id": s_no_adm, "op": "close"})
+
+    # Verify switcher_mode='production' strictly hides admin switch entry even when allow_admin=True
+    m0_prod = create_m0_mcp_server(allow_admin=True, switcher_mode="production")
+    s_prod = None
+    try:
+        r_pr = m0_prod.call_tool(
+            "open_session",
+            {
+                "runtime_module": str(rt_file),
+                "role": "SpecialistRole",
+                "actor_id": "spec:pr",
+                "rls_tags": {"slot": "ux"},
+                "mode": "live",
+                "db_path": str(db_file),
+            },
+        )
+        assert r_pr["ok"] is True
+        s_prod = r_pr["data"]["session_id"]
+        dir_pr = m0_prod.call_tool("world_ops", {"session_id": s_prod, "op": "identity_directory"})
+        assert dir_pr["ok"] is True and dir_pr["data"]["allow_admin_switch"] is False and dir_pr["data"]["admin_identity"] is None
+        lb_pr = m0_prod.call_tool("world_ops", {"session_id": s_prod, "op": "list_bindings"})
+        assert lb_pr["ok"] is True and lb_pr["data"]["can_manage"] is False and lb_pr["data"]["can_switch_admin"] is False
+    finally:
+        if s_prod:
+            m0_prod.call_tool("world_ops", {"session_id": s_prod, "op": "close"})
