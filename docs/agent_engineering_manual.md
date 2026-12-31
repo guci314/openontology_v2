@@ -583,7 +583,7 @@ rt.bind_human_role(dom.DispatcherRole)
    - 视觉几何硬检：用本地 `mmdc` / Chromium 渲染 Mermaid 蓝图，经 DOM `getBoundingClientRect()` 量化验证零文字溢出与节点碰撞。
 2. **M1 业务上线与多场景黑盒客户验收闭环（由 `oo-team` 独立执行）**：
    - **下限轴**：`check_pim_gates(..., check_subprocess_isolation=True)` + `run_brain_simulation` + `verify_differential_falsification(..., require_probe=True)`（`CORROBORATED` + `ΔS_ext` 对账 + `analyze_ledger_coverage` 覆盖率 X 光）；
-   - **上限轴（零剧透无头 Playwright 多视角并发黑盒验收）**：生产业务验收优先拉起 `openontology.mcp.prod_web_host`（含 `/login` 多账号认证与按访客 Cookie 隔离 `/public`），本地多世界/沙盘演示可拉起 `workbench_harness` 及 DSH Web 端（`dsh web --no-open --host 127.0.0.1 --port <p2>`）；派出**只读 `docs/user_manual.md`** 的独立黑盒验收代理经**本机无头 Playwright Chromium + 多模态看图**并发覆盖业务核账、三视口 UI、权限合规、并发/韧性与架构白盒，全部零人类弹窗介入；
+   - **上限轴（零剧透无头 Playwright 多视角并发黑盒验收 · 重大里程碑支持 `5-way-swarm` 档）**：生产业务验收优先拉起 `openontology.mcp.prod_web_host`（含 `/login` 多账号认证与按访客 Cookie 隔离 `/public`），本地多世界/沙盘演示可拉起 `workbench_harness` 及 DSH Web 端（`dsh web --no-open --host 127.0.0.1 --port <p2>`）；常规迭代跑双界面并发黑盒试客，大版本上线或核心升级启用 **`5-way-swarm` 五路物理隔离沙盘并发验收**（`biz` 双边 SQL 核账 / `ux` 三视口多模态看图 / `authz` 权限合规 / `chaos` 并发锁与重启演练 / `arch` 只读白盒与双端产物同步审计），经**本机无头 Playwright Chromium + 多模态看图**零人类弹窗介入完成实测；
    - **独立只读 Meta-Auditor 终审签字（`SIGN_OFF` / `VETO_BACKFILL`）与双层棘轮**：确认 `P0 = 0, P1 = 0` 方可 `SIGN_OFF`；若归因属 M2 共性底座问题，由 `oo-team` 通过 `send_message` 自动派单给独立 M2 会话，M2 修完双端重打包并过 Gate 1–6 + Chromium 硬预言机后自动回执 `oo-team` 重启复测，全程零人工中转。
 
 ---
