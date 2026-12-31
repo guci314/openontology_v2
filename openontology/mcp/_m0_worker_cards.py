@@ -346,8 +346,12 @@ def build_role_workbench_card(w: "M0SessionWorker") -> dict[str, Any]:
             total_c = int(cnt_res.get("total") or 0)
         except Exception:
             total_c = 0
+        if ename == "WorkItemGroup" and total_c == 0 and not any(
+            an.startswith("WorkItemGroup.") for an in (role_spec.allowed_actions if role_spec is not None else ())
+        ):
+            continue
         entity_counts[ename] = total_c
-        if ecls.__oo_transitions__ and not issubclass(ecls, WorkItem) and total_c > 0:
+        if ecls.__oo_transitions__ and not issubclass(ecls, WorkItem) and ename != "WorkItemGroup" and total_c > 0:
             transitions = ecls.__oo_transitions__
             all_targets = {dst for dsts in transitions.values() for dst in dsts}
             init_states = [st for st in transitions if st not in all_targets and len(transitions[st]) > 0]
@@ -394,7 +398,7 @@ def build_role_workbench_card(w: "M0SessionWorker") -> dict[str, Any]:
     role_entities = _order_role_entities(
         w.runtime.ontology,
         role_spec,
-        [n for n in sorted(w.runtime.ontology.entities) if not (n == "WorkItem" and has_wi_sub)],
+        [n for n in sorted(w.runtime.ontology.entities) if n in entity_counts],
     )
     entity_kinds_map = {
         n: k

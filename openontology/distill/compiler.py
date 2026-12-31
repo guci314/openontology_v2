@@ -232,7 +232,7 @@ def _check_creation_reachability(domain_file: Path, onto: Any) -> list[dict[str,
 
     issues: list[dict[str, str]] = []
     for ename in sorted(onto.entities.keys()):
-        if ename == "WorkItem":
+        if ename in ("WorkItem", "WorkItemGroup"):
             continue
         if ename not in created_names:
             issues.append(
@@ -428,7 +428,7 @@ def evaluate_pim_gates(
         mod = load_fresh_runtime_module(str(domain_file))
         onto = find_ontology_in_module(mod)
         desc = onto.describe()
-        entity_count = len([e for e in onto.entities if e != "WorkItem"])
+        entity_count = len([e for e in onto.entities if e not in ("WorkItem", "WorkItemGroup")])
         action_count = len(onto.actions)
         inv_count = len(onto.invariants)
         role_count = len(onto.roles)

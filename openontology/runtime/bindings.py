@@ -401,20 +401,21 @@ class SQLBindingRegistry:
         updated = self.get(binding_id)
         assert updated is not None
         self._sync_actor_mirror(updated, by_actor=audit_actor)
-        if target_status == "revoked":
-            relay = getattr(self._runtime, "_federation_relay", None)
-            if relay is not None and hasattr(relay, "revoke_in_crl"):
-                try:
-                    relay.revoke_in_crl(
-                        revoker_world_uri=self._runtime.world_uri,
-                        host_world_uri=updated.host_world_uri,
-                        bound_world_uri=updated.bound_world_uri,
-                        slot_name=updated.slot_name,
-                        binding_id=updated.binding_id,
-                        reason=reason or "host_revoked",
-                    )
-                except Exception:
-                    pass
+        if target_status in ("revoked", "suspended"):
+            if target_status == "revoked":
+                relay = getattr(self._runtime, "_federation_relay", None)
+                if relay is not None and hasattr(relay, "revoke_in_crl"):
+                    try:
+                        relay.revoke_in_crl(
+                            revoker_world_uri=self._runtime.world_uri,
+                            host_world_uri=updated.host_world_uri,
+                            bound_world_uri=updated.bound_world_uri,
+                            slot_name=updated.slot_name,
+                            binding_id=updated.binding_id,
+                            reason=reason or "host_revoked",
+                        )
+                    except Exception:
+                        pass
             for hook in list(self._revoke_hooks):
                 try:
                     hook(updated)

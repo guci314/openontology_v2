@@ -169,7 +169,7 @@ def compute_federation_mdl(bus: InProcessFederationBus) -> tuple[int, int, Decim
     public_op_count = 0
     for node in bus.nodes.values():
         onto = node.runtime.ontology
-        entity_count += sum(1 for ename in onto.entities if ename != "WorkItem")
+        entity_count += sum(1 for ename in onto.entities if ename not in ("WorkItem", "WorkItemGroup"))
         for svc in onto.public_services.values():
             public_op_count += sum(1 for op in svc.operations.values() if op.public)
         for role in onto.public_roles.values():

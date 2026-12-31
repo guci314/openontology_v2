@@ -517,7 +517,7 @@ class _ExploitVerdict(BaseModel):
 
 
 def _build_osdk_query_tool_spec(onto: Ontology) -> dict[str, Any]:
-    entities = sorted(e for e in onto.entities if e != "WorkItem")
+    entities = sorted(e for e in onto.entities if e not in ("WorkItem", "WorkItemGroup"))
     return {
         "name": "oo_query_objects",
         "description": (
@@ -857,7 +857,7 @@ class BlindDomainJudge:
                     "transitions": einfo.get("transitions", {}),
                 }
                 for ename, einfo in (inspected.get("entities") or {}).items()
-                if ename != "WorkItem"
+                if ename not in ("WorkItem", "WorkItemGroup")
             },
             "roles": list((inspected.get("roles") or {}).keys()),
             "services": list((inspected.get("services") or {}).keys()),

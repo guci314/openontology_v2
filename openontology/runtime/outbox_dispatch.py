@@ -35,6 +35,11 @@ from .sync_rules import (
 if TYPE_CHECKING:
     from .engine import OntologyRuntime
 
+# Internal ContextVar carrying authenticated webhook gateway context (cannot be spoofed via **kwargs)
+WEBHOOK_DISPATCH_CTX_VAR: ContextVar[tuple[bool, tuple[str, str, str] | None]] = ContextVar(
+    "oo_webhook_dispatch_ctx", default=(False, None)
+)
+
 
 def dispatch_service_outbox(
     rt: "OntologyRuntime",
@@ -503,12 +508,11 @@ def deliver_webhook(
             return val, str(existing["run_id"]), True
 
     wh_tuple = (eff_key, service_name, webhook_name) if eff_key else None
+    wh_tok = WEBHOOK_DISPATCH_CTX_VAR.set((True, wh_tuple))
     try:
         act_res = rt.execute(
             actor,
             op_spec.full_name,
-            _webhook_receipt=wh_tuple,
-            _via_webhook_gateway=True,
             **dict(params),
         )
         return act_res.return_value, act_res.run_id, False
@@ -523,19 +527,22 @@ def deliver_webhook(
                 val = stored.get("value", stored) if isinstance(stored, dict) and list(stored.keys()) == ["value"] else stored
                 return val, str(existing["run_id"]), True
         raise
+    finally:
+        WEBHOOK_DISPATCH_CTX_VAR.reset(wh_tok)
 
 
-def push_work_item(
+def push_work_item_with_status(
     rt: "OntologyRuntime",
     item_dict: dict[str, Any],
     *,
     dispatch_depth_var: ContextVar[int],
     run_id: str | None = None,
-) -> Any:
+) -> tuple[bool, str, Any]:
+    """Push one WorkItem and return thread-safe ``(delivered, error_message, result)``."""
     target = str(item_dict.get("to_target") or "")
     handler = rt._bindings.get(target)
     if handler is None:
-        return None
+        return True, "", None
     if dispatch_depth_var.get() >= rt._max_dispatch_depth:
         raise GovernanceViolationError(
             f"WorkItem dispatch recursion limit ({rt._max_dispatch_depth}) exceeded for {target!r}",
@@ -556,10 +563,11 @@ def push_work_item(
                 "timestamp": ts,
             }
         )
-        return out
+        return True, "", out
     except GovernanceViolationError as gexc:
         if getattr(gexc, "code", "") == "DISPATCH_DEPTH_EXCEEDED":
             raise
+        err_msg = sanitize_error_message(str(gexc))
         rec = {
             "item_id": item_dict["item_id"],
             "run_id": run_id,
@@ -569,14 +577,15 @@ def push_work_item(
             "status": "FAILED",
             "error_type": type(gexc).__name__,
             "error_code": str(getattr(gexc, "code", type(gexc).__name__)),
-            "error_message": sanitize_error_message(str(gexc)),
+            "error_message": err_msg,
             "retryable": False,
             "timestamp": ts,
         }
         rt.dispatch_log.append(rec)
         rt.failed_dispatches.append(rec)
-        return None
+        return False, err_msg, None
     except Exception as exc:
+        err_msg = sanitize_error_message(str(exc))
         rec = {
             "item_id": item_dict["item_id"],
             "run_id": run_id,
@@ -586,15 +595,28 @@ def push_work_item(
             "status": "FAILED",
             "error_type": type(exc).__name__,
             "error_code": str(getattr(exc, "code", type(exc).__name__)),
-            "error_message": sanitize_error_message(str(exc)),
+            "error_message": err_msg,
             "retryable": True,
             "timestamp": ts,
         }
         rt.dispatch_log.append(rec)
         rt.failed_dispatches.append(rec)
-        return None
+        return False, err_msg, None
     finally:
         dispatch_depth_var.reset(d_tok)
+
+
+def push_work_item(
+    rt: "OntologyRuntime",
+    item_dict: dict[str, Any],
+    *,
+    dispatch_depth_var: ContextVar[int],
+    run_id: str | None = None,
+) -> Any:
+    _ok, _err, out = push_work_item_with_status(
+        rt, item_dict, dispatch_depth_var=dispatch_depth_var, run_id=run_id
+    )
+    return out
 
 
 def dispatch_pending(rt: "OntologyRuntime", target: type | str | None = None) -> list[dict[str, Any]]:

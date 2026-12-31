@@ -28,6 +28,7 @@ from ..dsl import (
     Service,
     ServiceInterface,
     WorkItem,
+    WorkItemGroup,
 )
 from ..errors import GovernanceViolationError, NotFoundError, PermissionDeniedError
 from .bindings import enforce_runtime_caller_access
@@ -223,7 +224,9 @@ class ObjectSet(Generic[TEntity]):
         )
 
     def _needs_work_item_rls_filter(self) -> bool:
-        return issubclass(self._entity_cls, WorkItem) and not self._sdk._runtime._is_rls_unscoped(self._sdk.actor)
+        return issubclass(self._entity_cls, (WorkItem, WorkItemGroup)) and not self._sdk._runtime._is_rls_unscoped(
+            self._sdk.actor
+        )
 
     def all(self) -> list[ObjectProxy[TEntity]]:
         enforce_runtime_caller_access(self._sdk._runtime, self._sdk.actor)
@@ -340,6 +343,20 @@ class ObjectSet(Generic[TEntity]):
         return iter(self.all())
 
 
+_RESERVED_OSDK_KWARGS: frozenset[str] = frozenset(
+    {"_via_webhook_gateway", "_webhook_receipt", "_binding_id", "_lease_id", "_actor", "expected_params_hash"}
+)
+
+
+def _reject_reserved_osdk_kwargs(kwargs: dict[str, Any]) -> None:
+    bad = sorted(k for k in kwargs if k in _RESERVED_OSDK_KWARGS)
+    if bad:
+        raise GovernanceViolationError(
+            f"禁止传入系统保留内部参数：{bad}",
+            code="RESERVED_PARAM_FORBIDDEN",
+        )
+
+
 class ActionsClient:
     """Governed action invocation & SAVEPOINT dry-run client."""
 
@@ -349,10 +366,12 @@ class ActionsClient:
     def invoke(
         self,
         action_ref: str | Callable[..., Any],
+        /,
         *,
         expected_diff_hash: str | None = None,
         **kwargs: Any,
     ) -> ActionResult:
+        _reject_reserved_osdk_kwargs(kwargs)
         return self._sdk._runtime.execute(
             self._sdk.actor,
             action_ref,
@@ -361,7 +380,8 @@ class ActionsClient:
             **kwargs,
         )
 
-    def dry_run(self, action_ref: str | Callable[..., Any], **kwargs: Any) -> ActionResult:
+    def dry_run(self, action_ref: str | Callable[..., Any], /, **kwargs: Any) -> ActionResult:
+        _reject_reserved_osdk_kwargs(kwargs)
         return self._sdk._runtime.execute(self._sdk.actor, action_ref, dry_run=True, **kwargs)
 
     def list(self) -> list[dict[str, Any]]:
@@ -378,10 +398,12 @@ class ServicesClient:
         self,
         service_ref: type[Service] | str | Callable[..., Any],
         op_name: str | None = None,
+        /,
         *,
         dry_run: bool = False,
         **kwargs: Any,
     ) -> Any:
+        _reject_reserved_osdk_kwargs(kwargs)
         enforce_runtime_caller_access(self._sdk._runtime, self._sdk.actor)
         return self._sdk._runtime.execute_service(
             self._sdk.actor,
@@ -395,8 +417,10 @@ class ServicesClient:
         self,
         service_ref: type[Service] | str | Callable[..., Any],
         op_name: str | None = None,
+        /,
         **kwargs: Any,
     ) -> ActionResult:
+        _reject_reserved_osdk_kwargs(kwargs)
         return self._sdk._runtime.execute_service(
             self._sdk.actor,
             service_ref,
@@ -563,9 +587,11 @@ class OSDK:
         self,
         target: type[ServiceInterface] | type[AgentInterface] | str,
         operation: str,
+        /,
         **kwargs: Any,
     ) -> Any:
         """Query a pure ``readonly=True`` external ``ServiceInterface`` or ``AgentInterface``."""
+        _reject_reserved_osdk_kwargs(kwargs)
         enforce_runtime_caller_access(self._runtime, self.actor)
         self._check_external_readonly_auth(target)
         return self._runtime._call_readonly(target, operation, _actor=self.actor, **kwargs)
@@ -574,9 +600,11 @@ class OSDK:
         self,
         service: type[ServiceInterface] | str,
         operation: str,
+        /,
         **kwargs: Any,
     ) -> Any:
         """Backward-compatible alias for querying a pure ``@readonly`` external ServiceInterface."""
+        _reject_reserved_osdk_kwargs(kwargs)
         enforce_runtime_caller_access(self._runtime, self.actor)
         self._check_external_readonly_auth(service)
         return self._runtime._call_readonly(service, operation, _actor=self.actor, **kwargs)
@@ -625,3 +653,50 @@ class OSDK:
     def ledger(self, *, limit: int = 100) -> list[dict[str, Any]]:
         enforce_runtime_caller_access(self._runtime, self.actor)
         return self._runtime.ledger(limit=limit, actor=self.actor, unmasked=self.actor.unmasked)
+
+    def upload_attachment(
+        self,
+        *,
+        filename: str,
+        raw_bytes: bytes,
+        declared_content_type: str | None = None,
+    ) -> Any:
+        """Upload a verified file into the runtime's ``AttachmentStore`` under this Actor's RLS tags."""
+        enforce_runtime_caller_access(self._runtime, self.actor)
+        store = self._runtime.attachment_store
+        if store is None:
+            raise GovernanceViolationError(
+                "当前运行态未挂载附件存储（AttachmentStore），无法上传附件",
+                code="ATTACHMENT_STORE_NOT_CONFIGURED",
+            )
+        return store.save(
+            actor=self.actor,
+            world_uri=self._runtime.world_uri,
+            filename=filename,
+            raw_bytes=raw_bytes,
+            declared_content_type=declared_content_type,
+        ).to_ref()
+
+    def inspect_attachment(
+        self,
+        attachment_id: str,
+        *,
+        page_start: int = 1,
+        page_end: int = 3,
+        detail: str = "high",
+        supports_vision: bool = True,
+        remaining_image_budget: int | None = None,
+    ) -> Any:
+        """Inspect an authorized ``AttachmentRef`` under Actor RLS & Fail-Closed multimodal rules."""
+        from .multimodal import inspect_attachment_for_actor
+
+        return inspect_attachment_for_actor(
+            self._runtime,
+            self.actor,
+            attachment_id,
+            page_start=page_start,
+            page_end=page_end,
+            detail=detail,  # type: ignore[arg-type]
+            supports_vision=supports_vision,
+            remaining_image_budget=remaining_image_budget,
+        )

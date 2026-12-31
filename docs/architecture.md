@@ -2,7 +2,7 @@
 
 > **定位**：第一性原理驱动的**神经-符号双核世界模型（Neuro-Symbolic World Model）**平台内核、分形多世界运行态与虚拟社会基础设施。  
 > **单一事实源声明**：本文档为 OpenOntology v4 唯一权威总体架构总览（根目录 [architecture.md](../architecture.md) 仅作索引跳转）；细部协议与实现规程见第 6 节各 RFC 与手册。  
-> **演进基线**：已整合 RFC-0002（极简元模型）、RFC-0003（四卡片协议）、RFC-0004（PIM 纯洁性与 PSM 透明）、RFC-0005（自动化蒸馏）、RFC-0006–0008（联邦协议、制度章程与自然人宏观实验室）、RFC-0010（分形 `WorldInstance` 三接口与虚拟社会宿主）及 RFC-0012（对外柜台与自然人私聊协议）。RFC-0011（统一 `Contract`/`@fn`）目前仍处于 Draft 草案状态，未并入现行基线。
+> **演进基线**：已整合 RFC-0002（极简元模型）、RFC-0003（四卡片协议）、RFC-0004（PIM 纯洁性与 PSM 透明）、RFC-0005（自动化蒸馏）、RFC-0006–0008（联邦协议、制度章程与自然人宏观实验室）、RFC-0010（分形 `WorldInstance` 三接口与虚拟社会宿主）、RFC-0012（对外柜台与自然人私聊协议）及 RFC-0013（神经-符号组织运行态完备性：多模态感知、`WorkItemGroup` 持久化并发栅栏与 A2A+MCP/REST `RoleLease` 自治主体入驻）。RFC-0011（统一 `Contract`/`@fn`）目前仍处于 Draft 草案状态，未并入现行基线。
 
 ---
 
@@ -63,7 +63,7 @@ OpenOntology v4 将一切可分解、可组合的自治主体——企业本体�
 | **`Role`** | 内部联结主体 | `allowed_actions` / `can_delegate_to` 权限视野、`@sop` 岗位规程、可选 `@objective` 意志律目标函数（[objectives.py](file:///Users/guci/work/openontology_v2/openontology/objectives.py)）；`public=True` 或继承 `AgentInterface` 即对外暴露为可多轮对话的柜台或私聊窗口 |
 | **`ServiceInterface`** | 弱耦合符号契约 | 确定性 `@op` / `@webhook` 契约，投影为 OpenAPI 3.1 |
 | **`AgentInterface`** | 弱耦合联结契约 | 自主 `@skill` 契约，投影为 A2A Agent Card |
-| **`WorkItem(Entity)`** | 联结主义异步信封 | 内置异步任务实体，负责 `Role` 间与 `Role ↔ AgentInterface` 派单、认领锁、结构化回执（`__result_model__`）与租户隔离 |
+| **`WorkItem(Entity)`** & **`WorkItemGroup(Entity)`** | 联结主义异步信封与并行汇合栅栏 | 内置异步任务实体与并发栅栏实体，负责 `Role` 间与 `Role ↔ AgentInterface` 派单、认领锁、结构化回执（`__result_model__`）、租户隔离，以及 `ALL` / `QUORUM` / `FIRST_SUCCESS` 持久化扇出汇合与超时封口（RFC-0013） |
 
 ### 2.3 对外柜台与自然人私聊双上下文隔离（RFC-0012）
 
@@ -201,7 +201,8 @@ openontology_v2/
 │   ├── errors.py / serve.py / patterns/ # 受控异常、零依赖 HTTP/OpenAPI/A2A 网关与模式库
 │   ├── runtime/                         # 身心一体化内核（engine / osdk / query / orm_compiler / security /
 │   │                                    #   bindings / relay / society / counter_chat / inter_world_chat / directory /
-│   │                                    #   gateway / adapters / sync_rules / clock / runner / openai_agents / brain_sim / falsifier）
+│   │                                    #   gateway / adapters / sync_rules / clock / runner / openai_agents / brain_sim / falsifier /
+│   │                                    #   work_barriers / multimodal / role_leases / attachments / migrations）
 │   ├── mcp/                             # 三套无头 MCP（builder_tools / fde_tools / m0_tools / _m0_worker* /
 │   │                                    #   _workbench_dashboard / cards / workbench_harness / assets/m0_cards_app.html）
 │   ├── federation/                      # 跨组织联邦总线、HTTP 传输、制度章程、实体对齐与梯度评估
@@ -220,5 +221,5 @@ openontology_v2/
 | 类别 | 文档 |
 | :--- | :--- |
 | **使用与工程手册** | [业务用户手册](user_manual.md) · [Agent 工程手册](agent_engineering_manual.md) · [系统集成原理](integration_principles.md) · [神经-符号正确性保证方法论](correctness_assurance_methodology.md) · [M2 × oo-team 双会话协作规程](qa/m2_oo_team_dual_session_playbook.md) · [正交多场景验收矩阵](qa/m2_orthogonal_acceptance_matrix.md) |
-| **M2 元模型与交互协议** | [RFC-0002 极简元模型](rfc_m2_v4_clean_metamodel.md) · [RFC-0003 卡片协议](rfc_m0_dsh_card_protocol.md) · [RFC-0004 PIM 纯洁性与 PSM 透明](rfc_m2_pim_purity_and_scale.md) · [RFC-0010 分形 WorldInstance](rfc_m2_fractal_world_instance.md) · [RFC-0012 对外柜台与自然人私聊](rfc_m2_public_role_counter_chat.md) · [RFC-0011 统一契约（Draft）](rfc_m2_unified_contract_fn.md) |
+| **M2 元模型与交互协议** | [RFC-0002 极简元模型](rfc_m2_v4_clean_metamodel.md) · [RFC-0003 卡片协议](rfc_m0_dsh_card_protocol.md) · [RFC-0004 PIM 纯洁性与 PSM 透明](rfc_m2_pim_purity_and_scale.md) · [RFC-0010 分形 WorldInstance](rfc_m2_fractal_world_instance.md) · [RFC-0012 对外柜台与自然人私聊](rfc_m2_public_role_counter_chat.md) · [RFC-0013 神经-符号组织完备性](rfc_m2_neuro_symbolic_org_completeness.md) · [RFC-0011 统一契约（Draft）](rfc_m2_unified_contract_fn.md) |
 | **蒸馏、联邦与虚拟社会** | [RFC-0005 自动化蒸馏工厂](rfc_llm_ontology_distillation.md) · [RFC-0006 跨行业联邦与虚拟社会](rfc_federation_and_virtual_society.md) · [RFC-0007 虚拟社会 v2 制度章程](rfc_virtual_society_v2.md) · [RFC-0008 宏观经济实验室 v3](rfc_virtual_society_v3_macro_lab.md) |

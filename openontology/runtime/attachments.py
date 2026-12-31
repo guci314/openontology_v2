@@ -62,41 +62,104 @@ def sanitize_filename(filename: str) -> str:
 
 
 def sniff_verified_mime(filename: str, raw_bytes: bytes, declared_mime: str | None = None) -> str:
-    """Verify actual binary magic bytes and return canonical MIME type, or raise ``UNSUPPORTED_ATTACHMENT_TYPE``."""
+    """Verify actual binary magic bytes & container structure, or raise ``UNSUPPORTED_ATTACHMENT_TYPE``."""
     if not raw_bytes:
         raise GovernanceViolationError("附件内容为空，无法上传", code="EMPTY_ATTACHMENT")
 
     head = raw_bytes[:64]
+    sample_4k = raw_bytes[:4096]
     low_name = str(filename or "").strip().lower()
     low_decl = str(declared_mime or "").split(";", 1)[0].strip().lower()
 
-    # Explicitly reject active web/script/executable payloads before anything else
-    head_l = head.lstrip().lower()
-    if (
-        head_l.startswith((b"<!doctype html", b"<html", b"<script", b"<svg", b"<?xml"))
-        and (b"<svg" in raw_bytes[:512].lower() or b"<html" in raw_bytes[:512].lower() or b"<script" in raw_bytes[:512].lower())
-    ):
-        raise GovernanceViolationError("安全策略禁止上传 HTML/SVG/脚本类文件", code="UNSUPPORTED_ATTACHMENT_TYPE")
+    # Explicitly reject executable payloads before anything else
     if head.startswith((b"MZ", b"\x7fELF", b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe")):
         raise GovernanceViolationError("安全策略禁止上传可执行程序文件", code="UNSUPPORTED_ATTACHMENT_TYPE")
     if low_name.endswith((".html", ".htm", ".svg", ".js", ".mjs", ".exe", ".sh", ".bat", ".cmd")):
         raise GovernanceViolationError("安全策略禁止上传网页脚本或可执行文件类型", code="UNSUPPORTED_ATTACHMENT_TYPE")
 
+    # Strip HTML comments & whitespace over the first 4KB to catch comment/whitespace-padded XSS/SVG payloads
+    sample_low = re.sub(rb"<!--.*?-->", b"", sample_4k, flags=re.DOTALL).lstrip().lower()
+    _active_web_re = re.compile(
+        rb"(<!doctype\s+html|<html\b|<script\b|<svg\b|<iframe\b|<body\b|javascript:|on(?:load|error|click)\s*=)",
+        re.IGNORECASE,
+    )
+
     if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        # Structural PNG verification: valid IHDR chunk at offset 8 + reject polyglot active HTML/script
+        if len(raw_bytes) < 24 or raw_bytes[12:16] != b"IHDR" or _active_web_re.search(sample_4k):
+            raise GovernanceViolationError("PNG 图片结构校验未通过或包含非法嵌入式脚本", code="UNSUPPORTED_ATTACHMENT_TYPE")
+        try:
+            import io as _io
+            from PIL import Image as _PilImage  # type: ignore[import-not-found]
+
+            with _PilImage.open(_io.BytesIO(raw_bytes)) as _im:
+                _im.verify()
+        except ImportError:
+            pass
+        except Exception as exc:
+            raise GovernanceViolationError(f"PNG 图片文件损坏或格式伪造：{exc}", code="UNSUPPORTED_ATTACHMENT_TYPE") from exc
         return "image/png"
+
     if raw_bytes.startswith(b"\xff\xd8\xff"):
+        if len(raw_bytes) < 16 or _active_web_re.search(sample_4k):
+            raise GovernanceViolationError("JPEG 图片结构校验未通过或包含非法嵌入式脚本", code="UNSUPPORTED_ATTACHMENT_TYPE")
+        try:
+            import io as _io
+            from PIL import Image as _PilImage  # type: ignore[import-not-found]
+
+            with _PilImage.open(_io.BytesIO(raw_bytes)) as _im:
+                _im.verify()
+        except ImportError:
+            pass
+        except Exception as exc:
+            raise GovernanceViolationError(f"JPEG 图片文件损坏或格式伪造：{exc}", code="UNSUPPORTED_ATTACHMENT_TYPE") from exc
         return "image/jpeg"
+
     if len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        if _active_web_re.search(sample_4k):
+            raise GovernanceViolationError("WebP 图片包含非法嵌入式脚本", code="UNSUPPORTED_ATTACHMENT_TYPE")
+        try:
+            import io as _io
+            from PIL import Image as _PilImage  # type: ignore[import-not-found]
+
+            with _PilImage.open(_io.BytesIO(raw_bytes)) as _im:
+                _im.verify()
+        except ImportError:
+            pass
+        except Exception as exc:
+            raise GovernanceViolationError(f"WebP 图片文件损坏或格式伪造：{exc}", code="UNSUPPORTED_ATTACHMENT_TYPE") from exc
         return "image/webp"
+
     if raw_bytes.startswith(b"%PDF-"):
+        if _active_web_re.search(sample_4k):
+            raise GovernanceViolationError("PDF 文件包含非法嵌入式网页脚本", code="UNSUPPORTED_ATTACHMENT_TYPE")
         return "application/pdf"
+
     if raw_bytes.startswith(b"PK\x03\x04"):
         if low_name.endswith(".xlsx") or low_decl == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+            import io as _io
+            import zipfile as _zipfile
+
+            try:
+                with _zipfile.ZipFile(_io.BytesIO(raw_bytes)) as zf:
+                    names = set(zf.namelist())
+                    if "[Content_Types].xml" not in names or not any(n.startswith("xl/") for n in names):
+                        raise GovernanceViolationError("伪造的 .xlsx 文件（缺少标准 Excel 工作簿结构）", code="UNSUPPORTED_ATTACHMENT_TYPE")
+                    total_uncompressed = sum(info.file_size for info in zf.infolist())
+                    if total_uncompressed > max(50 * 1024 * 1024, len(raw_bytes) * 100):
+                        raise GovernanceViolationError("Excel 压缩包解压体积异常，已拦截", code="UNSUPPORTED_ATTACHMENT_TYPE")
+            except GovernanceViolationError:
+                raise
+            except Exception as exc:
+                raise GovernanceViolationError(f"无效的 .xlsx 表格文件：{exc}", code="UNSUPPORTED_ATTACHMENT_TYPE") from exc
             return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         raise GovernanceViolationError("仅支持 .xlsx 表格压缩包，不支持任意 ZIP 归档", code="UNSUPPORTED_ATTACHMENT_TYPE")
 
+    if _active_web_re.search(sample_low):
+        raise GovernanceViolationError("安全策略禁止上传 HTML/SVG/脚本类文件", code="UNSUPPORTED_ATTACHMENT_TYPE")
+
     # Plain text / CSV (must decode cleanly as UTF-8 or GB18030 with no NUL bytes)
-    if b"\x00" not in raw_bytes[:4096] and (
+    if b"\x00" not in sample_4k and (
         low_name.endswith((".csv", ".txt")) or low_decl in ("text/csv", "text/plain")
     ):
         for enc in ("utf-8-sig", "utf-8", "gb18030"):
@@ -298,6 +361,9 @@ class AttachmentStore:
         if world_uri and str(row["world_uri"]) != str(world_uri):
             raise PermissionDeniedError("无权跨世界访问该附件", code="ATTACHMENT_WORLD_FORBIDDEN")
         rls_tags = json.loads(row["rls_tags_json"]) if row["rls_tags_json"] else {}
+        if actor.role == "__public__":
+            if str(row["uploaded_by"] or "").strip() != str(actor.actor_id or "").strip():
+                raise PermissionDeniedError("公开访客无权查阅非本人上传的内部或他人附件", code="ATTACHMENT_OWNERSHIP_FORBIDDEN")
         if actor.role != "admin" and not rls_unscoped and rls_tags and not rls_scope_matches(actor, rls_tags):
             raise PermissionDeniedError("当前账号无权查看该数据范围之外的附件", code="RLS_READ_FORBIDDEN")
         rec = StoredAttachment(

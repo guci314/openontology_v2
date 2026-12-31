@@ -2307,6 +2307,8 @@ class WorkItem(Entity):
     payload: dict[str, Any] = field(default_factory=dict, description="业务载荷")
     status: str = field(default="OPEN", index=True, description="状态")
     rls_scope: dict[str, str] = field(default_factory=dict)
+    group_id: str = field(default="", index=True, description="所属协同汇合组")
+    deadline_at: datetime | None = field(default=None, description="截止时间")
     resolution: str = field(default="", description="处理结论")
     result_payload: dict[str, Any] = field(default_factory=dict, description="回执数据")
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc), description="创建时间")
@@ -2483,14 +2485,70 @@ class WorkItem(Entity):
             self.result_payload = dict(result_payload)
 
     @action(roles=(), description="取消待处理协作待办")
-    def cancel(self, *, reason: str = "") -> None:
+    def cancel(self, *, reason: str = "", actor: Actor | None = None) -> None:
         if self.status not in ("OPEN", "IN_PROGRESS"):
             raise InvariantError(
                 f"WorkItem:{self.item_id} cannot cancel from {self.status!r}",
                 code="WORK_ITEM_CLOSED",
             )
+        if actor is not None and actor.role not in ("admin", self.from_role, self.reply_role):
+            self._assert_actor_can_operate(actor, check_claim=(self.status == "IN_PROGRESS"))
         self.status = "CANCELLED"
         self.resolution = reason
+
+
+class WorkItemGroup(Entity):
+    """Built-in parallel fan-out & quorum barrier coordination entity (RFC-0013)."""
+
+    __tablename__ = "work_item_groups"
+    __state_labels__: ClassVar[dict[str, str]] = {
+        "OPEN": "协同中",
+        "SATISFIED": "已达标封口",
+        "FAILED": "未达标失败",
+        "TIMED_OUT": "已超时封口",
+        "CANCELLED": "已取消",
+    }
+    __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
+        "OPEN": ("SATISFIED", "FAILED", "TIMED_OUT", "CANCELLED"),
+        "SATISFIED": (),
+        "FAILED": (),
+        "TIMED_OUT": (),
+        "CANCELLED": (),
+    }
+
+    group_id: str = field(primary_key=True, description="协同组编号")
+    from_role: str = field(default="", description="发起岗位")
+    reply_role: str = field(default="", index=True, description="汇合后唤醒的裁决岗位")
+    operation: str = field(default="", description="汇合业务主题")
+    policy: str = field(default="ALL", description="汇合策略")
+    quorum_count: int = field(default=0, description="法定通过数")
+    require_all_completed: bool = field(default=True, description="是否任一退回即判失败")
+    fail_fast: bool = field(default=False, description="数学不可达时提前封口")
+    cancel_remaining_on_seal: bool = field(default=False, description="封口后自动取消剩余待办")
+    suppress_member_replies: bool = field(default=True, description="屏蔽成员单项回执")
+    total_items: int = field(default=0, description="扇出总任务数")
+    completed_count: int = field(default=0, description="已完成数")
+    rejected_count: int = field(default=0, description="已退回数")
+    cancelled_count: int = field(default=0, description="已取消数")
+    status: str = field(default="OPEN", index=True, description="状态")
+    rls_scope: dict[str, str] = field(default_factory=dict)
+    deadline_at: datetime | None = field(default=None, description="整体截止时间")
+    sealed_at: datetime | None = field(default=None, description="封口时间")
+    seal_reason: str = field(default="", description="封口结论摘要")
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc), description="创建时间")
+
+    @action(roles=(), description="取消协同汇合组")
+    def cancel(self, *, reason: str = "") -> None:
+        if self.status != "OPEN":
+            raise InvariantError(
+                f"WorkItemGroup:{self.group_id} cannot cancel from {self.status!r}",
+                code="WORK_ITEM_GROUP_CLOSED",
+            )
+        self.status = "CANCELLED"
+        self.seal_reason = reason
+
+
+BUILTIN_COORDINATION_ENTITIES: frozenset[str] = frozenset({"WorkItem", "WorkItemGroup"})
 
 
 # ---------------------------------------------------------------------------
@@ -2653,6 +2711,7 @@ class Ontology:
         self._inherited_invariants: set[str] = set()
 
         self.entity(WorkItem)
+        self.entity(WorkItemGroup)
         for parent in extends:
             self.extend(parent)
 

@@ -34,7 +34,14 @@ from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .dsl import Actor
-from .errors import GovernanceViolationError, InvariantError, NotFoundError, OpenOntologyError, PermissionDeniedError
+from .errors import (
+    GovernanceViolationError,
+    InvariantError,
+    NotFoundError,
+    OpenOntologyError,
+    PermissionDeniedError,
+    SideChannelViolationError,
+)
 from .runtime import OntologyRuntime, RuntimeGateway
 from .runtime.loader import build_persistent_runtime as _build_persistent_runtime
 from .runtime.security import sanitize_error_message
@@ -81,7 +88,11 @@ def _extract_request_context(headers: Any, *, signed_payload: Mapping[str, Any] 
 def _http_status_for_error(exc: Exception) -> int:
     if isinstance(exc, NotFoundError):
         return 404
+    if isinstance(exc, SideChannelViolationError):
+        return 403
     if isinstance(exc, PermissionDeniedError):
+        if exc.code in ("MISSING_ROLE_LEASE", "INVALID_ROLE_LEASE", "ROLE_LEASE_EXPIRED"):
+            return 401
         return 403
     if isinstance(exc, GovernanceViolationError):
         if exc.code == "PAYLOAD_TOO_LARGE":
@@ -97,7 +108,7 @@ def _http_status_for_error(exc: Exception) -> int:
         return 403 if exc.code in ("PUBLIC_BOUNDARY_REQUIRED", "GATEWAY_UNSAFE_ACTOR") else 400
     if isinstance(exc, InvariantError):
         return 422
-    if isinstance(exc, (ValueError, json.JSONDecodeError)):
+    if isinstance(exc, (ValueError, TypeError, json.JSONDecodeError)):
         return 400
     return 500
 
@@ -153,7 +164,7 @@ def create_http_gateway_server(
 
         def _send_json(self, status: int, payload: Any, *, request_id: str | None = None) -> None:
             rid = request_id or f"req_{uuid.uuid4().hex[:12]}"
-            if isinstance(payload, dict) and "request_id" not in payload and "openapi" not in payload:
+            if isinstance(payload, dict) and "request_id" not in payload and "openapi" not in payload and "jsonrpc" not in payload:
                 payload = {**payload, "request_id": rid}
             body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
             self.send_response(status)
@@ -258,6 +269,14 @@ def create_http_gateway_server(
                 if path == "/.well-known/agent-card.json":
                     self._send_json(200, runtime.ontology.export_public_agent_cards())
                     return
+                if path == "/osdk/handbook":
+                    from .runtime.role_leases import execute_leased_osdk_tool
+
+                    auth_lease = runtime.role_leases.authenticate(
+                        self.headers.get("Authorization") or "", require_bearer_prefix=True
+                    )
+                    self._send_json(200, execute_leased_osdk_tool(runtime, auth_lease, "get_role_handbook", {}))
+                    return
 
                 parts = [unquote(p) for p in path.lstrip("/").split("/") if p]
                 if len(parts) == 2:
@@ -297,6 +316,45 @@ def create_http_gateway_server(
             path = parsed.path.rstrip("/") or "/"
             parts = [unquote(p) for p in path.lstrip("/").split("/") if p]
             try:
+                # RFC-0013 Phase 3: Autonomous External Agent Inward OSDK via Streamable HTTP MCP & Thin REST
+                if path == "/mcp":
+                    from .runtime.role_leases import handle_mcp_jsonrpc
+
+                    auth_lease = runtime.role_leases.authenticate(
+                        self.headers.get("Authorization") or "", require_bearer_prefix=True
+                    )
+                    try:
+                        body = self._read_json_body()
+                    except json.JSONDecodeError:
+                        self._send_json(
+                            200,
+                            {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+                        )
+                        return
+                    except ValueError as ve:
+                        self._send_json(
+                            200,
+                            {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": f"Invalid Request: {ve}"}},
+                        )
+                        return
+                    rpc_resp = handle_mcp_jsonrpc(runtime, auth_lease, body)
+                    if rpc_resp is None:
+                        self.send_response(202)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    self._send_json(200, rpc_resp)
+                    return
+                if len(parts) == 2 and parts[0] == "osdk":
+                    from .runtime.role_leases import execute_leased_osdk_tool
+
+                    auth_lease = runtime.role_leases.authenticate(
+                        self.headers.get("Authorization") or "", require_bearer_prefix=True
+                    )
+                    body = self._read_json_body()
+                    self._send_json(200, execute_leased_osdk_tool(runtime, auth_lease, parts[1], body))
+                    return
+
                 if not self._check_auth():
                     return
                 body = self._read_json_body()
@@ -346,7 +404,12 @@ def create_http_gateway_server(
                 st, err_body = _safe_http_error(exc)
                 self._send_json(st, err_body)
 
-    server = ThreadingHTTPServer((host, int(port)), _GatewayHandler)
+    class _HardenedHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+        request_queue_size = 128
+
+    server = _HardenedHTTPServer((host, int(port)), _GatewayHandler)
     return server, gateway
 
 

@@ -537,7 +537,9 @@ def infer_action_param_hints(
     default_id_prefix: Callable[[str, str], str],
 ) -> dict[str, dict[str, Any]]:
     """M2 static parameter metadata for forms/clients: Ref dropdowns, auto-generated PKs, choices, labels, advanced flags."""
-    domain_entities = {k: v for k, v in onto.entities.items() if k != "WorkItem"}
+    from .dsl import BUILTIN_COORDINATION_ENTITIES
+
+    domain_entities = {k: v for k, v in onto.entities.items() if k not in BUILTIN_COORDINATION_ENTITIES}
     semantics = extract_action_semantics(onto, aspec, domain_entities)
     created_entities = [ename for ename, _ in semantics.get("creates", ())]
 
@@ -731,7 +733,9 @@ def summarize_fsm_path(transitions: Mapping[str, Sequence[str]]) -> str:
 
 def build_overview_brief(onto: "Ontology", *, work_item_base: type[Any]) -> dict[str, Any]:
     """Build a zero-jargon structured overview brief for human consumption."""
-    domain_entities = {k: v for k, v in onto.entities.items() if k != "WorkItem"}
+    from .dsl import BUILTIN_COORDINATION_ENTITIES
+
+    domain_entities = {k: v for k, v in onto.entities.items() if k not in BUILTIN_COORDINATION_ENTITIES}
     core_entities = {k: v for k, v in domain_entities.items() if not issubclass(v, work_item_base)}
     work_item_entities = {k: v for k, v in domain_entities.items() if issubclass(v, work_item_base)}
     pub_services = [

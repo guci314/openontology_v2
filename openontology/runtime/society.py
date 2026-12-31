@@ -222,7 +222,7 @@ def _summarize_ontology(
         module_path=module_path,
         runtime_module=runtime_module,
         description=desc,
-        entity_count=len([e for e in onto.entities if e != "WorkItem"]),
+        entity_count=len([e for e in onto.entities if e not in ("WorkItem", "WorkItemGroup")]),
         role_count=len(non_public_roles),
         roles=non_public_roles,
         provides_services=sorted(onto.public_services.keys()),
@@ -323,7 +323,7 @@ class OntologyRegistry:
                     continue
                 if onto is None:
                     continue
-                non_wi_entities = [e for e in onto.entities if e != "WorkItem"]
+                non_wi_entities = [e for e in onto.entities if e not in ("WorkItem", "WorkItemGroup")]
                 non_pub_roles = [r for r, s in onto.roles.items() if not s.public]
                 if not non_wi_entities and not non_pub_roles:
                     continue

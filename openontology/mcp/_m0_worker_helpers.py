@@ -539,7 +539,7 @@ def enrich_action_schema(worker: Any, raw_schema: Mapping[str, Any] | None, aspe
     if primary_target_cls is None and aspec.fn is not None:
         try:
             sem = worker.runtime.ontology._extract_action_semantics(
-                aspec, {k: v for k, v in worker.runtime.ontology.entities.items() if k != "WorkItem"}
+                aspec, {k: v for k, v in worker.runtime.ontology.entities.items() if k not in ("WorkItem", "WorkItemGroup")}
             )
             created_ents = [e for e, _ in sem.get("creates", ()) if e in worker.runtime.ontology.entities]
             if len(set(created_ents)) == 1:
@@ -552,7 +552,7 @@ def enrich_action_schema(worker: Any, raw_schema: Mapping[str, Any] | None, aspe
                 ]
                 # If an entity PK param matches a single entity directly (e.g. update_client(org_id=..., name=...))
                 for ename, ecls in worker.runtime.ontology.entities.items():
-                    if ecls.primary_key_name() in props and ename != "WorkItem":
+                    if ecls.primary_key_name() in props and ename not in ("WorkItem", "WorkItemGroup"):
                         if primary_target_cls is None:
                             primary_target_cls = ecls
                         elif primary_target_cls is not ecls:
@@ -834,7 +834,7 @@ def available_entity_actions(
                 if any(str((h.get("auto_id") or {}).get("entity") or "") in target_mro_names for h in hints.values()):
                     continue
                 sem = worker.runtime.ontology._extract_action_semantics(
-                    aspec, {k: v for k, v in worker.runtime.ontology.entities.items() if k != "WorkItem"}
+                    aspec, {k: v for k, v in worker.runtime.ontology.entities.items() if k not in ("WorkItem", "WorkItemGroup")}
                 )
                 if any(c_ent in target_mro_names for c_ent, _ in sem.get("creates", ())):
                     continue

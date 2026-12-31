@@ -249,7 +249,9 @@ def _analyze_created_entities(ontology: Any, aspec: Any) -> tuple[set[str], str 
     except Exception:
         pass
     try:
-        domain_entities = {k: v for k, v in ontology.entities.items() if k != "WorkItem" and not issubclass(v, WorkItem)}
+        domain_entities = {
+            k: v for k, v in ontology.entities.items() if k not in ("WorkItem", "WorkItemGroup") and not issubclass(v, WorkItem)
+        }
         if hasattr(ontology, "_extract_action_semantics"):
             sem = ontology._extract_action_semantics(aspec, domain_entities)
             for en, _ in sem.get("creates", ()):

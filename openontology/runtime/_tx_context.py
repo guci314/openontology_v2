@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, Text, inspect as sa_inspect, select
 from sqlalchemy.orm import Session
 
-from ..dsl import Actor, Entity, EntityDiff, Ontology, ServiceInterface, WorkItem
+from ..dsl import Actor, Entity, EntityDiff, Ontology, ServiceInterface, WorkItem, WorkItemGroup
 from ..errors import GovernanceViolationError, InvariantError, NotFoundError, PermissionDeniedError
 from .directory import build_actors_table
 from .security import json_safe as _json_safe
@@ -451,6 +451,14 @@ class _SessionTxContext:
                     val = getattr(obj, col, None)
                     if val is not None and col not in scope:
                         scope[col] = str(val)
+                for k, v in self.actor.rls_tags.items():
+                    scope.setdefault(str(k), str(v))
+                obj.rls_scope = scope
+            elif isinstance(obj, WorkItemGroup):
+                obj.created_at = self._runtime.clock.now
+                if not str(getattr(obj, "from_role", "") or "").strip() and self.actor.role:
+                    obj.from_role = self.actor.role
+                scope = dict(getattr(obj, "rls_scope", None) or {})
                 for k, v in self.actor.rls_tags.items():
                     scope.setdefault(str(k), str(v))
                 obj.rls_scope = scope

@@ -173,7 +173,7 @@ def _collect_str_constants(node: ast.AST) -> set[str]:
 def _check_fsm_transition_implementations(onto: Any, entity_name: str, ecls: type[Any]) -> list[str]:
     """Ensure every declared FSM destination state has at least one @action (own or cross-entity) or Service.@op assigning it."""
     transitions = getattr(ecls, "__oo_transitions__", None) or {}
-    if not transitions or entity_name == "WorkItem":
+    if not transitions or entity_name in ("WorkItem", "WorkItemGroup"):
         return []
     status_field = getattr(ecls, "__oo_status_field__", "status")
     assigned_states: set[str] = set()
@@ -802,7 +802,7 @@ def check_pim_gates(
         _sync_field_names = frozenset({"external_id", "external_doc_no", "sync_status", "sync_revision", "erp_sync_status"})
         _sync_action_prefixes = ("record_external_", "mark_external_", "upsert_", "sync_")
         for ename, ecls in onto.entities.items():
-            if ename == "WorkItem" or issubclass(ecls, WorkItem):
+            if ename in ("WorkItem", "WorkItemGroup") or issubclass(ecls, WorkItem):
                 continue
             polluted_fields = sorted(
                 fname
@@ -906,7 +906,7 @@ def check_pim_gates(
                     if m_edge:
                         edge_srcs.add(m_edge.group(1))
                 wi_ent_names = {
-                    en for en, ec in onto.entities.items() if en == "WorkItem" or issubclass(ec, WorkItem)
+                    en for en, ec in onto.entities.items() if en in ("WorkItem", "WorkItemGroup") or issubclass(ec, WorkItem)
                 }
                 for rname, rspec in onto.roles.items():
                     if not rspec.sops:
@@ -985,7 +985,7 @@ def check_pim_gates(
                     tgt = getattr(meta, "target", None)
                     if tgt is not None:
                         tn = tgt.__name__ if isinstance(tgt, type) else str(tgt)
-                        if tn in onto.entities and tn != "WorkItem" and tn not in public_ro_reachable_entities:
+                        if tn in onto.entities and tn not in ("WorkItem", "WorkItemGroup") and tn not in public_ro_reachable_entities:
                             missing_refs.append(f"{pname} (Ref[{tn}])")
             if missing_refs and (owner_desc, aname) not in seen_pub_ref_warn:
                 seen_pub_ref_warn.add((owner_desc, aname))
@@ -1195,7 +1195,7 @@ def list_stdlib_packs(
             "implements_protocols": list(e.implements_protocols),
             "uses_protocols": list(e.uses_protocols),
             "tags": list(e.tags),
-            "entities": sorted(k for k in e.ontology.entities if k != "WorkItem"),
+            "entities": sorted(k for k in e.ontology.entities if k not in ("WorkItem", "WorkItemGroup")),
             "roles": sorted(e.ontology.roles.keys()),
             "description": e.description,
             "module_path": e.module_path,

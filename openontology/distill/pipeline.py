@@ -40,12 +40,12 @@ def _sha256_file(path: Path) -> str:
 def _structural_signature(domain_file: Path) -> tuple[list[str], list[str], int]:
     mod = load_fresh_runtime_module(str(domain_file))
     onto = find_ontology_in_module(mod)
-    entities = sorted(e for e in onto.entities if e != "WorkItem")
+    entities = sorted(e for e in onto.entities if e not in ("WorkItem", "WorkItemGroup"))
     invariants = sorted(onto.invariants.keys())
     trans_count = sum(
         len(dsts)
         for ename, ecls in onto.entities.items()
-        if ename != "WorkItem"
+        if ename not in ("WorkItem", "WorkItemGroup")
         for dsts in (getattr(ecls, "__oo_transitions__", None) or {}).values()
     )
     return entities, invariants, trans_count

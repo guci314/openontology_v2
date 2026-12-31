@@ -61,6 +61,7 @@ from ..dsl import (
     ServiceInterfaceSpec,
     Value,
     WorkItem,
+    WorkItemGroup,
     _TX_STATUS_WRITE_LOG,
     compute_diff_hash,
 )
@@ -73,6 +74,8 @@ from ..errors import (
     SideChannelViolationError,
 )
 from .clock import Clock
+from .multimodal import MultimodalPolicy, VisionPerceptionAdapter
+from .role_leases import ACTIVE_ROLE_LEASE_VAR, RoleLeaseRegistry, build_role_leases_table
 from ..world import WorldRef, make_world_uri
 from .bindings import SQLBindingRegistry, build_bindings_table, enforce_runtime_caller_access
 from .directory import ActorDirectory, ActorRecord, SQLActorDirectory, build_actors_table, resolve_session_actor
@@ -110,6 +113,18 @@ from .sync_rules import (
     sync_link_key,
     validate_sync_rule,
 )
+from .work_barriers import (
+    ConcurrentDispatchPool,
+    build_work_dispatch_table,
+    dispatch_pending_work_queue as _dispatch_pending_work_queue,
+    dispatch_post_commit_work_queue as _dispatch_post_commit_work_queue,
+    enqueue_barriers_in_tx as _enqueue_barriers_in_tx,
+    enqueue_open_work_items_in_tx as _enqueue_open_work_items_in_tx,
+    evaluate_work_item_barriers_in_tx as _evaluate_work_item_barriers_in_tx,
+    sweep_expired_barriers as _sweep_expired_barriers,
+    work_dispatch_records as _work_dispatch_records,
+)
+from .outbox_dispatch import WEBHOOK_DISPATCH_CTX_VAR
 
 if TYPE_CHECKING:
     from .runner import LLMClient
@@ -156,11 +171,17 @@ class OntologyRuntime:
         backup_keep_last: int = 14,
         sync_agent_timeout_seconds: float | None = 30.0,
         world_uri: str | None = None,
+        dispatch_mode: Literal["inline", "concurrent"] = "inline",
+        max_dispatch_workers: int = 8,
     ) -> None:
         self.ontology = ontology
         self.world_uri: str = str(world_uri or make_world_uri(ontology.name, "default"))
         self.db_url = db_url
         self.auto_dispatch = auto_dispatch
+        self.dispatch_mode: Literal["inline", "concurrent"] = "concurrent" if dispatch_mode == "concurrent" else "inline"
+        self._dispatch_pool: ConcurrentDispatchPool | None = (
+            ConcurrentDispatchPool(max_workers=max_dispatch_workers) if self.dispatch_mode == "concurrent" else None
+        )
         self._max_dispatch_depth = max_dispatch_depth
         self._write_lock = threading.RLock()
         self._strict_schema = strict_schema
@@ -235,7 +256,11 @@ class OntologyRuntime:
         self._actor_directory: ActorDirectory = SQLActorDirectory(self, self._actors_tbl)
         self._bindings_tbl = build_bindings_table(self._sys_meta)
         self._migrations_tbl = build_migrations_table(self._sys_meta)
+        self._work_dispatch_tbl = build_work_dispatch_table(self._sys_meta)
+        self._role_leases_tbl = build_role_leases_table(self._sys_meta)
         self._world_bindings: SQLBindingRegistry = SQLBindingRegistry(self, self._bindings_tbl)
+        self._role_leases: RoleLeaseRegistry = RoleLeaseRegistry(self, self._role_leases_tbl)
+        self._world_bindings.add_revoke_hook(lambda b: self._role_leases.revoke_for_binding(b.binding_id))
         self.last_migration: dict[str, Any] | None = None
         self.require_registered_actors: bool = False
 
@@ -249,10 +274,14 @@ class OntologyRuntime:
         self._sandbox_allow_federated_relay: bool = False
         self.sandbox_intercepted_calls: list[dict[str, Any]] = []
         self.gateway: Any = None
+        self._attachment_store: Any = None
+        self._multimodal_policy: MultimodalPolicy = MultimodalPolicy()
+        self._vision_adapter: VisionPerceptionAdapter | None = None
         self._commit_listeners: list[Callable[[ActionResult], None]] = []
         self.dispatch_log: list[dict[str, Any]] = []
         self.failed_dispatches: list[dict[str, Any]] = []
         self.reply_log: list[dict[str, Any]] = []
+        self.barrier_log: list[dict[str, Any]] = []
         self.outbox_log: list[dict[str, Any]] = []
 
         self._init_schema()
@@ -267,7 +296,9 @@ class OntologyRuntime:
             )
 
     def close(self) -> None:
-        """Dispose underlying DB engine connections cleanly."""
+        """Dispose underlying DB engine connections and dispatch worker pool cleanly."""
+        if self._dispatch_pool is not None:
+            self._dispatch_pool.shutdown()
         self.engine.dispose()
 
     @staticmethod
@@ -309,6 +340,11 @@ class OntologyRuntime:
     def world_bindings(self) -> SQLBindingRegistry:
         """Fractal ``WorldBinding`` slot registry (RFC-0010, synced with ``actors``)."""
         return self._world_bindings
+
+    @property
+    def role_leases(self) -> RoleLeaseRegistry:
+        """Short-lived, binding-bound, CRL-checked RoleLease registry (RFC-0013)."""
+        return self._role_leases
 
     @property
     def world_ref(self) -> WorldRef:
@@ -763,6 +799,35 @@ class OntologyRuntime:
         self.gateway = gateway
         return gateway
 
+    def attach_attachment_store(self, store: Any) -> Any:
+        """Attach a hardened ``AttachmentStore`` for OSDK uploads and multimodal Role inspection."""
+        self._attachment_store = store
+        return store
+
+    @property
+    def attachment_store(self) -> Any:
+        return self._attachment_store
+
+    def configure_multimodal(
+        self,
+        *,
+        policy: MultimodalPolicy | None = None,
+        vision_adapter: VisionPerceptionAdapter | None = None,
+    ) -> None:
+        """Configure multimodal inspection budgets and optional OCR/VLM sidecar adapter."""
+        if policy is not None:
+            self._multimodal_policy = policy
+        if vision_adapter is not None:
+            self._vision_adapter = vision_adapter
+
+    @property
+    def multimodal_policy(self) -> MultimodalPolicy:
+        return self._multimodal_policy
+
+    @property
+    def vision_adapter(self) -> VisionPerceptionAdapter | None:
+        return self._vision_adapter
+
     # -- Schema compilation & bootstrap ------------------------------------
     def _read_registry_json(self, key: str) -> dict[str, Any] | None:
         existing_tables = set(sa_inspect(self.engine).get_table_names())
@@ -908,7 +973,21 @@ class OntologyRuntime:
     ) -> bool:
         if self._is_rls_unscoped(actor):
             return True
-        if isinstance(entity, WorkItem):
+        if isinstance(entity, WorkItemGroup):
+            g_scope = getattr(entity, "rls_scope", None) or {}
+            if actor.rls_tags and not g_scope:
+                return False
+            if not self._work_item_rls_allows(actor, g_scope):
+                return False
+            if bool(getattr(entity, "suppress_member_replies", False)):
+                allowed_group_roles = {
+                    "admin",
+                    str(getattr(entity, "from_role", "") or "").strip(),
+                    str(getattr(entity, "reply_role", "") or "").strip(),
+                }
+                if actor.role not in allowed_group_roles:
+                    return False
+        elif isinstance(entity, WorkItem):
             if not self._work_item_rls_allows(actor, getattr(entity, "rls_scope", None)):
                 return False
         ecls = type(entity)
@@ -921,7 +1000,7 @@ class OntologyRuntime:
                 return False
 
         # Inherited parent RLS via forward Ref[Parent] when non-WorkItem child entity declares no direct rls_tag
-        if not rls_cols and not isinstance(entity, WorkItem) and ecls.__name__ not in _visited:
+        if not rls_cols and not isinstance(entity, (WorkItem, WorkItemGroup)) and ecls.__name__ not in _visited:
             next_v = _visited | {ecls.__name__}
             grouped: dict[str, list[tuple[str, type[Entity]]]] = {}
             for ref_field, tgt_name in getattr(ecls, "__oo_refs__", {}).items():
@@ -1005,7 +1084,14 @@ class OntologyRuntime:
         conn: Any = None,
     ) -> None:
         _, all_masked = collect_masked_fields(self.ontology)
-        sens_vals = collect_sensitive_values(params, all_masked)
+        eff_params = dict(params)
+        eff_params.pop("_binding_id", None)
+        eff_params.pop("_lease_id", None)
+        active_lease = ACTIVE_ROLE_LEASE_VAR.get()
+        if active_lease is not None:
+            eff_params["_binding_id"] = active_lease[0]
+            eff_params["_lease_id"] = active_lease[1]
+        sens_vals = collect_sensitive_values(eff_params, all_masked)
         safe_err = sanitize_error_message(error_message, sensitive_values=sens_vals) if error_message else error_message
         row = {
             "run_id": run_id,
@@ -1013,7 +1099,7 @@ class OntologyRuntime:
             "actor_role": actor.role,
             "actor_rls_tags_json": json.dumps(dict(actor.rls_tags), sort_keys=True, ensure_ascii=False),
             "action_name": action_name,
-            "params_json": json.dumps(_json_safe(params), ensure_ascii=False),
+            "params_json": json.dumps(_json_safe(eff_params), ensure_ascii=False),
             "diff_json": json.dumps([_json_safe(d.model_dump(mode="python")) for d in diffs], ensure_ascii=False),
             "status": status,
             "error_code": error_code,
@@ -1031,6 +1117,7 @@ class OntologyRuntime:
         actor: Actor,
         service_ref: type[Service] | str | Callable[..., Any],
         op_name: str | None = None,
+        /,
         *,
         dry_run: bool = False,
         **kwargs: Any,
@@ -1191,11 +1278,44 @@ class OntologyRuntime:
         self,
         actor: Actor,
         action_ref: str | Callable[..., Any],
+        /,
         *,
         dry_run: bool = False,
         expected_diff_hash: str | None = None,
-        _webhook_receipt: tuple[str, str, str] | None = None,
+        **kwargs: Any,
+    ) -> ActionResult:
+        if any(k in kwargs for k in ("_via_webhook_gateway", "_webhook_receipt", "_actor")):
+            raise GovernanceViolationError(
+                "禁止通过业务参数注入系统保留内部标志（_via_webhook_gateway / _webhook_receipt / _actor）",
+                code="RESERVED_PARAM_FORBIDDEN",
+            )
+        _via_webhook_gateway, _webhook_receipt = WEBHOOK_DISPATCH_CTX_VAR.get()
+        # Consume once immediately so inline Post-Commit WorkItem / SyncRule downstream execute() calls
+        # NEVER inherit the parent webhook's gateway privilege or idempotency receipt!
+        wh_clear_tok = WEBHOOK_DISPATCH_CTX_VAR.set((False, None))
+        try:
+            return self._execute_consumed(
+                actor,
+                action_ref,
+                dry_run=dry_run,
+                expected_diff_hash=expected_diff_hash,
+                _via_webhook_gateway=_via_webhook_gateway,
+                _webhook_receipt=_webhook_receipt,
+                **kwargs,
+            )
+        finally:
+            WEBHOOK_DISPATCH_CTX_VAR.reset(wh_clear_tok)
+
+    def _execute_consumed(
+        self,
+        actor: Actor,
+        action_ref: str | Callable[..., Any],
+        /,
+        *,
+        dry_run: bool = False,
+        expected_diff_hash: str | None = None,
         _via_webhook_gateway: bool = False,
+        _webhook_receipt: tuple[str, str, str] | None = None,
         **kwargs: Any,
     ) -> ActionResult:
         run_id = f"run_{uuid.uuid4().hex[:12]}"
@@ -1374,6 +1494,20 @@ class OntologyRuntime:
                                                 raise PermissionDeniedError(
                                                     f"Role {actor.role!r} is not allowed to invoke {eff_spec.name!r}"
                                                 )
+                                            if isinstance(instance, WorkItemGroup) and actor.role != "admin":
+                                                if not getattr(instance, "rls_scope", None) and actor.rls_tags and not self._is_rls_unscoped(actor):
+                                                    raise PermissionDeniedError(
+                                                        f"受限租户岗位无权操作全局协同组 WorkItemGroup:{instance.group_id}",
+                                                        code="RLS_WRITE_FORBIDDEN",
+                                                    )
+                                                owners = {
+                                                    r for r in (getattr(instance, "from_role", ""), getattr(instance, "reply_role", "")) if r
+                                                }
+                                                if owners and actor.role not in owners:
+                                                    raise PermissionDeniedError(
+                                                        f"WorkItemGroup:{instance.group_id} 仅允许发起或裁决岗位（{sorted(owners)}）操作，当前岗位 {actor.role!r} 无权操作",
+                                                        code="WORK_ITEM_GROUP_FORBIDDEN",
+                                                    )
                                             if isinstance(instance, WorkItem) and actor.role != "admin":
                                                 if not instance.to_target:
                                                     raise PermissionDeniedError(
@@ -1413,27 +1547,10 @@ class OntologyRuntime:
                                                 call_kwargs["actor"] = actor
                                             ret_val = spec.fn(**call_kwargs)
 
-                                        diffs, created_open_items, replied_work_items = tracker.finalize(session)
-                                    except Exception as inner_exc:
-                                        orig_exc = inner_exc
-                                        raise
-                                    finally:
-                                        _TX_STATUS_WRITE_LOG.reset(sw_token)
-                                        sa_event.remove(session, "before_flush", tracker.capture)
-                                        if orig_exc is not None:
-                                            try:
-                                                if savepoint.is_active:
-                                                    savepoint.rollback()
-                                            except Exception:
-                                                pass
-                                    staged_outbox = list(tx._staged_outbox)
-                                    for alloc_cls, alloc_ids in tx._allocated_ids.items():
-                                        pk_attr = alloc_cls.primary_key_name()
-                                        for aid in alloc_ids:
-                                            auto_id_entities.setdefault((alloc_cls.__name__, str(aid)), pk_attr)
-
-                                    try:
-                                        # Re-verify RLS ownership on ALL mutated/created entities before commit (prevents rls_tag tampering)
+                                        session.flush()
+                                        # Re-verify RLS ownership on ALL user-mutated/created entities BEFORE kernel barrier transitions
+                                        # (prevents rls_tag tampering while allowing kernel barrier seal to update WorkItemGroup & auto-cancel siblings).
+                                        user_touched_keys = set(tracker._created.keys()) | set(tracker._updated.keys())
                                         if tx_actor.role != "admin":
                                             scope_desc = (
                                                 "，".join(f"{k}={v}" for k, v in tx_actor.rls_tags.items())
@@ -1453,6 +1570,40 @@ class OntologyRuntime:
                                                         code="RLS_WRITE_FORBIDDEN",
                                                     )
 
+                                        suppressed_groups, sealed_barriers = _evaluate_work_item_barriers_in_tx(
+                                            self,
+                                            session,
+                                            created_entities=tracker._created,
+                                            updated_entities=tracker._updated,
+                                            actor=tx_actor,
+                                            run_id=run_id,
+                                            dispatch_depth=_DISPATCH_DEPTH_VAR.get(),
+                                        )
+                                        diffs, created_open_items, replied_work_items = tracker.finalize(session)
+                                        if suppressed_groups:
+                                            replied_work_items = [
+                                                it for it in replied_work_items
+                                                if str(it.get("group_id") or "").strip() not in suppressed_groups
+                                            ]
+                                    except Exception as inner_exc:
+                                        orig_exc = inner_exc
+                                        raise
+                                    finally:
+                                        _TX_STATUS_WRITE_LOG.reset(sw_token)
+                                        sa_event.remove(session, "before_flush", tracker.capture)
+                                        if orig_exc is not None:
+                                            try:
+                                                if savepoint.is_active:
+                                                    savepoint.rollback()
+                                            except Exception:
+                                                pass
+                                    staged_outbox = list(tx._staged_outbox)
+                                    for alloc_cls, alloc_ids in tx._allocated_ids.items():
+                                        pk_attr = alloc_cls.primary_key_name()
+                                        for aid in alloc_ids:
+                                            auto_id_entities.setdefault((alloc_cls.__name__, str(aid)), pk_attr)
+
+                                    try:
                                         _validate_fsm_transitions(
                                             diffs,
                                             self.ontology,
@@ -1494,6 +1645,18 @@ class OntologyRuntime:
                                             pre_state_snapshots=tracker._pre_snapshots,
                                             auto_id_entities=auto_id_entities or None,
                                         )
+                                        if tx_actor.role != "admin" and not self._is_rls_unscoped(tx_actor):
+                                            filtered_vdiffs = []
+                                            for _vd in visible_diffs:
+                                                _dk = (_vd.entity_type, _vd.entity_id)
+                                                if _dk in user_touched_keys:
+                                                    filtered_vdiffs.append(_vd)
+                                                    continue
+                                                _k_entry = tracker._updated.get(_dk)
+                                                _k_obj = _k_entry[0] if _k_entry is not None else tracker._created.get(_dk)
+                                                if _k_obj is None or self._rls_allows(tx_actor, _k_obj, session=session):
+                                                    filtered_vdiffs.append(_vd)
+                                            visible_diffs = filtered_vdiffs
 
                                         if dry_run:
                                             savepoint.rollback()
@@ -1549,6 +1712,19 @@ class OntologyRuntime:
                                             diffs=diffs,
                                             status="COMMITTED",
                                             conn=session.connection(),
+                                        )
+                                        queued_work_dispatch_ids = _enqueue_open_work_items_in_tx(
+                                            self,
+                                            session.connection(),
+                                            created_open_items,
+                                            run_id=run_id,
+                                            dispatch_depth=_DISPATCH_DEPTH_VAR.get(),
+                                        )
+                                        queued_barrier_dispatch_ids = _enqueue_barriers_in_tx(
+                                            self,
+                                            session.connection(),
+                                            sealed_barriers,
+                                            run_id=run_id,
                                         )
                                         savepoint.commit()
                                         result = ActionResult(
@@ -1620,9 +1796,14 @@ class OntologyRuntime:
         for listener in self._commit_listeners:
             listener(result)
 
-        if self.auto_dispatch and created_open_items:
-            for item_dict in created_open_items:
-                self._push_work_item(item_dict, run_id=run_id)
+        if self.auto_dispatch:
+            post_dispatch_ids = list(queued_work_dispatch_ids) + list(queued_barrier_dispatch_ids)
+            if post_dispatch_ids:
+                _dispatch_post_commit_work_queue(
+                    self,
+                    post_dispatch_ids,
+                    dispatch_depth_var=_DISPATCH_DEPTH_VAR,
+                )
 
         if self.auto_dispatch and staged_outbox:
             for ob_rec in staged_outbox:
@@ -1755,6 +1936,30 @@ class OntologyRuntime:
 
         return retry_failed_dispatches(self, include_persisted_in_progress=include_persisted_in_progress)
 
+    def dispatch_pending_work_queue(self, target: type | str | None = None) -> list[dict[str, Any]]:
+        """Replay durable PENDING / retryable FAILED ``ontology_work_dispatch`` entries after restart or bind."""
+        return _dispatch_pending_work_queue(self, dispatch_depth_var=_DISPATCH_DEPTH_VAR, target=target)
+
+    def work_dispatch_records(
+        self,
+        *,
+        status: str | None = None,
+        kind: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Inspect persisted ``ontology_work_dispatch`` queue entries."""
+        return _work_dispatch_records(self, status=status, kind=kind, limit=limit)
+
+    def sweep_expired_barriers(self) -> list[dict[str, Any]]:
+        """Atomically seal OPEN ``WorkItemGroup`` barriers past ``deadline_at`` to ``TIMED_OUT``."""
+        return _sweep_expired_barriers(self, dispatch_depth_var=_DISPATCH_DEPTH_VAR)
+
+    def wait_for_dispatches(self, *, timeout: float = 30.0) -> bool:
+        """Wait for in-flight concurrent post-commit dispatches to finish (returns True immediately in inline mode)."""
+        if self._dispatch_pool is None:
+            return True
+        return self._dispatch_pool.wait_all(timeout=timeout)
+
     # -- Direct pure read-only external contract query (zero side effects) -
     def _resolve_external_contract(
         self,
@@ -1839,11 +2044,13 @@ class OntologyRuntime:
         self,
         target_ref: type[ServiceInterface] | type[AgentInterface] | str,
         operation: str,
+        /,
         *,
         _actor: Actor | None = None,
         **kwargs: Any,
     ) -> Any:
         name, kind, contract = self._resolve_external_contract(target_ref)
+        clean_kwargs = dict(kwargs)
         if kind == "service":
             assert isinstance(contract, ServiceInterfaceSpec)
             op_spec = contract.operations.get(operation)
@@ -1855,6 +2062,14 @@ class OntologyRuntime:
                     "not call_readonly()",
                     code="SIDE_EFFECT_REQUIRES_WORK_ITEM",
                 )
+            try:
+                validated_ext = op_spec.input_model.model_validate(kwargs)
+                clean_kwargs = {k: getattr(validated_ext, k) for k in op_spec.input_model.model_fields}
+            except ValidationError as exc:
+                raise InvariantError(
+                    f"Invalid parameters for {name}.{operation}: {sanitize_error_message(str(exc))}",
+                    code="INVALID_PARAMS",
+                ) from exc
         else:
             assert isinstance(contract, AgentInterfaceSpec)
             skill_map = {sk.name: sk for sk in contract.skills}
@@ -1872,7 +2087,7 @@ class OntologyRuntime:
         if adapter is None:
             raise NotFoundError(f"External interface {name!r} has no bound adapter", code="UNBOUND_SERVICE")
         try:
-            raw_out = adapter.invoke_readonly(operation, **kwargs)
+            raw_out = adapter.invoke_readonly(operation, **clean_kwargs)
         except Exception as exc:
             if _actor is not None and _actor.unmasked:
                 raise
@@ -1893,6 +2108,7 @@ class OntologyRuntime:
         self,
         service: type[ServiceInterface] | str,
         operation: str,
+        /,
         *,
         _actor: Actor | None = None,
         **kwargs: Any,
@@ -2162,6 +2378,7 @@ class OntologyRuntime:
         item_id: str | None = None,
     ) -> dict[str, Any]:
         eff_item_id = item_id or f"in:{target_role}:{operation}:{uuid.uuid4().hex[:12]}"
+        queued_in_ids: list[str] = []
         with self._session_factory() as session:
             with session.begin():
                 wi = WorkItem(
@@ -2173,6 +2390,7 @@ class OntologyRuntime:
                     payload=_json_safe(payload),
                     status="OPEN",
                     rls_scope=dict(rls_tags),
+                    created_at=self.clock.now,
                 )
                 session.add(wi)
                 session.flush()
@@ -2194,8 +2412,14 @@ class OntologyRuntime:
                     status="COMMITTED",
                     conn=session.connection(),
                 )
-        if auto_push and self.auto_dispatch:
-            self._push_work_item(snap)
+                queued_in_ids = _enqueue_open_work_items_in_tx(
+                    self,
+                    session.connection(),
+                    [snap],
+                    dispatch_depth=_DISPATCH_DEPTH_VAR.get(),
+                )
+        if auto_push and self.auto_dispatch and queued_in_ids:
+            _dispatch_post_commit_work_queue(self, queued_in_ids, dispatch_depth_var=_DISPATCH_DEPTH_VAR)
         return snap
 
     # -- Internal governed read primitives (backing OSDK) ------------------

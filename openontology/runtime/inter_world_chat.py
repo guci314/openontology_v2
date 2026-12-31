@@ -59,7 +59,7 @@ def _collect_caller_tools(
         aspec = onto.actions.get(tname)
         if aspec is None:
             continue
-        if aspec.entity_cls is not None and aspec.entity_cls.__name__ == "WorkItem":
+        if aspec.entity_cls is not None and aspec.entity_cls.__name__ in ("WorkItem", "WorkItemGroup"):
             continue
         seen_names.add(tname)
         tools.append(t)
@@ -113,7 +113,7 @@ def _collect_caller_tools(
     allowed_set = set(getattr(caller_role_spec.cls, "allowed_entities", ()) or ()) if caller_role_spec else set()
     allowed_names = {e.__name__ if isinstance(e, type) else str(e) for e in allowed_set}
     for ename, ecls in sorted(onto.entities.items()):
-        if ename == "WorkItem" or issubclass(ecls, WorkItem):
+        if ename in ("WorkItem", "WorkItemGroup") or issubclass(ecls, WorkItem):
             continue
         if caller_actor.role != "admin" and allowed_names and ename not in allowed_names:
             continue

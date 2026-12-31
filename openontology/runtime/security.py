@@ -15,7 +15,7 @@ from typing import Any, Mapping, Sequence
 
 from pydantic import BaseModel
 
-from ..dsl import Actor, Ontology, Value, WorkItem
+from ..dsl import Actor, Ontology, Value, WorkItem, WorkItemGroup
 from ..errors import GovernanceViolationError, PermissionDeniedError, SideChannelViolationError
 
 RESERVED_SYSTEM_ROLES: frozenset[str] = frozenset({"admin", "system", "ClockDaemon"})
@@ -28,6 +28,12 @@ _SYSTEM_SQL_TABLES: frozenset[str] = frozenset(
         "ontology_webhook_receipts",
         "ontology_registry",
         "ontology_sync_links",
+        "ontology_bindings",
+        "ontology_work_dispatch",
+        "ontology_role_leases",
+        "ontology_counter_threads",
+        "ontology_counter_turns",
+        "ontology_counter_settings",
         "sqlite_master",
         "sqlite_schema",
         "sqlite_temp_master",
@@ -487,14 +493,14 @@ def validate_and_rewrite_read_sql(
         if tok.kind == "WORD" and tok.value.upper() in _FORBIDDEN_SQL_KEYWORDS:
             raise GovernanceViolationError("Mutation SQL keywords are forbidden in read_sql")
 
-    # Collect WorkItem tables + ALL entity tables (with RLS / masked metadata)
-    work_item_tables: set[str] = {"work_items"}
+    # Collect WorkItem & WorkItemGroup tables + ALL entity tables (with RLS / masked metadata)
+    work_item_tables: set[str] = {"work_items", "work_item_groups"}
     rls_tables: dict[str, type[Any]] = {}
     entity_tables: dict[str, type[Any]] = {}
     all_masked: set[str] = set()
     for ecls in ontology.entities.values():
         tname = str(ecls.__oo_tablename__).lower()
-        if issubclass(ecls, WorkItem):
+        if issubclass(ecls, (WorkItem, WorkItemGroup)):
             work_item_tables.add(tname)
         else:
             if tname not in entity_tables or ecls.__oo_parent_entity__ is None:

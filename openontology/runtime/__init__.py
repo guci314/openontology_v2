@@ -104,10 +104,32 @@ from .migrations import (
     plan_schema_migration,
     restore_sqlite_db,
 )
+from .multimodal import (
+    AttachmentObservation,
+    ContentPart,
+    ImagePart,
+    MultimodalPolicy,
+    TextPart,
+    VisionPerceptionAdapter,
+    inspect_attachment_for_actor,
+    inspect_attachment_tool_schema,
+    model_supports_vision,
+    to_openai_content,
+)
 from .openai_agents import OpenAIAgentsRoleRunner, OpenAICompatibleLLMClient
 from .osdk import OSDK, ActionsClient, ObjectProxy, ObjectSet, ServicesClient, WorkItemsClient
 from .print_doc import render_entity_print_html
+from .role_leases import (
+    A2ARolePushAdapter,
+    AuthenticatedRoleLease,
+    IssuedRoleLease,
+    RoleLeaseRegistry,
+    execute_leased_osdk_tool,
+    handle_mcp_jsonrpc,
+    validate_a2a_endpoint_url,
+)
 from .runner import LLMClient, LLMResponse, RoleRunner, RunnerTrace, StepRecord, ToolCall
+from .work_barriers import ConcurrentDispatchPool
 from .society import (
     OntologyRegistry,
     RegistryEntry,
@@ -190,6 +212,24 @@ __all__ = [
     "StoredAttachment",
     "sanitize_filename",
     "sniff_verified_mime",
+    "TextPart",
+    "ImagePart",
+    "ContentPart",
+    "MultimodalPolicy",
+    "VisionPerceptionAdapter",
+    "AttachmentObservation",
+    "model_supports_vision",
+    "to_openai_content",
+    "inspect_attachment_for_actor",
+    "inspect_attachment_tool_schema",
+    "IssuedRoleLease",
+    "AuthenticatedRoleLease",
+    "RoleLeaseRegistry",
+    "A2ARolePushAdapter",
+    "execute_leased_osdk_tool",
+    "handle_mcp_jsonrpc",
+    "validate_a2a_endpoint_url",
+    "ConcurrentDispatchPool",
     "render_entity_print_html",
     "build_import_template_csv",
     "export_entity_tabular",

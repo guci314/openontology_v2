@@ -40,6 +40,13 @@ class ResolvedLLMEndpoint:
     timeout: float = 45.0
     temperature: float | None = None
     max_tokens: int | None = None
+    supports_vision: bool | None = None
+
+    @property
+    def vision_enabled(self) -> bool:
+        from .multimodal import model_supports_vision
+
+        return model_supports_vision(self.model, explicit=self.supports_vision)
 
 
 @dataclass(frozen=True)
@@ -336,7 +343,13 @@ def format_openai_messages(
             cid = str(msg.get("tool_call_id") or (pending_call_ids.pop(0) if pending_call_ids else f"call_{call_seq}"))
             oa_messages.append({"role": "tool", "tool_call_id": cid, "content": str(msg.get("content") or "{}")})
         else:
-            oa_messages.append({"role": role, "content": str(msg.get("content") or "")})
+            raw_content = msg.get("content")
+            if isinstance(raw_content, (list, tuple)):
+                from .multimodal import to_openai_content
+
+                oa_messages.append({"role": role, "content": to_openai_content(raw_content)})
+            else:
+                oa_messages.append({"role": role, "content": str(raw_content or "")})
     return oa_messages
 
 

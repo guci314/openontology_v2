@@ -32,7 +32,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.sql import sqltypes
 
-from ..dsl import WorkItem
+from ..dsl import WorkItem, WorkItemGroup
 from ..errors import GovernanceViolationError
 from .orm_compiler import compile_ontology_tables, runtime_metadata
 
@@ -595,29 +595,53 @@ def plan_schema_migration(
     )
 
 
+_BUILTIN_WORK_ITEM_ADDITIVE_COLS: frozenset[str] = frozenset(
+    {"assignee_actor_id", "claimed_by", "reply_role", "group_id", "deadline_at"}
+)
+_BUILTIN_WORK_ITEM_GROUP_ADDITIVE_COLS: frozenset[str] = frozenset({"from_role"})
+
+
 def _migrate_builtin_work_items_tables(rt: "OntologyRuntime", entity_tables: Sequence[Table]) -> None:
-    """Auto-backfill additive framework WorkItem columns on pre-existing persisted DBs."""
+    """Auto-backfill additive framework WorkItem/WorkItemGroup columns on pre-existing persisted DBs."""
     work_item_tbl_names = {
         cls.__tablename__
         for cls in rt.ontology.entities.values()
         if issubclass(cls, WorkItem) and getattr(cls, "__tablename__", None)
     }
+    group_tbl_names = {
+        cls.__tablename__
+        for cls in rt.ontology.entities.values()
+        if issubclass(cls, WorkItemGroup) and getattr(cls, "__tablename__", None)
+    }
     insp = sa_inspect(rt.engine)
     existing_tables = set(insp.get_table_names())
-    builtin_additive_cols = ("assignee_actor_id", "claimed_by", "reply_role")
+    dt_sql = "TIMESTAMP" if rt.engine.dialect.name == "postgresql" else "DATETIME"
+    builtin_additive_cols = (
+        ("assignee_actor_id", "VARCHAR NOT NULL DEFAULT ''", True),
+        ("claimed_by", "VARCHAR NOT NULL DEFAULT ''", True),
+        ("reply_role", "VARCHAR NOT NULL DEFAULT ''", True),
+        ("group_id", "VARCHAR NOT NULL DEFAULT ''", True),
+        ("deadline_at", dt_sql, False),
+    )
     for tbl in entity_tables:
-        if tbl.name not in work_item_tbl_names or tbl.name not in existing_tables:
+        if tbl.name not in existing_tables:
+            continue
+        if tbl.name in work_item_tbl_names:
+            specs = builtin_additive_cols
+        elif tbl.name in group_tbl_names:
+            specs = (("from_role", "VARCHAR NOT NULL DEFAULT ''", False),)
+        else:
             continue
         existing_cols = {c["name"] for c in insp.get_columns(tbl.name)}
-        missing_builtin = [c for c in builtin_additive_cols if c in tbl.c and c not in existing_cols]
+        missing_builtin = [item for item in specs if item[0] in tbl.c and item[0] not in existing_cols]
         if not missing_builtin:
             continue
         q_tbl = _quote_ident(tbl.name)
         with rt.engine.begin() as conn:
-            for col_name in missing_builtin:
+            for col_name, col_ddl, wants_idx in missing_builtin:
                 q_col = _quote_ident(col_name)
-                conn.execute(text(f"ALTER TABLE {q_tbl} ADD COLUMN {q_col} VARCHAR NOT NULL DEFAULT ''"))
-                if rt.engine.dialect.name == "sqlite":
+                conn.execute(text(f"ALTER TABLE {q_tbl} ADD COLUMN {q_col} {col_ddl}"))
+                if wants_idx and rt.engine.dialect.name in ("sqlite", "postgresql"):
                     q_ix = _quote_ident(f"ix_{tbl.name}_{col_name}")
                     conn.execute(text(f"CREATE INDEX IF NOT EXISTS {q_ix} ON {q_tbl} ({q_col})"))
 
@@ -785,20 +809,30 @@ def _init_runtime_schema_locked(
     if auto_backup and db_file is not None and db_file.is_file() and db_file.stat().st_size > 0:
         backup_sqlite_db(db_file, reason="startup", keep_last=backup_keep_last)
 
-    _migrate_builtin_work_items_tables(rt, entity_tables)
-
     applied_mig: dict[str, Any] | None = None
-    plan = plan_schema_migration(rt, entity_tables, current_desc)
-    if auto_migrate:
-        applied_mig = apply_safe_schema_migration(rt, plan, backup_keep_last=backup_keep_last)
-    elif strict_schema:
+    pre_plan = plan_schema_migration(rt, entity_tables, current_desc)
+    wi_tbl_names = {
+        cls.__tablename__
+        for cls in rt.ontology.entities.values()
+        if issubclass(cls, WorkItem) and getattr(cls, "__tablename__", None)
+    }
+    grp_tbl_names = {
+        cls.__tablename__
+        for cls in rt.ontology.entities.values()
+        if issubclass(cls, WorkItemGroup) and getattr(cls, "__tablename__", None)
+    }
+    if not auto_migrate and strict_schema:
         drifts: list[str] = []
         missing_by_tbl: dict[str, list[str]] = {}
-        for op in plan.additive_columns:
+        for op in pre_plan.additive_columns:
+            if op.table_name in wi_tbl_names and op.column_name in _BUILTIN_WORK_ITEM_ADDITIVE_COLS:
+                continue
+            if op.table_name in grp_tbl_names and op.column_name in _BUILTIN_WORK_ITEM_GROUP_ADDITIVE_COLS:
+                continue
             missing_by_tbl.setdefault(op.table_name, []).append(op.column_name)
         for tname, cols in sorted(missing_by_tbl.items()):
             drifts.append(f"Table {tname!r} is missing PIM column(s): {sorted(cols)}")
-        drifts.extend(plan.destructive_drifts)
+        drifts.extend(pre_plan.destructive_drifts)
         if drifts:
             raise GovernanceViolationError(
                 "Persisted M0 Brain DB schema does not match current PIM model:\n- "
@@ -806,6 +840,13 @@ def _init_runtime_schema_locked(
                 + "\nEnable auto_migrate=True (for safe additive columns) or migrate the persisted DB before continuing.",
                 code="SCHEMA_DRIFT_DETECTED",
             )
+
+    _migrate_builtin_work_items_tables(rt, entity_tables)
+
+    plan = pre_plan
+    if auto_migrate:
+        plan = plan_schema_migration(rt, entity_tables, current_desc)
+        applied_mig = apply_safe_schema_migration(rt, plan, backup_keep_last=backup_keep_last)
 
     runtime_metadata().create_all(rt.engine, tables=entity_tables)
     rt._sys_meta.create_all(rt.engine)

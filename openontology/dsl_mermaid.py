@@ -134,9 +134,9 @@ def _find_service_uplink_entities(onto: "Ontology", domain_entities: Mapping[str
 
 def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
     """Deterministically project ``onto`` into 6 clean Mermaid views (zero hallucination)."""
-    from .dsl import WorkItem
+    from .dsl import BUILTIN_COORDINATION_ENTITIES, WorkItem
 
-    domain_entities = {k: v for k, v in onto.entities.items() if k != "WorkItem"}
+    domain_entities = {k: v for k, v in onto.entities.items() if k not in BUILTIN_COORDINATION_ENTITIES}
     domain_entity_names = set(domain_entities.keys())
     wi_names = onto._workitem_class_names()
     svc_uplinks = _find_service_uplink_entities(onto, domain_entities)
@@ -869,7 +869,7 @@ def _build_business_process_swimlane_with_meta(
     raw_actions: dict[str, "ActionSpec"] = {}
     for aname, aspec in onto.actions.items():
         if aspec.entity_cls is not None:
-            if aspec.entity_cls.__name__ in wi_names:
+            if aspec.entity_cls.__name__ in wi_names or aspec.entity_cls.__name__ == "WorkItemGroup":
                 continue
             parent = aspec.entity_cls.__oo_parent_entity__
             if parent is not None and aspec.method_name:

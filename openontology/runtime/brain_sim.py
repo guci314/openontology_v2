@@ -310,7 +310,7 @@ class BrainSimulator:
             read_sdk = runtime.osdk(viewer_actor) if viewer_actor is not None else admin_sdk
             entity_snapshots: dict[str, list[dict[str, Any]]] = {}
             for ename in sorted(self.ontology.entities.keys()):
-                if ename == "WorkItem":
+                if ename in ("WorkItem", "WorkItemGroup"):
                     continue
                 ecls = self.ontology.entities[ename]
                 entity_snapshots[ename] = [json_safe(_to_plain_dict(r)) for r in read_sdk.objects(ecls).limit(100).all()]

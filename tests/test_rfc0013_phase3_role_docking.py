@@ -1,0 +1,368 @@
+"""TDD contract & adversarial security tests for RFC-0013 Phase 3:
+Autonomous External WorldInstance Role Docking via:
+- Binding-bound, CRL-checked short-lived RoleLease (ontology_role_leases, hash-only storage)
+- Standard Streamable HTTP MCP (POST /mcp) + Thin REST OSDK (POST /osdk/<tool>) over Bearer Access Token
+- Standard A2A tasks/send downlink push (ZERO plaintext token in A2A payload/prompt)
+- Zero-window CRL/binding revocation, lease TTL expiry, RLS & tool allowlist enforcement,
+  SSRF guard, sandbox fuse inheritance, and ledger audit attribution.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import struct
+import threading
+import urllib.error
+import urllib.request
+import zlib
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from openontology import (
+    Actor,
+    AttachmentRef,
+    Entity,
+    GovernanceViolationError,
+    Ontology,
+    PermissionDeniedError,
+    Role,
+    TxContext,
+    WorkItem,
+    action,
+    field,
+)
+from openontology.runtime import OntologyRuntime
+from openontology.runtime.attachments import AttachmentStore
+from openontology.runtime.role_leases import A2ARolePushAdapter
+from openontology.serve import create_http_gateway_server
+
+
+def _make_png() -> bytes:
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    raw_rows = b"".join(b"\x00" + (b"\x10\x90\x40\xff" * 4) for _ in range(4))
+    ihdr = struct.pack(">IIBBBBB", 4, 4, 8, 6, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(raw_rows))
+        + _chunk(b"IEND", b"")
+    )
+
+
+def _build_docking_ontology() -> tuple[Ontology, type[Entity]]:
+    onto = Ontology("rfc0013_docking_test")
+
+    @onto.entity
+    class AuditNote(Entity):
+        note_id: str = field(primary_key=True)
+        partition: str = field(rls_tag=True, default="ux")
+        body: str = field(default="")
+        evidence: AttachmentRef | None = field(default=None)
+
+    @onto.role
+    class Coordinator(Role):
+        allowed_actions = ("dispatch_task",)
+        rls_unscoped = True
+
+    @onto.role
+    class Specialist(Role):
+        """独立核验专家"""
+        allowed_actions = ("record_note", "WorkItem.start", "WorkItem.complete", "WorkItem.reject")
+
+    @onto.action(roles=("Coordinator",))
+    def dispatch_task(tx: TxContext, *, item_id: str, partition: str, summary: str) -> str:
+        tx.add(
+            WorkItem(
+                item_id=item_id,
+                from_role="Coordinator",
+                reply_role="Coordinator",
+                to_target="Specialist",
+                operation="verify",
+                summary=summary,
+                payload={"partition": partition},
+                rls_scope={"partition": partition},
+            )
+        )
+        return item_id
+
+    @onto.action(roles=("Specialist",))
+    def record_note(
+        tx: TxContext,
+        *,
+        note_id: str,
+        partition: str,
+        body: str,
+        evidence: AttachmentRef | None = None,
+    ) -> str:
+        tx.add(AuditNote(note_id=note_id, partition=partition, body=body, evidence=evidence))
+        return note_id
+
+    return onto, AuditNote
+
+
+_DOCK_ONTO, AuditNote = _build_docking_ontology()
+
+
+def _http_json(
+    url: str,
+    *,
+    method: str = "POST",
+    payload: dict[str, Any] | None = None,
+    token: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8")
+        return err.code, json.loads(raw)
+
+
+def _start_server(rt: OntologyRuntime) -> tuple[Any, str]:
+    srv, _gw = create_http_gateway_server(rt, host="127.0.0.1", port=0)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    host, port = srv.server_address
+    return srv, f"http://{host}:{port}"
+
+
+def test_external_agent_docks_via_streamable_http_mcp_and_rest_with_crl_zero_window(tmp_path: Path) -> None:
+    t0 = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    rt = OntologyRuntime(_DOCK_ONTO, start_time=t0)
+    store = AttachmentStore(tmp_path / "dock_atts")
+    rt.attach_attachment_store(store)
+
+    # Seed two RLS partitions to verify strict tenant isolation
+    coord = rt.osdk(Actor(actor_id="human:coord", role="Coordinator"))
+    coord.actions.invoke("dispatch_task", item_id="WI-UX-1", partition="ux", summary="Verify UX layout")
+    coord.actions.invoke("dispatch_task", item_id="WI-BIZ-1", partition="biz", summary="Verify Biz rules")
+
+    # Bind external autonomous UX Agent into Inward Role Slot "Specialist"
+    binding = rt.world_bindings.bind(
+        slot_kind="role",
+        slot_name="Specialist",
+        bound_world_uri="world://agent/eval5-ux",
+        bound_display_name="UX Evaluator Agent",
+        bound_kind="agent",
+        rls_tags={"partition": "ux"},
+    )
+    issued = rt.role_leases.issue(binding.binding_id, ttl_seconds=600)
+    token = issued.access_token
+    assert token.startswith("oo_rl_")
+
+    # Security check: plaintext token MUST NEVER be persisted in ontology_role_leases table
+    with rt.engine.connect() as conn:
+        rows = conn.execute(select(rt._role_leases_tbl)).mappings().all()
+    assert len(rows) == 1
+    assert token not in str(dict(rows[0]))
+
+    srv, base_url = _start_server(rt)
+    try:
+        # 1. MCP Streamable HTTP: initialize & tools/list
+        st, init_res = _http_json(
+            f"{base_url}/mcp",
+            payload={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+            token=token,
+        )
+        assert st == 200 and init_res["result"]["serverInfo"]["name"] == "openontology-inward-osdk"
+
+        st, list_res = _http_json(
+            f"{base_url}/mcp",
+            payload={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            token=token,
+        )
+        assert st == 200
+        tool_names = {t["name"] for t in list_res["result"]["tools"]}
+        assert {"get_role_handbook", "query_objects", "dry_run_action", "invoke_action", "work_items", "upload_attachment", "inspect_attachment"}.issubset(tool_names)
+        assert "world_ops" not in tool_names
+
+        # 2. MCP tools/call: work_items open (RLS isolates strictly to partition='ux' -> sees ONLY WI-UX-1!)
+        st, wi_res = _http_json(
+            f"{base_url}/mcp",
+            payload={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work_items", "arguments": {"op": "open"}}},
+            token=token,
+        )
+        assert st == 200
+        wi_data = wi_res["result"]["structuredContent"]
+        assert [it["item_id"] for it in wi_data["items"]] == ["WI-UX-1"]
+
+        # 3. MCP tools/call: upload_attachment + dry_run_action + invoke_action
+        png_b64 = base64.b64encode(_make_png()).decode("ascii")
+        st, up_res = _http_json(
+            f"{base_url}/mcp",
+            payload={
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "upload_attachment", "arguments": {"filename": "clip_check.png", "content_base64": png_b64}},
+            },
+            token=token,
+        )
+        assert st == 200
+        att_ref = up_res["result"]["structuredContent"]["attachment"]
+
+        st, dr_res = _http_json(
+            f"{base_url}/mcp",
+            payload={
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "dry_run_action",
+                    "arguments": {
+                        "action": "record_note",
+                        "params": {"note_id": "N-UX-1", "partition": "ux", "body": "0px clip verified", "evidence": att_ref},
+                    },
+                },
+            },
+            token=token,
+        )
+        assert st == 200
+        diff_hash = dr_res["result"]["structuredContent"]["diff_hash"]
+        assert diff_hash
+
+        st, inv_res = _http_json(
+            f"{base_url}/mcp",
+            payload={
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "invoke_action",
+                    "arguments": {
+                        "action": "record_note",
+                        "params": {"note_id": "N-UX-1", "partition": "ux", "body": "0px clip verified", "evidence": att_ref},
+                        "expected_diff_hash": diff_hash,
+                    },
+                },
+            },
+            token=token,
+        )
+        assert st == 200
+        assert inv_res["result"]["structuredContent"]["status"] == "COMMITTED"
+
+        # 4. Thin REST API with the EXACT SAME Bearer token
+        st, hb_res = _http_json(f"{base_url}/osdk/handbook", method="GET", token=token)
+        assert st == 200 and hb_res["ok"] is True and hb_res["role"] == "Specialist"
+
+        st, q_res = _http_json(
+            f"{base_url}/osdk/query_objects",
+            payload={"entity": "AuditNote"},
+            token=token,
+        )
+        assert st == 200 and len(q_res["rows"]) == 1 and q_res["rows"][0]["note_id"] == "N-UX-1"
+
+        # 5. Forbidden tool (world_ops) MUST fail closed with 403 LEASE_TOOL_FORBIDDEN
+        st, forb_res = _http_json(f"{base_url}/osdk/world_ops", payload={"op": "list_worlds"}, token=token)
+        assert st == 403 and forb_res["error"] == "LEASE_TOOL_FORBIDDEN"
+
+        # 6. Complete WorkItem via REST & verify ledger audit attribution (binding_id + lease_id)
+        st, comp_res = _http_json(
+            f"{base_url}/osdk/work_items",
+            payload={"op": "complete", "item_id": "WI-UX-1", "resolution": "all green"},
+            token=token,
+        )
+        assert st == 200 and comp_res["ok"] is True
+
+        ledger = rt.ledger(limit=20, unmasked=True)
+        note_entries = [row for row in ledger if row["action_name"] == "record_note" and row["status"] == "COMMITTED"]
+        assert len(note_entries) == 1
+        assert note_entries[0]["params"].get("_binding_id") == binding.binding_id
+        assert note_entries[0]["params"].get("_lease_id") == issued.lease_id
+
+        # 7. Zero-window CRL / WorldBinding revocation -> NEXT MILLISECOND request is rejected 403 BINDING_REVOKED!
+        rt.world_bindings.revoke(binding.binding_id, reason="agent offboarded")
+        st, rev_mcp = _http_json(
+            f"{base_url}/mcp",
+            payload={"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "query_objects", "arguments": {"entity": "AuditNote"}}},
+            token=token,
+        )
+        assert st == 403 and rev_mcp["error"] in ("BINDING_REVOKED", "ROLE_LEASE_REVOKED")
+
+        st, rev_rest = _http_json(f"{base_url}/osdk/query_objects", payload={"entity": "AuditNote"}, token=token)
+        assert st == 403 and rev_rest["error"] in ("BINDING_REVOKED", "ROLE_LEASE_REVOKED")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        store.close()
+        rt.close()
+
+
+def test_role_lease_expiry_ssrf_guard_and_a2a_downlink_push_zero_token_leakage() -> None:
+    t0 = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    rt = OntologyRuntime(_DOCK_ONTO, start_time=t0)
+    binding = rt.world_bindings.bind(
+        slot_kind="role",
+        slot_name="Specialist",
+        bound_world_uri="world://agent/eval5-chaos",
+        bound_display_name="Chaos Agent",
+        bound_kind="agent",
+        rls_tags={"partition": "chaos"},
+    )
+
+    # 1. SSRF & query-token guard on a2a_endpoint
+    with pytest.raises(GovernanceViolationError) as ssrf_exc:
+        rt.role_leases.issue(binding.binding_id, a2a_endpoint="http://169.254.169.254/latest/meta-data")
+    assert ssrf_exc.value.code == "UNSAFE_A2A_ENDPOINT"
+
+    with pytest.raises(GovernanceViolationError) as qtok_exc:
+        rt.role_leases.issue(binding.binding_id, a2a_endpoint="https://agent.example.com/a2a?token=secret")
+    assert qtok_exc.value.code == "UNSAFE_A2A_ENDPOINT"
+
+    # 2. Issue valid lease with A2A endpoint + attach A2ARolePushAdapter
+    issued = rt.role_leases.issue(
+        binding.binding_id,
+        ttl_seconds=120,
+        a2a_endpoint="https://chaos-agent.example.com/a2a",
+    )
+    sent_requests: list[tuple[str, dict[str, Any], dict[str, str]]] = []
+
+    def _fake_a2a_transport(url: str, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+        sent_requests.append((url, body, headers))
+        return {"jsonrpc": "2.0", "id": body["id"], "result": {"status": {"state": "submitted"}}}
+
+    rt.bind("Specialist", A2ARolePushAdapter(transport=_fake_a2a_transport, host_mcp_url="https://host.example.com/mcp"))
+
+    # Dispatch WorkItem -> standard A2A tasks/send emitted with ZERO plaintext access_token!
+    coord = rt.osdk(Actor(actor_id="human:coord", role="Coordinator"))
+    coord.actions.invoke("dispatch_task", item_id="WI-CH-1", partition="chaos", summary="Run 20-thread race probe")
+
+    assert len(sent_requests) == 1
+    url, body, headers = sent_requests[0]
+    assert url == "https://chaos-agent.example.com/a2a"
+    assert body["jsonrpc"] == "2.0"
+    assert body["method"] == "tasks/send"
+    assert body["params"]["id"] == "WI-CH-1"
+    assert body["params"]["metadata"]["openontology"]["binding_id"] == binding.binding_id
+    assert body["params"]["metadata"]["openontology"]["osdk_mcp_url"] == "https://host.example.com/mcp"
+    # Invariant R1: plaintext access token MUST NEVER appear in A2A payload or headers
+    assert issued.access_token not in json.dumps(body)
+    assert issued.access_token not in json.dumps(headers)
+
+    # 3. Invariant R4: Sandbox fuse blocks outbound A2A push in sandbox mode!
+    rt.enable_sandbox_isolation()
+    coord.actions.invoke("dispatch_task", item_id="WI-CH-2", partition="chaos", summary="Sandbox probe")
+    assert len(sent_requests) == 1  # NOT sent to external production agent!
+    intercepts = rt.sandbox_intercepts()
+    assert any(it.get("target") == "Specialist" and it.get("operation") == "a2a:tasks/send" for it in intercepts)
+
+    # 4. Lease TTL expiry enforced deterministically via runtime.clock
+    assert rt.role_leases.authenticate(issued.access_token).lease_id == issued.lease_id
+    rt.clock.advance(seconds=121)
+    with pytest.raises(PermissionDeniedError) as exp_exc:
+        rt.role_leases.authenticate(issued.access_token)
+    assert exp_exc.value.code == "ROLE_LEASE_EXPIRED"
+    rt.close()

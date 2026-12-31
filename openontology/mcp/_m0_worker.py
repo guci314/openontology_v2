@@ -2107,7 +2107,7 @@ class M0SessionWorker:
             props = sc.get("properties")
             if isinstance(props, dict):
                 flat_lbls = self._all_flat_field_labels()
-                pk_to_ent = {ec.primary_key_name(): en for en, ec in self.runtime.ontology.entities.items() if en != "WorkItem"}
+                pk_to_ent = {ec.primary_key_name(): en for en, ec in self.runtime.ontology.entities.items() if en not in ("WorkItem", "WorkItemGroup")}
                 for pk, prop in props.items():
                     if not isinstance(prop, dict):
                         continue
@@ -2387,7 +2387,10 @@ def _main() -> int:
             elif cmd == "world_ops":
                 data = worker.world_ops(args)
             elif cmd == "dispatch_pending_outbox":
-                data = {"dispatched": worker.runtime.dispatch_pending_outbox(limit=int(args.get("limit") or 200))}
+                ob_res = worker.runtime.dispatch_pending_outbox(limit=int(args.get("limit") or 200))
+                bar_res = worker.runtime.sweep_expired_barriers()
+                wq_res = worker.runtime.dispatch_pending_work_queue()
+                data = {"dispatched": ob_res, "expired_barriers": bar_res, "work_dispatched": wq_res}
             elif cmd == "find_linked_actors":
                 data = _find_linked_actors(worker.runtime, str(args.get("external_identity") or ""))
             elif cmd == "check_access":
