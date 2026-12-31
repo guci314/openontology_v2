@@ -527,6 +527,54 @@ class RoleLeaseRegistry:
             )
         return out
 
+    def active_lease_summaries_by_binding(self) -> dict[str, dict[str, Any]]:
+        """Return non-sensitive active lease counts and latest A2A endpoints keyed by ``binding_id``.
+
+        NEVER exposes ``access_token`` or ``token_hash``. Respects revocation, TTL expiry, active
+        binding status, and real-time federation CRL.
+        """
+        now_utc = _as_utc(self._runtime.clock.now)
+        with self._runtime.engine.connect() as conn:
+            stmt = (
+                select(
+                    self._tbl.c.binding_id,
+                    self._tbl.c.a2a_endpoint,
+                    self._tbl.c.expires_at,
+                )
+                .where(self._tbl.c.revoked_at.is_(None))
+                .order_by(self._tbl.c.issued_at.desc(), self._tbl.c.lease_id.desc())
+            )
+            rows = conn.execute(stmt).mappings().all()
+
+        out: dict[str, dict[str, Any]] = {}
+        checked_bindings: dict[str, bool] = {}
+        for row in rows:
+            exp = _as_utc(row.get("expires_at"))
+            if exp is not None and now_utc is not None and exp <= now_utc:
+                continue
+            bid = str(row["binding_id"])
+            if bid not in checked_bindings:
+                binding = self._runtime.world_bindings.get(bid)
+                if binding is None or binding.status != "active":
+                    checked_bindings[bid] = False
+                elif self._is_crl_revoked(
+                    binding_id=binding.binding_id,
+                    bound_world_uri=binding.bound_world_uri,
+                    slot_name=binding.slot_name,
+                ):
+                    self.revoke_for_binding(binding.binding_id)
+                    checked_bindings[bid] = False
+                else:
+                    checked_bindings[bid] = True
+            if not checked_bindings[bid]:
+                continue
+            entry = out.setdefault(bid, {"active_lease_count": 0, "a2a_endpoint": ""})
+            entry["active_lease_count"] += 1
+            ep = str(row.get("a2a_endpoint") or "").strip()
+            if ep and not entry["a2a_endpoint"]:
+                entry["a2a_endpoint"] = ep
+        return out
+
     def authenticate(
         self,
         raw_bearer_token: str,

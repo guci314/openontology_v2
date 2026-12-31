@@ -8,8 +8,10 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import os
 import re
 import textwrap
+import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Callable, Mapping, Sequence, get_args, get_origin
@@ -1062,12 +1064,20 @@ def find_linked_actors(runtime: Any, external_identity: str) -> dict[str, Any]:
 
 
 def handle_binding_ops(runtime: Any, actor: Any, op: str, params: Mapping[str, Any]) -> dict[str, Any]:
-    """Generic M2 WorldBinding slot management handler for M0 worker (RFC-0010)."""
-    from ..errors import PermissionDeniedError
+    """Generic M2 WorldBinding slot management & external agent lease handler for M0 worker (RFC-0010 / RFC-0013)."""
+    from ..errors import GovernanceViolationError, PermissionDeniedError
+    from ..runtime.role_leases import validate_a2a_endpoint_url
     from ..runtime.security import rls_scope_matches
     from ..world import make_local_world_uri
 
     wb = runtime.world_bindings
+    env_loopback = str(os.environ.get("OO_ALLOW_LOOPBACK_A2A") or "").strip().lower() in ("1", "true", "yes")
+    allow_loopback_a2a = (
+        bool(params["_host_allow_loopback_a2a"])
+        if "_host_allow_loopback_a2a" in params
+        else env_loopback
+    )
+
     if op == "list_bindings":
         sk = params.get("slot_kind")
         sn = params.get("slot_name")
@@ -1096,6 +1106,11 @@ def handle_binding_ops(runtime: Any, actor: Any, op: str, params: Mapping[str, A
                 return bool((b_aid and b_aid == actor.actor_id) or (caller_ext and b_uri == caller_ext))
             return True
 
+        lease_summaries = (
+            runtime.role_leases.active_lease_summaries_by_binding()
+            if hasattr(runtime, "role_leases")
+            else {}
+        )
         explicit = wb.list(
             slot_kind=str(sk) if sk else None,
             slot_name=str(sn) if sn else None,
@@ -1109,6 +1124,9 @@ def handle_binding_ops(runtime: Any, actor: Any, op: str, params: Mapping[str, A
             d = b.model_dump(mode="json")
             d["direction"] = "inward" if b.slot_kind in ("role", "organ") else "requires"
             d["slot_label"] = _short_slot_label(runtime, b.slot_kind, b.slot_name)
+            lsum = lease_summaries.get(b.binding_id, {})
+            d["a2a_endpoint"] = str(lsum.get("a2a_endpoint") or "")
+            d["active_lease_count"] = int(lsum.get("active_lease_count") or 0)
             items.append(d)
             seen_ext.add((b.slot_name, b.bound_world_uri))
         # Project legacy ActorDirectory entries that don't yet have an explicit WorldBinding row
@@ -1144,11 +1162,20 @@ def handle_binding_ops(runtime: Any, actor: Any, op: str, params: Mapping[str, A
                         "updated_at": rec.updated_at,
                         "actor_id": rec.actor_id,
                         "legacy_actor_mirror": True,
+                        "a2a_endpoint": "",
+                        "active_lease_count": 0,
                     }
                 )
+        available_roles = [
+            {"name": rname, "label": _short_slot_label(runtime, "role", rname)}
+            for rname, rspec in sorted(runtime.ontology.roles.items())
+            if not getattr(rspec, "public", False)
+        ]
         return {
             "world_uri": runtime.world_uri,
             "can_manage": bool(actor.role == "admin"),
+            "allow_loopback_a2a": allow_loopback_a2a,
+            "available_roles": available_roles,
             "declared_slots": [s.model_dump(mode="json") for s in wb.describe_declared_slots()],
             "count": len(items),
             "bindings": items,
@@ -1159,6 +1186,101 @@ def handle_binding_ops(runtime: Any, actor: Any, op: str, params: Mapping[str, A
             f"world_ops op={op!r} requires role='admin' (started with --allow-admin)",
             code="IAM_ADMIN_REQUIRED",
         )
+
+    if op == "bind_external_agent_lease":
+        role_name = str(params.get("role_name") or params.get("slot_name") or "").strip()
+        display_name = str(params.get("display_name") or "").strip()
+        if not role_name:
+            raise ValueError("world_ops op='bind_external_agent_lease' requires 'role_name'")
+        if not display_name:
+            raise ValueError("world_ops op='bind_external_agent_lease' requires 'display_name'")
+        rspec = runtime.ontology.roles.get(role_name)
+        if rspec is None or getattr(rspec, "public", False):
+            raise GovernanceViolationError(
+                f"目标岗位 {role_name!r} 不存在或为对外公开岗位，仅允许将外部智能体绑定至已声明的内部岗位",
+                code="INVALID_INTERNAL_ROLE",
+            )
+        raw_rls = params.get("rls_tags")
+        if raw_rls is not None and not isinstance(raw_rls, Mapping):
+            raise ValueError("rls_tags 必须为键值对对象")
+        clean_rls = {
+            str(k).strip(): str(v).strip()
+            for k, v in dict(raw_rls or {}).items()
+            if str(k).strip() and v is not None and str(v).strip()
+        }
+        raw_ttl = params.get("ttl_seconds", 3600)
+        if raw_ttl is None:
+            raw_ttl = 3600
+        if isinstance(raw_ttl, bool):
+            raise GovernanceViolationError("租约有效期 ttl_seconds 必须为有效整数（1..86400 秒）", code="INVALID_LEASE_TTL")
+        try:
+            ttl_sec = int(raw_ttl)
+        except (ValueError, TypeError) as exc:
+            raise GovernanceViolationError("租约有效期 ttl_seconds 必须为有效整数（1..86400 秒）", code="INVALID_LEASE_TTL") from exc
+        if ttl_sec <= 0 or ttl_sec > 86400:
+            raise GovernanceViolationError("租约有效期 ttl_seconds 必须在 1 到 86400 秒之间", code="INVALID_LEASE_TTL")
+
+        a2a_ep = str(params.get("a2a_endpoint") or "").strip()
+        # Pre-validate SSRF guard BEFORE mutating WorldBinding so rejected endpoints leave zero orphan bindings!
+        if a2a_ep:
+            a2a_ep = validate_a2a_endpoint_url(a2a_ep, allow_loopback=allow_loopback_a2a)
+
+        bound_uri = str(params.get("bound_world_uri") or "").strip()
+        if not bound_uri:
+            ascii_slug = re.sub(r"[^a-z0-9_-]+", "-", display_name.lower()).strip("-")
+            if not ascii_slug:
+                ascii_slug = re.sub(r"[^a-z0-9_-]+", "-", role_name.lower()).strip("-") or "agent"
+            bound_uri = f"world://agent/{ascii_slug[:32]}-{uuid.uuid4().hex[:6]}"
+
+        binding = wb.bind(
+            slot_kind="role",
+            slot_name=role_name,
+            bound_world_uri=bound_uri,
+            bound_display_name=display_name,
+            bound_kind="agent",
+            rls_tags=clean_rls,
+            acceptance_mode="direct",
+            by_actor=actor,
+        )
+        try:
+            issued = runtime.role_leases.issue(
+                binding.binding_id,
+                ttl_seconds=ttl_sec,
+                a2a_endpoint=a2a_ep,
+                allow_loopback_a2a=allow_loopback_a2a,
+                by_actor=actor,
+            )
+        except Exception:
+            try:
+                wb.revoke(binding.binding_id, reason="lease_issue_failed_rollback", by_actor=actor)
+            except Exception:
+                pass
+            raise
+
+        host_mcp = str(
+            params.get("_host_mcp_url")
+            if "_host_mcp_url" in params
+            else (os.environ.get("OO_HOST_MCP_URL") or "")
+        ).strip()
+        out: dict[str, Any] = {
+            "access_token": issued.access_token,
+            "lease_id": issued.lease_id,
+            "binding_id": issued.binding_id,
+            "actor_id": issued.actor_id,
+            "role_name": issued.role_name,
+            "role_label": _short_slot_label(runtime, "role", issued.role_name),
+            "display_name": display_name,
+            "bound_world_uri": bound_uri,
+            "rls_tags": dict(issued.rls_tags),
+            "a2a_endpoint": issued.a2a_endpoint,
+            "issued_at": issued.issued_at,
+            "expires_at": issued.expires_at,
+            "binding": binding.model_dump(mode="json"),
+        }
+        if host_mcp:
+            out["osdk_mcp_url"] = host_mcp
+            out["osdk_base_url"] = host_mcp[:-4] if host_mcp.endswith("/mcp") else host_mcp.rstrip("/")
+        return out
 
     if op == "bind_slot":
         slot_kind = str(params.get("slot_kind") or "role").strip()
@@ -1199,8 +1321,12 @@ def handle_binding_ops(runtime: Any, actor: Any, op: str, params: Mapping[str, A
         rec = wb.accept(bid, by_actor=actor)
     elif op == "suspend_binding":
         rec = wb.suspend(bid, reason=str(params.get("reason") or ""), by_actor=actor)
+        if hasattr(runtime, "role_leases"):
+            runtime.role_leases.revoke_for_binding(bid, by_actor=actor)
     else:
         rec = wb.revoke(bid, reason=str(params.get("reason") or ""), by_actor=actor)
+        if hasattr(runtime, "role_leases"):
+            runtime.role_leases.revoke_for_binding(bid, by_actor=actor)
     return {"binding": rec.model_dump(mode="json")}
 
 

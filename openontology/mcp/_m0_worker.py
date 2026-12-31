@@ -23,7 +23,7 @@ from typing import Any, Literal, Mapping, Sequence, get_args, get_origin
 
 from pydantic import BaseModel
 
-from ..dsl import Actor, WorkItem, Value
+from ..dsl import Actor, WorkItem, WorkItemGroup, Value
 from ..errors import GovernanceViolationError, NotFoundError, OpenOntologyError, PermissionDeniedError
 from ..runtime import (
     AgentAdapter,
@@ -823,6 +823,8 @@ class M0SessionWorker:
     def _entity_display_label(self, ecls: type[Any]) -> str:
         if ecls is WorkItem:
             return "协作待办"
+        if ecls is WorkItemGroup:
+            return "汇合栅栏"
         doc = (inspect.getdoc(ecls) or "").strip()
         if doc and any("\u4e00" <= ch <= "\u9fff" for ch in doc):
             head = doc.splitlines()[0].strip()
@@ -2251,7 +2253,14 @@ class M0SessionWorker:
                 "fired": [r.model_dump(mode="json") for r in fired],
             }
 
-        if op in ("list_bindings", "bind_slot", "accept_binding", "suspend_binding", "revoke_binding"):
+        if op in (
+            "list_bindings",
+            "bind_slot",
+            "bind_external_agent_lease",
+            "accept_binding",
+            "suspend_binding",
+            "revoke_binding",
+        ):
             return _handle_binding_ops(self.runtime, self.actor, op, params)
 
         if op in ("list_actors", "register_actor", "update_actor", "disable_actor", "enable_actor"):

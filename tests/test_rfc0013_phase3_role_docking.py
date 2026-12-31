@@ -366,3 +366,223 @@ def test_role_lease_expiry_ssrf_guard_and_a2a_downlink_push_zero_token_leakage()
         rt.role_leases.authenticate(issued.access_token)
     assert exp_exc.value.code == "ROLE_LEASE_EXPIRED"
     rt.close()
+
+
+def test_world_ops_bind_external_agent_lease_ssrf_revocation_list_and_work_item_group_label(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify M2 generic world_ops bind_external_agent_lease, SSRF loopback gate, revocation,
+    zero plaintext token leakage in list_bindings, and WorkItemGroup Chinese label ('汇合栅栏').
+    """
+    from openontology.mcp.m0_tools import create_m0_mcp_server
+
+    rt_file = tmp_path / "ext_agent_m0_rt.py"
+    rt_file.write_text(
+        '''from __future__ import annotations
+from openontology import Actor, Entity, Ontology, Role, TxContext, WorkItem, WorkItemGroup, field
+from openontology.runtime import OntologyRuntime
+
+onto = Ontology("m2_ext_agent_lease_test")
+
+@onto.entity(kind="document")
+class ReviewDoc(Entity):
+    """评审文档"""
+    doc_id: str = field(primary_key=True, description="文档编号")
+    slot: str = field(rls_tag=True, default="ux", description="槽位")
+    title: str = field(default="", description="标题")
+
+@onto.role
+class SpecialistRole(Role):
+    """独立评测岗位"""
+    allowed_actions = ("WorkItem.start", "WorkItem.complete", "WorkItemGroup.cancel")
+
+@onto.role(public=True)
+class PublicReceptionDesk(Role):
+    """对外公开接待柜台"""
+    allowed_actions = ()
+
+def build_runtime(*, db_url: str | None = None, **kwargs):
+    rt = OntologyRuntime(onto, db_url=db_url or "sqlite:///:memory:")
+    rt.bind_human_role(SpecialistRole)
+    rt.bind_human_role(PublicReceptionDesk)
+    return rt
+''',
+        encoding="utf-8",
+    )
+
+    db_file = tmp_path / "ext_lease.sqlite3"
+    monkeypatch.delenv("OO_ALLOW_LOOPBACK_A2A", raising=False)
+    monkeypatch.delenv("OO_HOST_MCP_URL", raising=False)
+
+    m0 = create_m0_mcp_server(allow_admin=True)
+    try:
+        r_adm = m0.call_tool(
+            "open_session",
+            {
+                "runtime_module": str(rt_file),
+                "role": "admin",
+                "actor_id": "admin:root",
+                "actor_display_name": "系统管理员",
+                "mode": "live",
+                "db_path": str(db_file),
+            },
+        )
+        assert r_adm["ok"] is True, r_adm
+        s_adm = r_adm["data"]["session_id"]
+
+        r_spec = m0.call_tool(
+            "open_session",
+            {
+                "runtime_module": str(rt_file),
+                "role": "SpecialistRole",
+                "actor_id": "spec:1",
+                "actor_display_name": "评测员甲",
+                "rls_tags": {"slot": "ux"},
+                "mode": "live",
+                "db_path": str(db_file),
+            },
+        )
+        assert r_spec["ok"] is True, r_spec
+        s_spec = r_spec["data"]["session_id"]
+
+        # 1. Built-in WorkItemGroup Chinese label MUST be "汇合栅栏" in handbook shortcuts.entity_labels
+        hb_spec = m0.call_tool("get_role_handbook", {"session_id": s_spec})
+        assert hb_spec["ok"] is True, hb_spec
+        ent_labels = (hb_spec["data"]["card"]["payload"].get("shortcuts") or {}).get("entity_labels") or {}
+        assert ent_labels.get("WorkItemGroup") == "汇合栅栏", ent_labels
+
+        # 2. Non-admin caller MUST be blocked from bind_external_agent_lease & sees can_manage=False
+        lb_spec = m0.call_tool("world_ops", {"session_id": s_spec, "op": "list_bindings"})
+        assert lb_spec["ok"] is True and lb_spec["data"]["can_manage"] is False
+        denied = m0.call_tool(
+            "world_ops",
+            {
+                "session_id": s_spec,
+                "op": "bind_external_agent_lease",
+                "role_name": "SpecialistRole",
+                "display_name": "越权智能体",
+            },
+        )
+        assert denied["ok"] is False and denied["error"] == "IAM_ADMIN_REQUIRED"
+
+        # 3. Default OO_ALLOW_LOOPBACK_A2A unset -> loopback A2A URL MUST be blocked with ZERO orphan binding!
+        lb_default = m0.call_tool("world_ops", {"session_id": s_adm, "op": "list_bindings"})
+        assert lb_default["ok"] is True
+        assert lb_default["data"]["can_manage"] is True
+        assert lb_default["data"]["allow_loopback_a2a"] is False
+        avail_names = [r["name"] for r in lb_default["data"]["available_roles"]]
+        assert "SpecialistRole" in avail_names
+        assert "PublicReceptionDesk" not in avail_names  # public Role excluded!
+        spec_entry = next(r for r in lb_default["data"]["available_roles"] if r["name"] == "SpecialistRole")
+        assert spec_entry["label"] == "独立评测岗位"
+
+        blocked_loop = m0.call_tool(
+            "world_ops",
+            {
+                "session_id": s_adm,
+                "op": "bind_external_agent_lease",
+                "role_name": "SpecialistRole",
+                "display_name": "本机未授权桥接",
+                "a2a_endpoint": "http://127.0.0.1:18890/a2a",
+            },
+        )
+        assert blocked_loop["ok"] is False and blocked_loop["error"] == "UNSAFE_A2A_ENDPOINT"
+        # Confirm ZERO orphan binding created when SSRF guard rejects!
+        lb_after_reject = m0.call_tool("world_ops", {"session_id": s_adm, "op": "list_bindings", "include_disabled": True})
+        assert not any(b.get("bound_display_name") == "本机未授权桥接" for b in lb_after_reject["data"]["bindings"])
+
+        # Reject public role binding
+        blocked_pub = m0.call_tool(
+            "world_ops",
+            {
+                "session_id": s_adm,
+                "op": "bind_external_agent_lease",
+                "role_name": "PublicReceptionDesk",
+                "display_name": "非法柜台代理",
+            },
+        )
+        assert blocked_pub["ok"] is False and blocked_pub["error"] == "INVALID_INTERNAL_ROLE"
+
+        # 4. Explicit OO_ALLOW_LOOPBACK_A2A=1 + OO_HOST_MCP_URL -> bind & issue one-time plaintext token!
+        monkeypatch.setenv("OO_ALLOW_LOOPBACK_A2A", "1")
+        monkeypatch.setenv("OO_HOST_MCP_URL", "http://127.0.0.1:8765/mcp")
+
+        issued = m0.call_tool(
+            "world_ops",
+            {
+                "session_id": s_adm,
+                "op": "bind_external_agent_lease",
+                "role_name": "SpecialistRole",
+                "display_name": "Antigravity 体验评委",
+                "rls_tags": {"slot": "ux"},
+                "a2a_endpoint": "http://127.0.0.1:18890/a2a",
+                "ttl_seconds": 1800,
+            },
+        )
+        assert issued["ok"] is True, issued
+        idata = issued["data"]
+        token = idata["access_token"]
+        assert token.startswith("oo_rl_")
+        assert idata["binding_id"] and idata["lease_id"] and idata["actor_id"]
+        assert idata["role_name"] == "SpecialistRole"
+        assert idata["rls_tags"] == {"slot": "ux"}
+        assert idata["a2a_endpoint"] == "http://127.0.0.1:18890/a2a"
+        assert idata["osdk_mcp_url"] == "http://127.0.0.1:8765/mcp"
+        assert idata["osdk_base_url"] == "http://127.0.0.1:8765"
+        assert idata["expires_at"]
+
+        # 5. list_bindings exposes non-sensitive a2a_endpoint & active_lease_count, ZERO plaintext token/hash!
+        lb_after = m0.call_tool("world_ops", {"session_id": s_adm, "op": "list_bindings"})
+        assert lb_after["ok"] is True
+        assert lb_after["data"]["allow_loopback_a2a"] is True
+        lb_json = json.dumps(lb_after["data"], ensure_ascii=False)
+        assert token not in lb_json
+        assert "token_hash" not in lb_json
+        assert "access_token" not in lb_json
+        row = next(b for b in lb_after["data"]["bindings"] if b["binding_id"] == idata["binding_id"])
+        assert row["a2a_endpoint"] == "http://127.0.0.1:18890/a2a"
+        assert row["active_lease_count"] == 1
+
+        # 6. Verify live token authenticates against the persisted SQLite DB, then revoke_binding invalidates it immediately!
+        import importlib.util
+
+        spec_mod = importlib.util.spec_from_file_location("ext_agent_m0_rt_check", str(rt_file))
+        assert spec_mod and spec_mod.loader
+        mod = importlib.util.module_from_spec(spec_mod)
+        spec_mod.loader.exec_module(mod)
+        rt_check = mod.build_runtime(db_url=f"sqlite:///{db_file}")
+        try:
+            auth_ok = rt_check.role_leases.authenticate(token)
+            assert auth_ok.lease_id == idata["lease_id"]
+            assert auth_ok.actor.role == "SpecialistRole"
+            assert auth_ok.actor.rls_tags == {"slot": "ux"}
+
+            rev = m0.call_tool(
+                "world_ops",
+                {
+                    "session_id": s_adm,
+                    "op": "revoke_binding",
+                    "binding_id": idata["binding_id"],
+                    "reason": "验收完成收权",
+                },
+            )
+            assert rev["ok"] is True, rev
+
+            with pytest.raises(PermissionDeniedError) as rev_exc:
+                rt_check.role_leases.authenticate(token)
+            assert rev_exc.value.code in ("ROLE_LEASE_REVOKED", "BINDING_REVOKED")
+        finally:
+            rt_check.close()
+
+        lb_revoked = m0.call_tool("world_ops", {"session_id": s_adm, "op": "list_bindings", "include_disabled": True})
+        rev_row = next(b for b in lb_revoked["data"]["bindings"] if b["binding_id"] == idata["binding_id"])
+        assert rev_row["status"] == "revoked"
+        assert rev_row["active_lease_count"] == 0
+    finally:
+        for sid in (locals().get("s_adm"), locals().get("s_spec")):
+            if sid:
+                try:
+                    m0.call_tool("world_ops", {"session_id": sid, "op": "close"})
+                except Exception:
+                    pass

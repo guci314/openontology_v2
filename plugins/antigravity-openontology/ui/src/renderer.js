@@ -239,6 +239,10 @@ export function createM0CardController({ root, doc, bridge }) {
       state._bindingsOpen = false;
       state._bindingsData = null;
       state._bindingsError = null;
+      state._issuedAgentLease = null;
+      state._bindAgentFormOpen = false;
+      state._bindAgentError = "";
+      state._bindAgentDraft = null;
       state._lastSubmittedFormDraft = null;
       state.linkedIdentities = [];
       state.history = [];
@@ -2147,11 +2151,15 @@ export function createM0CardController({ root, doc, bridge }) {
       if (state._bindingsOpen) {
         shell.appendChild(
           renderBindingsPanel(el, state, {
-            onRefresh: bindCbs.loadBindings,
+            onRefresh: () => bindCbs.loadBindings(),
             onSuspend: (b) => bindCbs.mutateBinding("suspend_binding", b),
             onRevoke: (b) => bindCbs.mutateBinding("revoke_binding", b),
             onAccept: (b) => bindCbs.mutateBinding("accept_binding", b),
             onClose: bindCbs.closeBindings,
+            onToggleBindAgentForm: bindCbs.toggleBindAgentForm,
+            onBindExternalAgent: bindCbs.bindExternalAgent,
+            onDismissIssuedLease: bindCbs.dismissIssuedLease,
+            onRender: render,
           })
         );
       }

@@ -63,6 +63,7 @@ export const STATUS_LABELS = {
 
 export const COMMON_ENTITY_LABELS = {
   WorkItem: "协作待办",
+  WorkItemGroup: "汇合栅栏",
 };
 
 export const COMMON_FIELD_LABELS = {

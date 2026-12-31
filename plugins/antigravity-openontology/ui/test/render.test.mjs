@@ -7075,3 +7075,182 @@ test("5-Way Eval M2 UI ratchets: DEF-P1-08 wide action col CSS, DEF-P1-09 chat o
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(ctrl.state._lastSubmittedFormDraft, null, "Local masked draft MUST be wiped immediately after commit");
 });
+
+test("M2 external agent lease binding form, one-time token card dismissal/refresh wipe, and Chinese labels", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  let bindingsList = [
+    {
+      binding_id: "actor::u:clerk",
+      slot_kind: "role",
+      slot_name: "SpecialistRole",
+      slot_label: "独立评测岗位",
+      bound_world_uri: "world://_local/u:clerk",
+      bound_display_name: "张专员",
+      bound_kind: "human",
+      status: "active",
+      rls_tags: {},
+      a2a_endpoint: "",
+      active_lease_count: 0,
+    },
+  ];
+  let canManageFlag = true;
+
+  const bridge = {
+    canSendMessage: () => true,
+    callServerTool: async ({ name, arguments: args }) => {
+      calls.push({ name, args });
+      if (name === "world_ops" && args.op === "list_bindings") {
+        return wrapToolResult({
+          world_uri: "world://qa/default",
+          can_manage: canManageFlag,
+          allow_loopback_a2a: true,
+          available_roles: [
+            { name: "SpecialistRole", label: "独立评测岗位" },
+            { name: "AuditorRole", label: "独立盲区质询官" },
+          ],
+          count: bindingsList.length,
+          bindings: bindingsList,
+        });
+      }
+      if (name === "world_ops" && args.op === "bind_external_agent_lease") {
+        const newBinding = {
+          binding_id: "BND-EXT-01",
+          slot_kind: "role",
+          slot_name: args.role_name,
+          slot_label: "独立评测岗位",
+          bound_world_uri: "world://agent/antigravity-ux",
+          bound_display_name: args.display_name,
+          bound_kind: "agent",
+          status: "active",
+          rls_tags: args.rls_tags || {},
+          a2a_endpoint: args.a2a_endpoint || "",
+          active_lease_count: 1,
+        };
+        bindingsList = [...bindingsList, newBinding];
+        return wrapToolResult({
+          access_token: "oo_rl_ONE_TIME_SECRET_TOKEN_999",
+          lease_id: "RL-EXT-01",
+          binding_id: "BND-EXT-01",
+          actor_id: "ext:antigravity-ux",
+          role_name: args.role_name,
+          role_label: "独立评测岗位",
+          display_name: args.display_name,
+          rls_tags: args.rls_tags || {},
+          a2a_endpoint: args.a2a_endpoint || "",
+          expires_at: "2027-01-01T08:00:00+00:00",
+          osdk_mcp_url: "http://127.0.0.1:8765/mcp",
+          osdk_base_url: "http://127.0.0.1:8765",
+        });
+      }
+      return wrapToolResult({});
+    },
+  };
+
+  const ctrl = createM0CardController({ root, documentRef: doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      session_id: "s-adm-bind",
+      switcher_mode: "directory",
+      sessions: [
+        { session_id: "s-adm-bind", ontology: "qa_demo", role: "admin", role_label: "系统管理员", display_name: "管理员", mode: "live", active: true },
+      ],
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        title: "系统管理员",
+        card_id: "role:admin:qa_demo",
+        ontology: "qa_demo",
+        session_id: "s-adm-bind",
+        mode: "live",
+        actor: { actor_id: "admin:1", role: "admin", display_name: "管理员" },
+        payload: {
+          role: { name: "admin", description: "系统管理员" },
+          entity_labels: {},
+          shortcuts: { entities: ["WorkItemGroup"], entity_counts: { WorkItemGroup: 2 } },
+          inbox: { items: [], count: 0 },
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  // 1. Built-in WorkItemGroup fallback label in UI nav/cards MUST render "汇合栅栏" (not raw English)
+  assert.match(root.textContent, /汇合栅栏/, "WorkItemGroup must render Chinese label '汇合栅栏'");
+  assert.doesNotMatch(root.textContent, /\bWorkItemGroup\b/, "Raw English WorkItemGroup must not leak to UI");
+
+  // 2. Open bindings panel -> check human badge says "本地人工账号" (NOT "本地终端") and toggle button visible
+  const openBtn = root.querySelector('[data-oo-bindings-toggle="1"]');
+  assert.ok(openBtn);
+  await openBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+
+  const panel = root.querySelector('[data-oo-bindings-panel="1"]');
+  assert.ok(panel);
+  assert.match(panel.textContent, /本地人工账号/, "Human bound_kind badge must be '本地人工账号'");
+  assert.doesNotMatch(panel.textContent, /本地终端/, "Old '本地终端' label must be replaced");
+
+  const addToggle = root.querySelector('[data-oo-bind-agent-toggle="1"]');
+  assert.ok(addToggle && addToggle.textContent.includes("绑定外部智能体"));
+  await addToggle.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+
+  // 3. Fill bind external agent form and submit
+  const form = root.querySelector('[data-oo-bind-agent-form="1"]');
+  assert.ok(form, "Bind external agent form must expand on toggle click");
+  const selRole = form.querySelector('[data-oo-bind-field="role_name"]');
+  const inpName = form.querySelector('[data-oo-bind-field="display_name"]');
+  const inpRls = form.querySelector('[data-oo-bind-field="rls_tags"]');
+  const inpEp = form.querySelector('[data-oo-bind-field="a2a_endpoint"]');
+  const inpTtl = form.querySelector('[data-oo-bind-field="ttl_seconds"]');
+
+  assert.equal(selRole.children.length, 2, "Dropdown must list available internal roles");
+  selRole.value = "SpecialistRole";
+  inpName.value = "Antigravity 体验评委";
+  inpRls.value = "perspective=ux";
+  inpEp.value = "http://127.0.0.1:18890/a2a";
+  inpTtl.value = "1800";
+
+  await form.dispatch("submit");
+  await new Promise((r) => setTimeout(r, 0));
+
+  const bindCall = calls.find((c) => c.name === "world_ops" && c.args.op === "bind_external_agent_lease");
+  assert.ok(bindCall, "Submitting form must invoke world_ops bind_external_agent_lease");
+  assert.equal(bindCall.args.role_name, "SpecialistRole");
+  assert.equal(bindCall.args.display_name, "Antigravity 体验评委");
+  assert.deepEqual(bindCall.args.rls_tags, { perspective: "ux" });
+  assert.equal(bindCall.args.a2a_endpoint, "http://127.0.0.1:18890/a2a");
+  assert.equal(bindCall.args.ttl_seconds, 1800);
+
+  // 4. One-time issued lease card appears with token, copy button, binding/lease IDs, MCP & REST URLs
+  const leaseCard = root.querySelector('[data-oo-issued-lease-card="1"]');
+  assert.ok(leaseCard, "One-time issued lease card must appear immediately after issuance");
+  assert.match(leaseCard.textContent, /短期岗位租约已签发（明文令牌仅此显示一次）/);
+  assert.equal(leaseCard.querySelector('[data-oo-issued-token="1"]').textContent, "oo_rl_ONE_TIME_SECRET_TOKEN_999");
+  assert.ok(leaseCard.querySelector('[data-oo-copy-issued-token="1"]'), "One-click copy token button must exist");
+  assert.match(leaseCard.textContent, /BND-EXT-01/);
+  assert.match(leaseCard.textContent, /RL-EXT-01/);
+  assert.match(leaseCard.textContent, /http:\/\/127\.0\.0\.1:8765\/mcp/);
+  assert.match(leaseCard.textContent, /http:\/\/127\.0\.0\.1:8765/);
+
+  // Existing binding card row shows A2A callback + active lease count and ZERO plaintext token
+  const newRow = root.querySelector('[data-oo-binding-id="BND-EXT-01"]');
+  assert.ok(newRow);
+  assert.match(newRow.textContent, /A2A 回调：http:\/\/127\.0\.0\.1:18890\/a2a/);
+  assert.match(newRow.textContent, /有效租约：1/);
+  assert.doesNotMatch(newRow.textContent, /oo_rl_ONE_TIME_SECRET_TOKEN_999/);
+
+  // 5. Clicking refresh MUST wipe the one-time plaintext token card permanently!
+  const refreshBtn = Array.from(root.querySelectorAll("button")).find((b) => b.textContent.includes("刷新"));
+  assert.ok(refreshBtn);
+  await refreshBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(root.querySelector('[data-oo-issued-lease-card="1"]'), null, "Refresh must clear one-time token card");
+  assert.doesNotMatch(root.textContent, /oo_rl_ONE_TIME_SECRET_TOKEN_999/, "Plaintext token must never reappear after refresh");
+
+  // 6. Read-only user (can_manage=false) MUST NOT see "+ 绑定外部智能体" button
+  canManageFlag = false;
+  await refreshBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(root.querySelector('[data-oo-bind-agent-toggle="1"]'), null, "Non-admin read-only view must hide bind agent toggle");
+});

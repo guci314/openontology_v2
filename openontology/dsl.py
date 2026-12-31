@@ -2498,7 +2498,7 @@ class WorkItem(Entity):
 
 
 class WorkItemGroup(Entity):
-    """Built-in parallel fan-out & quorum barrier coordination entity (RFC-0013)."""
+    """汇合栅栏：内核级并发扇出与法定人数协同汇合实体（RFC-0013）。"""
 
     __tablename__ = "work_item_groups"
     __state_labels__: ClassVar[dict[str, str]] = {

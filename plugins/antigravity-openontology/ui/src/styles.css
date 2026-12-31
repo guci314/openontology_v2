@@ -1289,6 +1289,86 @@ select.oo-input {
   flex-wrap: wrap;
 }
 
+.oo-issued-lease-card {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--oo-ok-border, rgba(34, 197, 94, 0.45));
+  background: var(--oo-ok-bg, rgba(34, 197, 94, 0.08));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oo-issued-lease-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oo-lease-token-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oo-lease-token,
+.oo-lease-url {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.3));
+  background: var(--color-background-primary, rgba(0, 0, 0, 0.06));
+  word-break: break-all;
+}
+
+.oo-issued-lease-meta,
+.oo-issued-lease-endpoints {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  word-break: break-word;
+}
+
+.oo-bind-agent-form {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--color-border-primary, rgba(128, 128, 128, 0.32));
+  background: var(--color-background-primary, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.oo-bind-agent-form-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.oo-bind-agent-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.oo-bind-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.oo-bind-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .oo-binding-name {
   font-weight: 700;
   font-size: 13px;

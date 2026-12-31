@@ -297,6 +297,7 @@ class WorldOpsParams(BaseModel):
         "enable_actor",
         "list_bindings",
         "bind_slot",
+        "bind_external_agent_lease",
         "accept_binding",
         "suspend_binding",
         "revoke_binding",
@@ -344,6 +345,9 @@ class WorldOpsParams(BaseModel):
     bound_world_uri: str | None = Field(default=None, description="Target WorldInstance URI for op='bind_slot'")
     slot_kind: Literal["role", "organ", "agent", "service", "event"] | None = Field(default=None, description="Slot kind for list_bindings/bind_slot")
     slot_name: str | None = Field(default=None, description="Slot name for list_bindings/bind_slot")
+    role_name: str | None = Field(default=None, description="Target internal Role name for op='bind_external_agent_lease'")
+    a2a_endpoint: str | None = Field(default=None, description="Optional outbound A2A callback URL for op='bind_external_agent_lease'")
+    ttl_seconds: int | None = Field(default=None, ge=1, le=86400, description="Lease TTL seconds for op='bind_external_agent_lease' (default 3600, max 86400)")
     bound_kind: Literal["ontology", "pooled_ontology", "object", "agent", "human", "remote"] | None = Field(default=None, description="Bound WorldInstance kind for op='bind_slot'")
     acceptance_mode: Literal["direct", "bilateral"] | None = Field(default=None, description="Binding acceptance mode for op='bind_slot'")
     reason: str | None = Field(default=None, description="Optional reason for suspend_binding/revoke_binding")
@@ -2491,6 +2495,9 @@ def create_m0_mcp_server(
         bound_world_uri: str | None = None,
         slot_kind: str | None = None,
         slot_name: str | None = None,
+        role_name: str | None = None,
+        a2a_endpoint: str | None = None,
+        ttl_seconds: int | None = None,
         bound_kind: str | None = None,
         acceptance_mode: str | None = None,
         reason: str | None = None,
@@ -2626,6 +2633,9 @@ def create_m0_mcp_server(
             ("bound_world_uri", bound_world_uri),
             ("slot_kind", slot_kind),
             ("slot_name", slot_name),
+            ("role_name", role_name),
+            ("a2a_endpoint", a2a_endpoint),
+            ("ttl_seconds", ttl_seconds),
             ("bound_kind", bound_kind),
             ("acceptance_mode", acceptance_mode),
             ("reason", reason),
@@ -2651,8 +2661,14 @@ def create_m0_mcp_server(
         if op == "import_tabular":
             payload["dry_run"] = bool(dry_run)
             payload["atomic"] = bool(atomic)
-        if op == "list_bindings" and (mgr.switcher_mode == "production" or mgr.locked_actor is not None):
-            payload["production_locked"] = True
+        if op in ("list_bindings", "bind_slot", "bind_external_agent_lease", "accept_binding", "suspend_binding", "revoke_binding"):
+            if mgr.switcher_mode == "production" or mgr.locked_actor is not None:
+                payload["production_locked"] = True
+        if op in ("list_bindings", "bind_external_agent_lease"):
+            payload["_host_allow_loopback_a2a"] = (
+                str(os.environ.get("OO_ALLOW_LOOPBACK_A2A") or "").strip().lower() in ("1", "true", "yes")
+            )
+            payload["_host_mcp_url"] = str(os.environ.get("OO_HOST_MCP_URL") or "").strip()
         return mgr.call(session_id, "world_ops", payload, ui_initiated=ui_initiated)
 
     def _open_m0_workbench(session_id: str | None = None) -> dict[str, Any]:
