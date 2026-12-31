@@ -44,6 +44,64 @@ const CLEARING_STATUS_ZH = {
   compensated: { text: "已冲正退回", cls: "oo-pill oo-pill-warn" },
 };
 
+const COLLAB_STATUS_ZH = {
+  delivered: { text: "已送达", cls: "oo-pill oo-pill-ok" },
+  pending: { text: "在途待送达", cls: "oo-pill oo-pill-warn" },
+  unknown_outcome: { text: "在途待送达", cls: "oo-pill oo-pill-warn" },
+  definite_reject: { text: "拒收已退回", cls: "oo-pill oo-pill-err" },
+  compensated: { text: "已冲正退回", cls: "oo-pill oo-pill-warn" },
+};
+
+const COLLAB_VERB_ZH = [
+  [/(^|_)(ping|heartbeat|health)(_|$)/i, "连通性探测"],
+  [/(^|_)(lookup|query|get|find|list|fetch|read|search|resolve)(_|$)/i, "信息查询"],
+  [/(^|_)(verify|check|validate|inspect|audit|auth)(_|$)/i, "核验校验"],
+  [/(^|_)(register|enroll|onboard|bind|attach|link)(_|$)/i, "登记绑定"],
+  [/(^|_)(record|log|report|append|post)(_|$)/i, "记录回传"],
+  [/(^|_)(sync|push|pull|replicate|mirror)(_|$)/i, "状态同步"],
+  [/(^|_)(notify|emit|publish|broadcast|alert)(_|$)/i, "事件通知"],
+  [/(^|_)(submit|apply|request|propose|send|invoke)(_|$)/i, "协同请求"],
+  [/(^|_)(ack|confirm|accept|approve|complete)(_|$)/i, "回执确认"],
+  [/(^|_)(cancel|revoke|void|reject|unlink|detach)(_|$)/i, "撤回解除"],
+  [/(^|_)(update|patch|modify|set)(_|$)/i, "变更同步"],
+  [/(^|_)(create|issue|open|init|start)(_|$)/i, "创建派发"],
+];
+
+const MAX_VISIBLE_ROLES = 3;
+
+function formatWorldRef(displayName, uri, isRegistered) {
+  const rawUri = String(uri || "").trim();
+  const dn = String(displayName || "").trim();
+  if (dn && dn !== rawUri) return dn;
+  if (!rawUri) return "-";
+  const m = rawUri.match(/^world:\/\/([^/]+)\/(.+)$/);
+  if (m) {
+    const onto = m[1];
+    const inst = m[2];
+    return isRegistered === false ? `已注销主体（${onto} · ${inst}）` : `${onto} · ${inst}`;
+  }
+  return rawUri;
+}
+
+function formatSlotRef(slotLabel, slotName) {
+  const lbl = String(slotLabel || "").trim();
+  const raw = String(slotName || "").trim();
+  if (lbl && lbl !== raw) return lbl;
+  return raw || "-";
+}
+
+function formatCollaborationEvent(flow) {
+  const explicit = String((flow && flow.operation_label) || "").trim();
+  if (explicit) return explicit;
+  const op = String((flow && flow.operation) || "").trim();
+  if (op) {
+    for (const [pat, zh] of COLLAB_VERB_ZH) {
+      if (pat.test(op)) return zh;
+    }
+  }
+  return "业务协同事件";
+}
+
 function formatClearingAmount(raw) {
   const s = String(raw || "").trim();
   if (!s) return "";
@@ -151,19 +209,34 @@ function renderClearingFlowsSection(el, flows) {
     const row = el("div", "oo-soc-flow-row");
     row.setAttribute("data-oo-clearing-flow", f.message_id || "");
     const main = el("div", "oo-soc-flow-main");
-    const isMonetary = Boolean(f && f.amount);
+    const isMonetary = f && (f.flow_kind === "clearing" || Boolean(f.amount));
     const leftDisp = isMonetary
-      ? f.payer_display_name || f.from_display_name || f.payer_world_uri || f.from_world_uri || "-"
-      : f.from_display_name || f.from_world_uri || "-";
+      ? f.payer_display_name || f.from_display_name || formatWorldRef("", f.payer_world_uri || f.from_world_uri)
+      : f.from_display_name || formatWorldRef("", f.from_world_uri);
     const rightDisp = isMonetary
-      ? f.payee_display_name || f.to_display_name || f.payee_world_uri || f.to_world_uri || "-"
-      : f.to_display_name || f.to_world_uri || "-";
-    main.appendChild(el("span", "oo-soc-flow-route", `${leftDisp} → ${rightDisp}`));
-    const meta = el("div", "oo-soc-flow-meta");
-    if (f.amount) {
-      meta.appendChild(el("span", "oo-soc-flow-amt", formatClearingAmount(f.amount)));
+      ? f.payee_display_name || f.to_display_name || formatWorldRef("", f.payee_world_uri || f.to_world_uri)
+      : f.to_display_name || formatWorldRef("", f.to_world_uri);
+    const routeLine = el("div", "oo-soc-flow-route-line");
+    routeLine.appendChild(
+      el("span", isMonetary ? "oo-pill oo-pill-info oo-soc-flow-kind" : "oo-pill oo-soc-flow-kind", isMonetary ? "资金清算" : "业务协同")
+    );
+    routeLine.appendChild(el("span", "oo-soc-flow-route", `${leftDisp} → ${rightDisp}`));
+    main.appendChild(routeLine);
+    if (!isMonetary) {
+      const evtLabel = formatCollaborationEvent(f);
+      const evtEl = el("div", "oo-kv oo-soc-flow-event", `事件类型：${evtLabel}（非资金流水）`);
+      const techRef = [f.interface_name, f.operation].filter(Boolean).join(".");
+      if (techRef) evtEl.title = techRef;
+      main.appendChild(evtEl);
     }
-    const st = CLEARING_STATUS_ZH[f.status] || { text: f.status || "处理中", cls: "oo-pill" };
+    const meta = el("div", "oo-soc-flow-meta");
+    if (isMonetary) {
+      meta.appendChild(el("span", "oo-soc-flow-amt", formatClearingAmount(f.amount)));
+    } else {
+      meta.appendChild(el("span", "oo-soc-flow-nonmonetary", "无金额 · 协同"));
+    }
+    const stDict = isMonetary ? CLEARING_STATUS_ZH : COLLAB_STATUS_ZH;
+    const st = stDict[f.status] || { text: f.status || "处理中", cls: "oo-pill" };
     meta.appendChild(el("span", st.cls, st.text));
     const ts = formatFlowTime(f.updated_at || f.created_at);
     if (ts) meta.appendChild(el("span", "oo-soc-flow-time", ts));
@@ -182,6 +255,7 @@ export function createSocietyCallbacks({ state, bridge, extractToolPayload, appl
         query: "",
         category: "",
         selectedIds: [],
+        selectedLabels: {},
         displayName: "",
         instanceId: "",
         targetCategory: "",
@@ -189,6 +263,9 @@ export function createSocietyCallbacks({ state, bridge, extractToolPayload, appl
         confirmDeleteId: "",
         deletingId: "",
       };
+    }
+    if (!state._societyUi.selectedLabels || typeof state._societyUi.selectedLabels !== "object") {
+      state._societyUi.selectedLabels = {};
     }
     return state._societyUi;
   };
@@ -235,7 +312,14 @@ export function createSocietyCallbacks({ state, bridge, extractToolPayload, appl
       if (res.error) {
         state._societyError = res.error.message || "无法加载本体论注册表";
       } else {
-        state._societyRegistry = Array.isArray(res.data && res.data.entries) ? res.data.entries : [];
+        const list = Array.isArray(res.data && res.data.entries) ? res.data.entries : [];
+        state._societyRegistry = list;
+        for (const item of list) {
+          if (item && item.ontology_id) {
+            const lbl = item.label || item.name || item.ontology_id;
+            if (lbl) ui.selectedLabels[item.ontology_id] = lbl;
+          }
+        }
       }
     } catch (err) {
       state._societyRegLoading = false;
@@ -278,6 +362,7 @@ export function createSocietyCallbacks({ state, bridge, extractToolPayload, appl
         ui.instanceId = "";
         ui.targetCategory = "";
         ui.selectedIds = [];
+        ui.selectedLabels = {};
       }
     } catch (err) {
       state._societySubmitting = false;
@@ -390,11 +475,27 @@ function renderWorldCard(
   const metaParts = [];
   if (w.instance_id) metaParts.push(`编号：${w.instance_id}`);
   if (w.ontology_name) metaParts.push(`本体：${w.ontology_name}`);
-  if (Array.isArray(w.roles) && w.roles.length > 0) {
-    metaParts.push(`岗位：${w.roles.map((r) => r.label || r.name).join(" / ")}`);
-  }
   if (metaParts.length > 0) {
-    card.appendChild(el("div", "oo-kv", metaParts.join(" · ")));
+    card.appendChild(el("div", "oo-kv oo-soc-card-meta", metaParts.join(" · ")));
+  }
+
+  const rolesList = Array.isArray(w.roles) ? w.roles : [];
+  if (rolesList.length > 0) {
+    const roleLabels = rolesList.map((r) => (r && (r.label || r.name)) || "").filter(Boolean);
+    if (roleLabels.length <= MAX_VISIBLE_ROLES) {
+      card.appendChild(el("div", "oo-kv oo-soc-roles-compact", `岗位：${roleLabels.join(" / ")}`));
+    } else {
+      const det = el("details", "oo-soc-roles-details");
+      det.setAttribute("data-oo-roles-collapse", w.instance_id || w.world_uri || "");
+      const preview = roleLabels.slice(0, MAX_VISIBLE_ROLES).join(" / ");
+      const sum = el("summary", "oo-kv oo-soc-roles-summary", `岗位（共 ${roleLabels.length} 个）：${preview} 等 · 展开全部`);
+      const allBox = el("div", "oo-soc-roles-all");
+      for (const lbl of roleLabels) {
+        allBox.appendChild(el("span", "oo-pill oo-soc-role-chip", lbl));
+      }
+      det.append(sum, allBox);
+      card.appendChild(det);
+    }
   }
 
   if (Array.isArray(w.unbound_requires) && w.unbound_requires.length > 0) {
@@ -823,6 +924,10 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
       );
       const listEl = el("div", "oo-soc-reg-list");
       for (const entry of entries) {
+        if (entry && entry.ontology_id) {
+          const entryLbl = entry.label || entry.name || entry.ontology_id;
+          if (entryLbl) ui.selectedLabels[entry.ontology_id] = entryLbl;
+        }
         const checked = ui.selectedIds.includes(entry.ontology_id);
         const row = el("label", "oo-soc-reg-row" + (checked ? " oo-soc-reg-row-sel" : ""));
         row.setAttribute("data-oo-registry-item", entry.ontology_id);
@@ -833,6 +938,7 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
         cb.addEventListener("change", () => {
           if (cb.checked) {
             if (!ui.selectedIds.includes(entry.ontology_id)) ui.selectedIds.push(entry.ontology_id);
+            ui.selectedLabels[entry.ontology_id] = entry.label || entry.name || entry.ontology_id;
           } else {
             ui.selectedIds = ui.selectedIds.filter((id) => id !== entry.ontology_id);
           }
@@ -869,15 +975,39 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
       // Step 2: Instance name & id form
       body.appendChild(el("div", "oo-sec-title", "步骤 2：填写新世界实例名称与编号并注册"));
       const labelById = new Map(entries.map((e) => [e.ontology_id, e.label || e.name || e.ontology_id]));
-      const selLabels = ui.selectedIds.map((id) => labelById.get(id) || id);
+      const selLabels = ui.selectedIds.map((id) => ui.selectedLabels[id] || labelById.get(id) || id);
+      const selBar = el("div", "oo-kv oo-soc-sel-bar");
+      selBar.setAttribute("data-oo-selected-summary", "1");
       const selSummary =
         ui.selectedIds.length === 0
           ? "尚未勾选本体论（请在上方勾选 1 个或多个）"
           : `已选 ${ui.selectedIds.length} 个本体论：${selLabels.join(" + ")}${ui.selectedIds.length > 1 ? "（将执行多本体组合冲突校验）" : ""}`;
-      body.appendChild(el("div", "oo-kv oo-soc-sel-bar", selSummary));
+      selBar.appendChild(el("div", "oo-soc-sel-text", selSummary));
+      if (ui.selectedIds.length > 0) {
+        const chipsWrap = el("div", "oo-soc-sel-chips");
+        ui.selectedIds.forEach((id, idx) => {
+          const disp = selLabels[idx];
+          const chip = el("span", "oo-pill oo-pill-info oo-soc-sel-chip");
+          chip.setAttribute("data-oo-selected-chip", id);
+          if (disp !== id) chip.title = id;
+          chip.appendChild(el("span", "", disp));
+          const rmBtn = el("button", "oo-soc-sel-chip-rm", "×");
+          rmBtn.type = "button";
+          rmBtn.setAttribute("aria-label", `移除已选本体 ${disp}`);
+          rmBtn.setAttribute("data-oo-selected-remove", id);
+          rmBtn.addEventListener("click", () => {
+            ui.selectedIds = ui.selectedIds.filter((item) => item !== id);
+            renderNow();
+          });
+          chip.appendChild(rmBtn);
+          chipsWrap.appendChild(chip);
+        });
+        selBar.appendChild(chipsWrap);
+      }
+      body.appendChild(selBar);
 
       const formGrid = el("div", "oo-soc-form-grid");
-      const nameWrap = el("label", "oo-soc-field");
+      const nameWrap = el("label", "oo-soc-field oo-soc-field-wide");
       nameWrap.appendChild(el("span", "oo-kv-k", "实例名称（展示给业务人员）"));
       const nameInp = el("input", "oo-input");
       nameInp.type = "text";
@@ -901,7 +1031,7 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
       });
       idWrap.appendChild(idInp);
 
-      const catWrap = el("label", "oo-soc-field");
+      const catWrap = el("label", "oo-soc-field oo-soc-field-cat");
       catWrap.appendChild(el("span", "oo-kv-k", "主体类别"));
       const catSel = el("select", "oo-input");
       catSel.setAttribute("data-oo-inst-category", "1");
@@ -951,14 +1081,24 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
         const top = el("div", "oo-binding-top");
         const dirLbl = b.direction === "inward" ? "对内进驻" : "对下依赖";
         top.appendChild(el("span", "oo-badge oo-badge-federated", dirLbl));
-        top.appendChild(el("span", "oo-binding-name", `${b.bound_display_name || b.bound_world_uri} → ${b.host_world_uri}`));
+        const boundDisp = formatWorldRef(b.bound_display_name, b.bound_world_uri, b.bound_registered);
+        const hostDisp = formatWorldRef(b.host_display_name, b.host_world_uri, b.host_registered);
+        const bindNameEl = el("span", "oo-binding-name", `${boundDisp} → ${hostDisp}`);
+        if (b.bound_world_uri || b.host_world_uri) {
+          bindNameEl.title = `${b.bound_world_uri || ""} → ${b.host_world_uri || ""}`;
+        }
+        top.appendChild(bindNameEl);
         const st = STATUS_ZH[b.status] || { text: b.status || "", cls: "oo-pill" };
         top.appendChild(el("span", st.cls, st.text));
         info.appendChild(top);
-        const parts = [`插槽：${b.slot_name}`];
+        const slotDisp = formatSlotRef(b.slot_label, b.slot_name);
+        const slotKeyLbl = b.direction === "inward" ? "岗位" : "插槽";
+        const parts = [`${slotKeyLbl}：${slotDisp}`];
         if (b.contract_ref) parts.push(`契约单号：${b.contract_ref}`);
         if (b.revoked_reason) parts.push(`解除原因：${b.revoked_reason}`);
-        info.appendChild(el("div", "oo-kv", parts.join(" · ")));
+        const detailEl = el("div", "oo-kv", parts.join(" · "));
+        if (b.slot_name && slotDisp !== b.slot_name) detailEl.title = `slot: ${b.slot_name}`;
+        info.appendChild(detailEl);
         row.appendChild(info);
         body.appendChild(row);
       }
@@ -971,12 +1111,25 @@ export function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
       for (const r of revocations) {
         const row = el("div", "oo-binding-row");
         const info = el("div", "oo-binding-info");
-        info.appendChild(
-          el("div", "oo-binding-name", `${r.bound_world_uri} ✕ ${r.host_world_uri}（${r.slot_name}）`)
+        const rBoundDisp = formatWorldRef(r.bound_display_name, r.bound_world_uri, r.bound_registered);
+        const rHostDisp = formatWorldRef(r.host_display_name, r.host_world_uri, r.host_registered);
+        const rSlotDisp = formatSlotRef(r.slot_label, r.slot_name);
+        const rNameEl = el("div", "oo-binding-name", `${rBoundDisp} ✕ ${rHostDisp}（${rSlotDisp}）`);
+        if (r.bound_world_uri || r.host_world_uri || r.slot_name) {
+          rNameEl.title = `${r.bound_world_uri || ""} ✕ ${r.host_world_uri || ""} (${r.slot_name || ""})`;
+        }
+        info.appendChild(rNameEl);
+        const revokerDisp = r.revoked_by
+          ? formatWorldRef(r.revoked_by_display_name, r.revoked_by)
+          : "-";
+        const revTime = formatFlowTime(r.revoked_at) || "-";
+        const metaEl = el(
+          "div",
+          "oo-kv",
+          `发起方：${revokerDisp} · 原因：${r.reason || "-"} · 时间：${revTime}`
         );
-        info.appendChild(
-          el("div", "oo-kv", `发起方：${r.revoked_by || "-"} · 原因：${r.reason || "-"} · 时间：${r.revoked_at || "-"}`)
-        );
+        if (r.revoked_by && revokerDisp !== r.revoked_by) metaEl.title = r.revoked_by;
+        info.appendChild(metaEl);
         row.appendChild(info);
         body.appendChild(row);
       }

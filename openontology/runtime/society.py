@@ -65,11 +65,19 @@ def _utc_now() -> str:
 
 
 def _short_label(doc: str | None, fallback: str) -> str:
-    text = (doc or "").strip().splitlines()[0].strip() if doc else ""
-    for sep in ("：", ":", "—", "（", "("):
-        if sep in text:
-            text = text.split(sep, 1)[0].strip()
-    return text or fallback
+    raw = (doc or "").strip().splitlines()[0].strip() if doc else ""
+    if not raw:
+        return fallback
+    has_cjk = lambda s: any("\u4e00" <= ch <= "\u9fff" for ch in s)
+    parts = [p.strip() for p in re.split(r"[：:—（(）)]", raw) if p.strip()]
+    if parts:
+        # Prefer a concise CJK segment when a docstring is bilingual (e.g. "English: 中文岗位名")
+        if has_cjk(raw) and not has_cjk(parts[0]):
+            for seg in parts[1:]:
+                if has_cjk(seg):
+                    return seg
+        return parts[0]
+    return fallback
 
 
 def _sanitize_slug(raw: str, prefix: str = "world") -> str:
@@ -754,6 +762,7 @@ class WorldSociety:
                 db_path=db_url,
                 provides={
                     "roles": [r["name"] for r in roles_list],
+                    "role_labels": {r["name"]: r["label"] for r in roles_list if r.get("name") and r.get("label")},
                     "services": sorted(rt.ontology.public_services.keys()),
                     "public_services": public_services_list,
                     "agents": sorted(rt.ontology.public_roles.keys()),
@@ -966,14 +975,10 @@ class WorldSociety:
         except Exception:
             revocations = []
 
-        # Count active bindings per host / bound URI
+        # Count active bindings per host / bound URI (labels enriched after world maps are built)
         active_by_host: dict[str, int] = {}
         active_by_bound: dict[str, int] = {}
-        bindings_out: list[dict[str, Any]] = []
         for b in bindings_raw:
-            d = b.model_dump(mode="json")
-            d["direction"] = "inward" if b.slot_kind in ("role", "organ") else "requires"
-            bindings_out.append(d)
             if b.status == "active":
                 active_by_host[b.host_world_uri] = active_by_host.get(b.host_world_uri, 0) + 1
                 active_by_bound[b.bound_world_uri] = active_by_bound.get(b.bound_world_uri, 0) + 1
@@ -1074,6 +1079,7 @@ class WorldSociety:
                 seen_db_paths.add(canon_rw_db)
             seen_world_uris.add(wuri)
             cat = str(prov.get("category") or "enterprise")
+            raw_role_labels = prov.get("role_labels") if isinstance(prov.get("role_labels"), dict) else {}
             item_rw: dict[str, Any] = {
                 "instance_id": str(prov.get("instance_id") or rw.get("instance_id") or "default"),
                 "world_uri": wuri,
@@ -1083,7 +1089,11 @@ class WorldSociety:
                 "ontology_ids": list(prov.get("ontology_ids") or ()),
                 "default_role": (prov.get("roles") or [""])[0] if isinstance(prov.get("roles"), list) and prov.get("roles") else "",
                 "default_actor_id": "",
-                "roles": [{"name": r, "label": r} for r in (prov.get("roles") or ()) if isinstance(r, str)],
+                "roles": [
+                    {"name": r, "label": str(raw_role_labels.get(r) or r)}
+                    for r in (prov.get("roles") or ())
+                    if isinstance(r, str)
+                ],
                 "public_roles": [
                     p for p in (prov.get("public_roles") or ()) if isinstance(p, dict) and p.get("name")
                 ],
@@ -1104,15 +1114,116 @@ class WorldSociety:
                 enterprises.append(item_rw)
 
         display_name_map: dict[str, str] = {}
+        registered_uris: set[str] = set()
+        world_role_labels: dict[tuple[str, str], str] = {}
+        onto_role_labels: dict[tuple[str, str], str] = {}
+        global_role_label_sets: dict[str, set[str]] = {}
+
+        def _record_role_label(wuri: str, onto: str, rname: str, lbl: str) -> None:
+            rn = str(rname or "").strip()
+            rl = str(lbl or "").strip()
+            if not rn or not rl or rl == rn:
+                return
+            if wuri:
+                world_role_labels[(wuri, rn)] = rl
+            if onto:
+                onto_role_labels.setdefault((onto, rn), rl)
+            global_role_label_sets.setdefault(rn, set()).add(rl)
+
         for grp in (individual_hosts, individuals, enterprises, institutions):
             for entry in grp:
                 u = str(entry.get("world_uri") or "").strip()
                 dn = str(entry.get("display_name") or "").strip()
-                if u and dn:
+                onto = str(entry.get("ontology_name") or "").strip()
+                if u:
+                    registered_uris.add(u)
+                    if dn and dn != u:
+                        display_name_map[u] = dn
+                for r in entry.get("roles") or ():
+                    if isinstance(r, dict):
+                        _record_role_label(u, onto, r.get("name", ""), r.get("label", ""))
+                for pr in entry.get("public_roles") or ():
+                    if isinstance(pr, dict):
+                        _record_role_label(u, onto, pr.get("name", ""), pr.get("label", ""))
+        for rw in relay_worlds:
+            u = str(rw.get("world_uri") or "").strip()
+            dn = str(rw.get("display_name") or "").strip()
+            onto = str(rw.get("ontology_name") or "").strip()
+            if u:
+                registered_uris.add(u)
+                if dn and dn != u and u not in display_name_map:
                     display_name_map[u] = dn
+            prov = rw.get("provides") if isinstance(rw.get("provides"), dict) else {}
+            rlabels = prov.get("role_labels") if isinstance(prov.get("role_labels"), dict) else {}
+            for rn, rl in rlabels.items():
+                _record_role_label(u, onto, str(rn), str(rl))
+            for pr in prov.get("public_roles") or ():
+                if isinstance(pr, dict):
+                    _record_role_label(u, onto, pr.get("name", ""), pr.get("label", ""))
         for b in bindings_raw:
-            if b.bound_world_uri and b.bound_display_name and b.bound_world_uri not in display_name_map:
+            if b.bound_world_uri and b.bound_display_name and b.bound_display_name != b.bound_world_uri and b.bound_world_uri not in display_name_map:
                 display_name_map[b.bound_world_uri] = b.bound_display_name
+
+        # Backfill relay-only worlds whose provides lacked role_labels when another world of the same ontology has them
+        for grp in (individual_hosts, enterprises, institutions):
+            for entry in grp:
+                u = str(entry.get("world_uri") or "").strip()
+                onto = str(entry.get("ontology_name") or "").strip()
+                for r in entry.get("roles") or ():
+                    if isinstance(r, dict) and r.get("name") and (not r.get("label") or r.get("label") == r.get("name")):
+                        rn = str(r["name"])
+                        resolved = (
+                            world_role_labels.get((u, rn))
+                            or onto_role_labels.get((onto, rn))
+                            or (next(iter(global_role_label_sets[rn])) if len(global_role_label_sets.get(rn, ())) == 1 else "")
+                        )
+                        if resolved:
+                            r["label"] = resolved
+
+        def _resolve_slot_label(host_uri: str, slot_name: str) -> str:
+            sn = str(slot_name or "").strip()
+            if not sn:
+                return ""
+            if (host_uri, sn) in world_role_labels:
+                return world_role_labels[(host_uri, sn)]
+            onto = ""
+            if host_uri.startswith("world://"):
+                tail = host_uri[len("world://") :]
+                if "/" in tail:
+                    onto = tail.split("/", 1)[0]
+            if onto and (onto, sn) in onto_role_labels:
+                return onto_role_labels[(onto, sn)]
+            cands = global_role_label_sets.get(sn)
+            if cands and len(cands) == 1:
+                return next(iter(cands))
+            return ""
+
+        bindings_out: list[dict[str, Any]] = []
+        for b in bindings_raw:
+            d = b.model_dump(mode="json")
+            d["direction"] = "inward" if b.slot_kind in ("role", "organ") else "requires"
+            d["host_display_name"] = display_name_map.get(b.host_world_uri, "")
+            d["bound_display_name"] = (
+                b.bound_display_name
+                if (b.bound_display_name and b.bound_display_name != b.bound_world_uri)
+                else display_name_map.get(b.bound_world_uri, "")
+            )
+            d["host_registered"] = b.host_world_uri in registered_uris
+            d["bound_registered"] = b.bound_world_uri in registered_uris
+            d["slot_label"] = _resolve_slot_label(b.host_world_uri, b.slot_name)
+            bindings_out.append(d)
+
+        for rv in revocations:
+            hu = str(rv.get("host_world_uri") or "")
+            bu = str(rv.get("bound_world_uri") or "")
+            rb = str(rv.get("revoked_by") or "")
+            sn = str(rv.get("slot_name") or "")
+            rv["host_display_name"] = display_name_map.get(hu, "")
+            rv["bound_display_name"] = display_name_map.get(bu, "")
+            rv["revoked_by_display_name"] = display_name_map.get(rb, "")
+            rv["host_registered"] = hu in registered_uris
+            rv["bound_registered"] = bu in registered_uris
+            rv["slot_label"] = _resolve_slot_label(hu, sn)
 
         try:
             clearing_data = self._relay.summarize_messages(limit=20, display_names=display_name_map)

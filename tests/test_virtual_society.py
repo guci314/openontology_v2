@@ -922,7 +922,9 @@ def test_society_macro_kpis_and_sanitized_clearing_flows(tmp_path: Path) -> None
         "payee_world_uri",
         "payer_display_name",
         "payee_display_name",
+        "interface_name",
         "operation",
+        "flow_kind",
         "status",
         "amount",
         "created_at",
@@ -932,6 +934,9 @@ def test_society_macro_kpis_and_sanitized_clearing_flows(tmp_path: Path) -> None
         assert set(f.keys()) == allowed_keys
         assert f["from_display_name"] in ("星海实体企业", "陈明远")
         assert f["to_display_name"] in ("星海实体企业", "陈明远")
+        assert f["flow_kind"] == ("clearing" if f["amount"] else "collaboration")
+    assert any(f["flow_kind"] == "collaboration" and not f["amount"] for f in flows)
+    assert any(f["flow_kind"] == "clearing" and f["amount"] for f in flows)
     # Pull clearing swaps payer/payee to to -> from while preserving original from/to
     pull_flow = next(f for f in flows if f["operation"] == "pull_debit")
     assert pull_flow["flow_direction"] == "pull"
@@ -945,3 +950,70 @@ def test_society_macro_kpis_and_sanitized_clearing_flows(tmp_path: Path) -> None
     # Non-monetary message has empty amount and empty flow_direction
     non_money = next(f for f in flows if f["operation"] == "ack_status")
     assert non_money["amount"] == "" and non_money["flow_direction"] == ""
+
+
+def test_society_overview_enriches_binding_and_revocation_labels(tmp_path: Path) -> None:
+    """DEF-002 ratchet: bindings & CRL revocations carry resolved display names, slot labels, and registration flags."""
+    from openontology.runtime.relay import SQLiteFederationRelay
+    from openontology.runtime.society import WorldSociety, _short_label
+    from openontology.world import WorldBinding, WorldRef
+
+    assert _short_label("Internal reviewer: 复核专员（门诊）", "FallbackRole") == "复核专员"
+    assert _short_label("店长：负责门店经营", "FallbackRole") == "店长"
+    assert _short_label("PlainEnglishRole", "FallbackRole") == "PlainEnglishRole"
+
+    soc = WorldSociety(tmp_path / "soc_labels")
+    relay = SQLiteFederationRelay(soc.relay_path)
+    relay.register_world(
+        WorldRef(world_uri="world://org_demo/site_alpha", display_name="星河体验店", kind="ontology"),
+        runtime_module="dummy",
+        db_path=str(tmp_path / "a.sqlite3"),
+        provides={
+            "category": "enterprise",
+            "instance_id": "site_alpha",
+            "roles": ["DeskClerkRole"],
+            "role_labels": {"DeskClerkRole": "前台接待岗"},
+        },
+    )
+    relay.register_world(
+        WorldRef(world_uri="world://person_demo/u_01", display_name="林晚", kind="pooled_ontology"),
+        runtime_module="dummy",
+        db_path=str(tmp_path / "p.sqlite3"),
+        provides={"public_profile": {"person_id": "U-01", "full_name": "林晚", "status": "active"}},
+    )
+    relay.upsert_binding(
+        WorldBinding(
+            binding_id="BND-LBL-1",
+            host_world_uri="world://org_demo/site_alpha",
+            slot_kind="role",
+            slot_name="DeskClerkRole",
+            bound_world_uri="world://person_demo/u_01",
+            bound_display_name="林晚",
+            status="active",
+        )
+    )
+    relay.revoke_in_crl(
+        revoker_world_uri="world://org_demo/site_alpha",
+        host_world_uri="world://org_demo/site_alpha",
+        bound_world_uri="world://person_demo/u_01",
+        slot_name="DeskClerkRole",
+        binding_id="BND-LBL-1",
+        reason="岗位调整",
+    )
+    ov = soc.overview(include_paths=False)
+    assert len(ov["bindings"]) == 1
+    b = ov["bindings"][0]
+    assert b["host_display_name"] == "星河体验店"
+    assert b["bound_display_name"] == "林晚"
+    assert b["slot_label"] == "前台接待岗"
+    assert b["host_registered"] is True and b["bound_registered"] is True
+
+    assert len(ov["revocations"]) == 1
+    rv = ov["revocations"][0]
+    assert rv["host_display_name"] == "星河体验店"
+    assert rv["bound_display_name"] == "林晚"
+    assert rv["revoked_by_display_name"] == "星河体验店"
+    assert rv["slot_label"] == "前台接待岗"
+    # Relay-only enterprise world also retains Chinese role label instead of falling back to raw role name
+    ent = next(e for e in ov["enterprises"] if e["instance_id"] == "site_alpha")
+    assert ent["roles"] == [{"name": "DeskClerkRole", "label": "前台接待岗"}]

@@ -7407,3 +7407,271 @@ test("M2 admin identity switch entry: hidden when disallowed, 1-click admin swit
   assert.ok(root.querySelector('[data-oo-bind-agent-toggle="1"]'), "+ 绑定外部智能体 button must appear immediately after switching to admin");
   assert.equal(root.querySelector('[data-oo-switch-admin-bindings="1"]'), null, "Switch-to-admin button must vanish once already admin");
 });
+
+test("DEF-001 ratchet: instantiate tab preserves selected ontology Chinese labels across filter changes and allows chip removal", async () => {
+  const { doc, root } = createFakeDoc();
+  const catalog = [
+    {
+      ontology_id: "workspace:alpha_suite",
+      name: "alpha_suite",
+      label: "甲乙协同总装平台",
+      source: "workspace",
+      layer: "workspace",
+      category: "enterprise",
+      description: "综合业务蓝图",
+      entity_count: 10,
+      role_count: 6,
+      has_runtime: true,
+    },
+    {
+      ontology_id: "workspace:beta_shop",
+      name: "beta_shop",
+      label: "乙类门店收银系统",
+      source: "workspace",
+      layer: "workspace",
+      category: "enterprise",
+      description: "门店收银与排班",
+      entity_count: 5,
+      role_count: 2,
+      has_runtime: true,
+    },
+  ];
+  const bridge = {
+    canSendMessage: () => false,
+    async callServerTool(req) {
+      if (req.name === "world_ops" && req.arguments.op === "list_ontology_registry") {
+        const q = String(req.arguments.query || "");
+        const filtered = q ? catalog.filter((e) => e.label.includes(q) || e.description.includes(q)) : catalog;
+        return wrapToolResult({ count: filtered.length, entries: filtered });
+      }
+      return wrapToolResult({ ok: true });
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [],
+      society: {
+        society_id: "default",
+        name: "默认虚拟社会",
+        individual_hosts: [],
+        individuals: [],
+        enterprises: [],
+        institutions: [],
+        bindings: [],
+        revocations: [],
+        counts: { individuals: 0, individual_hosts: 0, enterprises: 0, institutions: 0, active_bindings: 0 },
+      },
+    })
+  );
+
+  await root.querySelector('[data-oo-society-cta="instantiate"]').dispatch("click");
+  // Check the first ontology ("甲乙协同总装平台")
+  const cbs = root.querySelectorAll(".oo-soc-checkbox");
+  assert.equal(cbs.length, 2);
+  cbs[0].checked = true;
+  await cbs[0].dispatch("change");
+  assert.match(root.querySelector('[data-oo-selected-summary="1"]').textContent, /甲乙协同总装平台/);
+
+  // Now search so the selected ontology disappears from Step 1
+  const searchInp = root.querySelector('[data-oo-registry-search="1"]');
+  searchInp.value = "门店";
+  await searchInp.dispatch("input");
+  const searchBtn = Array.from(root.querySelectorAll("button")).find((b) => b.textContent.trim() === "搜索");
+  await searchBtn.dispatch("click");
+
+  // Step 1 shows only the filtered ontology, while Step 2 MUST still show the Chinese label (NOT workspace:alpha_suite!)
+  assert.equal(root.querySelectorAll(".oo-soc-checkbox").length, 1);
+  const selBar = root.querySelector('[data-oo-selected-summary="1"]');
+  assert.ok(selBar.textContent.includes("甲乙协同总装平台"), "Selected ontology Chinese label must persist after filtering");
+  assert.ok(!selBar.textContent.includes("workspace:alpha_suite"), "Raw ontology_id must NOT replace cached Chinese label");
+
+  // Step 2 instance name field carries the wide layout modifier class
+  const nameInp = root.querySelector('[data-oo-inst-display-name="1"]');
+  assert.ok(nameInp.parentNode.className.includes("oo-soc-field-wide"), "Display name field must use wide layout class");
+
+  // Removable chip unselects the off-filter ontology cleanly
+  const rmBtn = root.querySelector('[data-oo-selected-remove="workspace:alpha_suite"]');
+  assert.ok(rmBtn);
+  await rmBtn.dispatch("click");
+  assert.match(root.querySelector('[data-oo-selected-summary="1"]').textContent, /尚未勾选本体论/);
+});
+
+test("DEF-002 ratchet: world cards collapse long role lists, audit tab shows resolved names/slots, and non-monetary flows label event type", async () => {
+  const { doc, root } = createFakeDoc();
+  const bridge = {
+    canSendMessage: () => false,
+    async callServerTool() {
+      return wrapToolResult({
+        society: {
+          society_id: "default",
+          name: "默认虚拟社会",
+          individual_hosts: [],
+          individuals: [],
+          enterprises: [
+            {
+              instance_id: "big_corp",
+              display_name: "宏远集团",
+              ontology_name: "big_onto",
+              world_uri: "world://big_onto/big_corp",
+              roles: Array.from({ length: 12 }, (_, i) => ({ name: `R${i}`, label: `岗位${i + 1}` })),
+            },
+            {
+              instance_id: "small_shop",
+              display_name: "微光小店",
+              ontology_name: "small_onto",
+              world_uri: "world://small_onto/small_shop",
+              roles: [{ name: "Clerk", label: "店员" }],
+            },
+          ],
+          institutions: [],
+          bindings: [
+            {
+              binding_id: "BND-1",
+              direction: "inward",
+              host_world_uri: "world://small_onto/small_shop",
+              host_display_name: "微光小店",
+              host_registered: true,
+              bound_world_uri: "world://person_pool/p_1",
+              bound_display_name: "林晚",
+              bound_registered: true,
+              slot_name: "ClerkRole",
+              slot_label: "门店店员",
+              status: "active",
+            },
+          ],
+          revocations: [
+            {
+              revocation_id: "REV-1",
+              host_world_uri: "world://gone_onto/world_dead1234",
+              host_display_name: "",
+              host_registered: false,
+              bound_world_uri: "world://person_pool/p_1",
+              bound_display_name: "林晚",
+              bound_registered: true,
+              slot_name: "ClerkRole",
+              slot_label: "门店店员",
+              revoked_by: "world://gone_onto/world_dead1234",
+              revoked_by_display_name: "",
+              reason: "注销世界",
+              revoked_at: "2026-12-31T10:15:20+00:00",
+            },
+          ],
+          clearing_flows: [
+            {
+              message_id: "MSG-CLR",
+              flow_kind: "clearing",
+              from_world_uri: "world://big_onto/big_corp",
+              to_world_uri: "world://small_onto/small_shop",
+              payer_display_name: "宏远集团",
+              payee_display_name: "微光小店",
+              operation: "settle",
+              status: "delivered",
+              amount: "88.00",
+              updated_at: "2026-12-31T10:00:00+00:00",
+            },
+            {
+              message_id: "MSG-COL",
+              flow_kind: "collaboration",
+              from_world_uri: "world://small_onto/small_shop",
+              to_world_uri: "world://person_pool/citizens",
+              from_display_name: "微光小店",
+              to_display_name: "市民登记台",
+              interface_name: "DirectoryPort",
+              operation: "lookup_member",
+              status: "delivered",
+              amount: "",
+              updated_at: "2026-12-31T10:01:00+00:00",
+            },
+          ],
+          counts: { individuals: 0, individual_hosts: 0, enterprises: 2, institutions: 0, active_bindings: 1 },
+        },
+      });
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [],
+      society: {
+        society_id: "default",
+        name: "默认虚拟社会",
+        individual_hosts: [],
+        individuals: [],
+        enterprises: [
+          {
+            instance_id: "big_corp",
+            display_name: "宏远集团",
+            ontology_name: "big_onto",
+            world_uri: "world://big_onto/big_corp",
+            roles: Array.from({ length: 12 }, (_, i) => ({ name: `R${i}`, label: `岗位${i + 1}` })),
+          },
+          {
+            instance_id: "small_shop",
+            display_name: "微光小店",
+            ontology_name: "small_onto",
+            world_uri: "world://small_onto/small_shop",
+            roles: [{ name: "Clerk", label: "店员" }],
+          },
+        ],
+        institutions: [],
+        bindings: [],
+        revocations: [],
+        clearing_flows: [
+          {
+            message_id: "MSG-CLR",
+            flow_kind: "clearing",
+            payer_display_name: "宏远集团",
+            payee_display_name: "微光小店",
+            operation: "settle",
+            status: "delivered",
+            amount: "88.00",
+            updated_at: "2026-12-31T10:00:00+00:00",
+          },
+          {
+            message_id: "MSG-COL",
+            flow_kind: "collaboration",
+            from_display_name: "微光小店",
+            to_display_name: "市民登记台",
+            interface_name: "DirectoryPort",
+            operation: "lookup_member",
+            status: "delivered",
+            amount: "",
+            updated_at: "2026-12-31T10:01:00+00:00",
+          },
+        ],
+        counts: { individuals: 0, individual_hosts: 0, enterprises: 2, institutions: 0, active_bindings: 1 },
+      },
+    })
+  );
+
+  // 1. Long role list collapses behind <details>, short role list renders compactly
+  const bigCollapse = root.querySelector('[data-oo-roles-collapse="big_corp"]');
+  assert.ok(bigCollapse && bigCollapse.textContent.includes("岗位（共 12 个）") && bigCollapse.textContent.includes("展开全部"));
+  assert.equal(root.querySelector('[data-oo-roles-collapse="small_shop"]'), null);
+
+  // 2. Non-monetary collaboration flow distinguishes itself clearly from monetary clearing
+  const clrRow = root.querySelector('[data-oo-clearing-flow="MSG-CLR"]');
+  const colRow = root.querySelector('[data-oo-clearing-flow="MSG-COL"]');
+  assert.ok(clrRow.textContent.includes("资金清算") && clrRow.textContent.includes("¥88.00") && clrRow.textContent.includes("已清算"));
+  assert.ok(
+    colRow.textContent.includes("业务协同") &&
+      colRow.textContent.includes("事件类型：信息查询（非资金流水）") &&
+      colRow.textContent.includes("无金额 · 协同") &&
+      colRow.textContent.includes("已送达")
+  );
+
+  // 3. Audit tab renders resolved Chinese names & slot labels instead of raw world:// URIs / slot IDs
+  await root.querySelector('[data-oo-society-tab="audit"]').dispatch("click");
+  const auditTxt = root.textContent;
+  assert.ok(auditTxt.includes("林晚 → 微光小店"), "Binding must show resolved host display name");
+  assert.ok(auditTxt.includes("岗位：门店店员"), "Binding must show resolved slot label");
+  assert.ok(auditTxt.includes("林晚 ✕ 已注销主体（gone_onto · world_dead1234）（门店店员）"), "Deleted host must render readable label without raw world://");
+  assert.ok(auditTxt.includes("2026-12-31 10:15:20"), "Revocation timestamp must be human-formatted");
+  assert.ok(!auditTxt.includes("world://small_onto/small_shop"), "Raw active world URI must not leak in visible audit text");
+  assert.ok(!auditTxt.includes("ClerkRole"), "Raw slot name must not leak when Chinese slot label exists");
+});

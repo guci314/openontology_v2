@@ -811,7 +811,7 @@ class SQLiteFederationRelay:
 
             rows = conn.execute(
                 """
-                SELECT message_id, from_world_uri, to_world_uri, operation,
+                SELECT message_id, from_world_uri, to_world_uri, interface_name, operation,
                        payload_json, status, created_at, updated_at
                 FROM relay_messages
                 ORDER BY updated_at DESC, rowid DESC
@@ -857,7 +857,9 @@ class SQLiteFederationRelay:
                         "payee_world_uri": payee_u,
                         "payer_display_name": payer_disp,
                         "payee_display_name": payee_disp,
+                        "interface_name": str(r["interface_name"] or ""),
                         "operation": str(r["operation"] or ""),
+                        "flow_kind": "clearing" if amt is not None else "collaboration",
                         "status": st,
                         "amount": f"{amt.quantize(Decimal('0.01'))}" if amt is not None else "",
                         "created_at": str(r["created_at"] or ""),
