@@ -13,12 +13,15 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from examples.multi_perspective_qa.domain.multi_perspective_qa_domain import (
+    ArchitectureModule,
     BlindSpotAuditor,
     PerspectiveEvaluator,
+    PlatformFixEngineer,
     ReleaseCoordinator,
     ReleaseIntakeDesk,
     multi_perspective_qa,
@@ -51,6 +54,34 @@ class _DeterministicAuditorLLM:
         )
 
 
+class _HybridAuditorAdapter:
+    """元审计员双模适配器：若已绑定外部 A2A 智能体租约则自动经 A2A 唤醒，否则回退内置 RoleRunner。"""
+
+    def __init__(
+        self,
+        *,
+        a2a: A2ARolePushAdapter,
+        fallback: RoleRunner,
+        prefer_a2a: bool = True,
+    ) -> None:
+        self._a2a = a2a
+        self._fallback = fallback
+        self._prefer_a2a = bool(prefer_a2a)
+
+    def handle_work_item(self, runtime: OntologyRuntime, work_item: dict[str, Any]) -> Any:
+        if self._prefer_a2a and runtime.role_leases.active_a2a_leases_for_role(
+            str(work_item.get("to_target") or "BlindSpotAuditor")
+        ):
+            return self._a2a.handle_work_item(runtime, work_item)
+        return self._fallback.handle_work_item(runtime, work_item)
+
+    def handle_barrier_sealed(self, runtime: OntologyRuntime, barrier_event: dict[str, Any]) -> Any:
+        target_role = str(barrier_event.get("reply_role") or "BlindSpotAuditor")
+        if self._prefer_a2a and runtime.role_leases.active_a2a_leases_for_role(target_role):
+            return self._a2a.handle_barrier_sealed(runtime, barrier_event)
+        return self._fallback.handle_barrier_sealed(runtime, barrier_event)
+
+
 def build_runtime(
     *,
     db_url: str | None = None,
@@ -65,19 +96,26 @@ def build_runtime(
     a2a_transport: Callable[[str, dict[str, Any], dict[str, str]], dict[str, Any]] | None = None,
     auditor_llm: Any | None = None,
     auditor_supports_vision: bool = True,
+    seed_architecture_baseline: bool = True,
 ) -> OntologyRuntime:
     """装配多视角并发软件验收委员会运行态（支持零参调用与生产/沙盘持久化路径注入）。"""
     eff_db = db_url or "sqlite:///:memory:"
+    eff_inst = instance_id or os.environ.get("OO_INSTANCE_ID") or None
+    eff_world_uri = (
+        world_uri
+        or os.environ.get("OO_WORLD_URI")
+        or (f"world://multi_perspective_qa/{eff_inst}" if eff_inst else None)
+    )
     rt = OntologyRuntime(
         multi_perspective_qa,
         db_url=eff_db,
-        world_uri=world_uri or (f"world://multi_perspective_qa/{instance_id}" if instance_id else None),
+        world_uri=eff_world_uri,
         dispatch_mode=dispatch_mode,
         max_dispatch_workers=max_dispatch_workers,
     )
 
     if adapter_state_dir is not None:
-        att_root = Path(adapter_state_dir) / "attachments"
+        att_root = Path(adapter_state_dir) / ".attachments"
         att_root.mkdir(parents=True, exist_ok=True)
         rt.attach_attachment_store(AttachmentStore(att_root))
 
@@ -93,32 +131,39 @@ def build_runtime(
     rt.bind_human_role(ReleaseCoordinator)
 
     # 2. 五路独立评委岗：A2A 下行适配器（支持外部自治 Agent 租约入驻 + 人类工作台协同）
-    rt.bind(
-        PerspectiveEvaluator,
-        A2ARolePushAdapter(
-            transport=a2a_transport,
-            host_mcp_url=host_mcp_url,
-            sandbox_safe=False,
-        ),
+    eff_host_mcp_url = str(host_mcp_url or os.environ.get("OO_HOST_MCP_URL", "")).strip()
+    a2a_adapter = A2ARolePushAdapter(
+        transport=a2a_transport,
+        host_mcp_url=eff_host_mcp_url,
+        sandbox_safe=False,
     )
+    rt.bind(PerspectiveEvaluator, a2a_adapter)
 
-    # 3. 独立盲区质询官（Meta-Auditor）：接收汇合栅栏封口原子单次唤醒
+    # 3. 独立元审计员（盲区质询官）：已绑定外部 A2A 租约时自动唤醒外部 Antigravity 元审计员，否则回退内置 RoleRunner
     rt.bind(
         BlindSpotAuditor,
-        RoleRunner(
-            auditor_llm or _DeterministicAuditorLLM(),
-            supports_vision=auditor_supports_vision,
+        _HybridAuditorAdapter(
+            a2a=a2a_adapter,
+            fallback=RoleRunner(
+                auditor_llm or _DeterministicAuditorLLM(),
+                supports_vision=auditor_supports_vision,
+            ),
+            prefer_a2a=(auditor_llm is None),
         ),
     )
 
-    # 4. 对外验收受理服务台：绑定人工值守槽位并设默认人工接待（工作台可随时切换 AI 接待）
+    # 4. M2 平台底座修复工程师：A2A 下行适配器（收到修复派单自动唤醒 Antigravity M2 修复工程师）
+    rt.bind(PlatformFixEngineer, a2a_adapter)
+
+    # 5. 对外验收受理服务台：绑定人工值守槽位并设默认人工接待（工作台可随时切换 AI 接待）
     rt.bind_human_role(ReleaseIntakeDesk)
     set_counter_default_mode(rt, ReleaseIntakeDesk, "human")
 
     # 注册默认基础岗位账号（幂等），便于在 oo-run / 虚拟社会工作台开箱即用
     _default_actors = (
         ("coord:qa_lead", "质控总控官", "ReleaseCoordinator", {}),
-        ("auditor:meta", "独立盲区质询官", "BlindSpotAuditor", {}),
+        ("auditor:meta", "独立元审计员", "BlindSpotAuditor", {}),
+        ("fix:m2", "M2 底座修复工程师", "PlatformFixEngineer", {}),
         ("eval:biz", "业务视角评委", "PerspectiveEvaluator", {"perspective": "biz"}),
         ("eval:ux", "交互体验评委", "PerspectiveEvaluator", {"perspective": "ux"}),
         ("eval:authz", "权限合规评委", "PerspectiveEvaluator", {"perspective": "authz"}),
@@ -133,6 +178,11 @@ def build_runtime(
                 target_name=rname,
                 rls_tags=rtags,
             )
+
+    if seed_architecture_baseline:
+        coord = rt.osdk(Actor(actor_id="coord:qa_lead", role="ReleaseCoordinator"))
+        if not coord.objects(ArchitectureModule).all():
+            coord.actions.invoke("seed_platform_architecture_baseline")
 
     if relay_db_path is not None:
         from openontology.runtime import SQLiteFederationRelay

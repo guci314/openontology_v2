@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from openontology import (
     Actor,
@@ -38,7 +38,7 @@ from openontology import (
 
 multi_perspective_qa = Ontology(
     "multi_perspective_qa",
-    description="多视角并发软件验收委员会（五路背靠背黑盒评审 + 汇合栅栏 + 独立盲区质询官终审签字）",
+    description="多视角并发软件验收委员会（五路背靠背黑盒评审 + 汇合栅栏 + 独立元审计员终审 + M2 底座修复闭环）",
 )
 
 _DEFAULT_PERSPECTIVES = ("biz", "ux", "authz", "chaos", "arch")
@@ -59,6 +59,97 @@ class ProbeVerdictPayload(BaseModel):
     p1_count: int = Field(default=0, ge=0, description="本视角发现的 P1 严重缺陷数")
     evidence_summary: str = Field(min_length=1, description="物理复现与验证证据摘要")
     proof_screenshot: AttachmentRef | None = Field(default=None, description="关键实测截图凭证")
+
+
+class FixReceiptPayload(BaseModel):
+    """平台底座修复工程师提交的结构化修复与回归验证回执。"""
+
+    commit_sha: str = Field(min_length=1, description="修复提交版本号或补丁标识")
+    files_changed: str = Field(default="", description="主要改动文件摘要")
+    test_summary: str = Field(min_length=1, description="回归测试、双端打包与架构门禁验证结果")
+    repack_verified: bool = Field(default=True, description="是否已完成双端打包与界面硬预言机核验")
+    touched_modules: str = Field(default="", description="本次实际改动涉及的架构模块编号（逗号分隔）")
+    architecture_docs_reviewed: bool = Field(default=False, description="改代码前是否已核阅权威架构文档与模块红线")
+    modified_existing_assertions: bool = Field(default=False, description="是否修改或放宽了既有测试断言或安全白名单")
+    assertion_change_rationale: str = Field(default="", description="若修改了既有断言，必须说明具体断言及未削弱安全边界的依据")
+
+    @model_validator(mode="after")
+    def _require_assertion_change_rationale(self) -> "FixReceiptPayload":
+        if self.modified_existing_assertions and not str(self.assertion_change_rationale or "").strip():
+            raise ValueError("修改或放宽既有测试断言/安全白名单时，必须填写 assertion_change_rationale 书面依据")
+        return self
+
+
+@multi_perspective_qa.entity(kind="master")
+class ArchitectureModule(Entity):
+    """系统架构模块边界档案：轻量声明分层边界、管辖路径、禁用依赖与文档索引，避免把长篇设计文档塞进数据库。"""
+
+    __state_labels__ = {
+        "ACTIVE": "生效治理中",
+        "DEPRECATED": "已停用",
+    }
+    __transitions__ = {
+        "ACTIVE": ("DEPRECATED",),
+        "DEPRECATED": (),
+    }
+
+    module_id: str = field(primary_key=True, auto_generate=True, id_prefix="MOD-", description="架构模块编号")
+    module_name: str = field(description="架构模块中文名称")
+    layer: str = field(index=True, description="所属架构层级（M2_DSL/M2_RUNTIME/M2_MCP/M2_UI/M1_DOMAIN/M1_RUNTIME）")
+    owned_paths: str = field(description="管辖代码路径清单（逗号分隔）")
+    forbidden_deps: str = field(default="", description="禁止依赖的层级或目录")
+    line_ceiling: int = field(default=0, description="核心单文件防膨胀行数上限（0 表示无单独上限）")
+    doc_section: str = field(default="docs/architecture.md", description="权威架构文档索引章节")
+    requires_arch_review: bool = field(default=True, description="改动本模块是否必须经元审计员架构复核")
+    status: str = field(default="ACTIVE", index=True, description="模块治理状态")
+
+    @action(roles=("ReleaseCoordinator", "BlindSpotAuditor"), description="停用架构模块边界档案")
+    def deprecate(
+        self,
+        *,
+        reason: Annotated[str, field(description="停用说明")] = "架构重构已合并或下线",
+    ) -> None:
+        if self.status != "ACTIVE":
+            raise InvariantError(f"架构模块 {self.module_id} 当前状态 {self.status!r} 不可重复停用", code="ARCH_MODULE_INACTIVE")
+        if not str(reason or "").strip():
+            raise InvariantError("停用架构模块必须填写原因", code="EMPTY_DEPRECATE_REASON")
+        self.status = "DEPRECATED"
+
+
+@multi_perspective_qa.entity(kind="master")
+class ArchitectureInvariant(Entity):
+    """架构红线不变量档案：把不可妥协的架构约束与自动化门禁索引实体化，供修复派单自动注入与复核对照。"""
+
+    __state_labels__ = {
+        "ACTIVE": "生效中",
+        "SUPERSEDED": "已废止",
+    }
+    __transitions__ = {
+        "ACTIVE": ("SUPERSEDED",),
+        "SUPERSEDED": (),
+    }
+
+    invariant_id: str = field(primary_key=True, auto_generate=True, id_prefix="INV-", description="架构不变量编号")
+    module_id: Ref[ArchitectureModule] = field(description="所属架构模块")
+    title: str = field(description="架构红线标题")
+    rule_statement: str = field(description="不可违背的架构红线条款")
+    gate_test_ref: str = field(default="", description="对应自动化门禁测试索引")
+    severity: str = field(default="HARD", index=True, description="约束强度（HARD 硬红线 / ADVISORY 提醒）")
+    status: str = field(default="ACTIVE", index=True, description="红线生效状态")
+    superseded_reason: str = field(default="", description="废止说明")
+
+    @action(roles=("BlindSpotAuditor",), description="废止旧架构红线")
+    def supersede(
+        self,
+        *,
+        reason: Annotated[str, field(description="废止旧架构红线的书面依据")],
+    ) -> None:
+        if self.status != "ACTIVE":
+            raise InvariantError(f"架构红线 {self.invariant_id} 已处于 {self.status!r} 状态", code="ARCH_INVARIANT_INACTIVE")
+        if not str(reason or "").strip():
+            raise InvariantError("废止架构红线必须填写书面依据", code="EMPTY_SUPERSEDE_REASON")
+        self.status = "SUPERSEDED"
+        self.superseded_reason = str(reason).strip()
 
 
 @multi_perspective_qa.entity(kind="master")
@@ -218,6 +309,45 @@ class PerspectiveProbeWorkItem(WorkItem):
     perspective: str = field(default="", index=True, description="独立验收视角标识")
 
 
+@multi_perspective_qa.entity
+class RemediationWorkItem(WorkItem):
+    """平台底座缺陷修复派单：由验收总控调度岗向 M2 底座修复工程师下发并回收修复提交、架构边界声明与回归验证回执。"""
+
+    __tablename__ = "remediation_work_items"
+    __result_model__ = FixReceiptPayload
+
+    campaign_id: str = field(default="", index=True, description="关联验收战役编号")
+    target_id: str = field(default="", index=True, description="关联待验收版本编号")
+    defect_ids_csv: str = field(default="", description="待修复缺陷单编号清单")
+    fix_scope: str = field(default="m2_platform", description="修复责任分层（m2_platform / m1_business）")
+    affected_modules_csv: str = field(default="", description="涉及架构模块编号清单（逗号分隔）")
+    arch_review_status: str = field(
+        default="NOT_REQUIRED",
+        index=True,
+        description="架构合规复核状态（NOT_REQUIRED/PENDING/APPROVED/REJECTED）",
+    )
+    arch_review_note: str = field(default="", description="独立元审计员架构复核批注")
+
+
+def _remediation_requires_arch_review(tx: ReadContext, fix: RemediationWorkItem) -> bool:
+    """判定已办结修复工单是否触及核心架构模块或修改既有测试断言，需强制经元审计员架构复核。"""
+    if fix.arch_review_status in ("PENDING", "REJECTED"):
+        return True
+    module_ids: list[str] = [m.strip() for m in str(fix.affected_modules_csv or "").split(",") if m.strip()]
+    rp = fix.result_payload if isinstance(fix.result_payload, dict) else {}
+    if bool(rp.get("modified_existing_assertions")):
+        return True
+    for m in str(rp.get("touched_modules") or "").split(","):
+        clean = m.strip()
+        if clean and clean not in module_ids:
+            module_ids.append(clean)
+    for mid in module_ids:
+        mod = tx.get(ArchitectureModule, mid)
+        if mod is not None and mod.status == "ACTIVE" and bool(mod.requires_arch_review):
+            return True
+    return False
+
+
 @multi_perspective_qa.service
 class QaCommitteeService(Service):
     """多视角验收委员会对外公开查询与质量看板派生指标服务。"""
@@ -243,6 +373,11 @@ class QaCommitteeService(Service):
                     open_p0 += 1
                 elif d.severity == "P1":
                     open_p1 += 1
+        pending_arch = sum(
+            1
+            for fix in tx.query(RemediationWorkItem, target_id=target.target_id, status="COMPLETED")
+            if _remediation_requires_arch_review(tx, fix) and fix.arch_review_status != "APPROVED"
+        )
         return {
             "found": True,
             "target_id": target.target_id,
@@ -256,6 +391,7 @@ class QaCommitteeService(Service):
             "latest_verdict_summary": latest.verdict_summary if latest is not None else "",
             "open_p0_count": open_p0,
             "open_p1_count": open_p1,
+            "pending_arch_review_count": pending_arch,
         }
 
     @op(
@@ -271,6 +407,21 @@ class QaCommitteeService(Service):
             1
             for d in tx.query(DefectTicket, status="OPEN")
             if d.severity in ("P0", "P1")
+        )
+
+    @op(
+        readonly=True,
+        kpi=True,
+        kpi_unit="单",
+        kpi_entity=RemediationWorkItem,
+        roles=("ReleaseCoordinator", "BlindSpotAuditor"),
+        description="待架构复核修复工单",
+    )
+    def kpi_pending_arch_reviews(self, tx: ReadContext) -> int:
+        return sum(
+            1
+            for fix in tx.query(RemediationWorkItem, status="COMPLETED")
+            if _remediation_requires_arch_review(tx, fix) and fix.arch_review_status != "APPROVED"
         )
 
     @op(
@@ -448,13 +599,407 @@ def log_defect_ticket(
     return did
 
 
+_VALID_ARCH_LAYERS = frozenset({"M2_DSL", "M2_RUNTIME", "M2_MCP", "M2_UI", "M1_DOMAIN", "M1_RUNTIME"})
+
+_DEFAULT_PLATFORM_MODULES: tuple[dict[str, Any], ...] = (
+    {
+        "module_id": "MOD-DSL",
+        "module_name": "元模型与纯领域语言内核",
+        "layer": "M2_DSL",
+        "owned_paths": "openontology/dsl.py,openontology/world.py,openontology/errors.py,openontology/dsl_mermaid.py",
+        "forbidden_deps": "openontology.runtime,openontology.mcp,openontology.serve,sqlalchemy,examples",
+        "line_ceiling": 4200,
+        "doc_section": "docs/architecture.md#2-m2-分形同构元模型",
+        "requires_arch_review": True,
+    },
+    {
+        "module_id": "MOD-RUNTIME",
+        "module_name": "运行态引擎、权限与汇合栅栏内核",
+        "layer": "M2_RUNTIME",
+        "owned_paths": "openontology/runtime/engine.py,openontology/runtime/osdk.py,openontology/runtime/security.py,openontology/runtime/work_barriers.py",
+        "forbidden_deps": "openontology.mcp,openontology.serve,examples",
+        "line_ceiling": 2600,
+        "doc_section": "docs/architecture.md#4-两层工程全景设计时-vs-运行时",
+        "requires_arch_review": True,
+    },
+    {
+        "module_id": "MOD-RELAY",
+        "module_name": "联邦中继与清算脱敏网关",
+        "layer": "M2_RUNTIME",
+        "owned_paths": "openontology/runtime/relay.py,openontology/runtime/bindings.py",
+        "forbidden_deps": "openontology.mcp,examples",
+        "line_ceiling": 0,
+        "doc_section": "docs/architecture.md#3-虚拟社会标准母体库与联邦制度层",
+        "requires_arch_review": True,
+    },
+    {
+        "module_id": "MOD-SOCIETY",
+        "module_name": "虚拟社会宿主与注册表编排",
+        "layer": "M2_RUNTIME",
+        "owned_paths": "openontology/runtime/society.py,openontology/runtime/inter_world_chat.py",
+        "forbidden_deps": "openontology.mcp,examples",
+        "line_ceiling": 0,
+        "doc_section": "docs/architecture.md#3-虚拟社会标准母体库与联邦制度层",
+        "requires_arch_review": True,
+    },
+    {
+        "module_id": "MOD-MCP",
+        "module_name": "MCP 协议栈与四卡片编译器",
+        "layer": "M2_MCP",
+        "owned_paths": "openontology/mcp/_m0_worker.py,openontology/mcp/cards.py,openontology/mcp/_workbench_dashboard.py,openontology/serve.py",
+        "forbidden_deps": "examples,qa",
+        "line_ceiling": 3100,
+        "doc_section": "docs/architecture.md#42-双端同源工作台与运行态执行器",
+        "requires_arch_review": True,
+    },
+    {
+        "module_id": "MOD-UI",
+        "module_name": "双端同源工作台界面（Antigravity × DSH）",
+        "layer": "M2_UI",
+        "owned_paths": "plugins/antigravity-openontology/ui/src/,openontology/mcp/assets/m0_cards_app.html,plugins/dsh-openontology-m0/lib/client.js",
+        "forbidden_deps": "examples",
+        "line_ceiling": 3300,
+        "doc_section": "docs/architecture.md#42-双端同源工作台与运行态执行器",
+        "requires_arch_review": False,
+    },
+)
+
+_DEFAULT_PLATFORM_INVARIANTS: tuple[dict[str, Any], ...] = (
+    {
+        "invariant_id": "INV-G1-PIM-PURITY",
+        "module_id": "MOD-DSL",
+        "title": "纯领域模型零数据库与网络 IO",
+        "rule_statement": "核心元模型与所有业务蓝图严禁引入 sqlalchemy、sqlite3、网络客户端或 openontology.runtime。",
+        "gate_test_ref": "tests/test_architecture_boundaries.py::test_gate1_auto_discovered_m1_and_dsl_pim_purity",
+        "severity": "HARD",
+    },
+    {
+        "invariant_id": "INV-G2-LAYER-DAG",
+        "module_id": "MOD-RUNTIME",
+        "title": "单向分层依赖矩阵（DAG）",
+        "rule_statement": "严格遵守 errors -> dsl -> runtime -> serve/mcp 单向依赖，严禁跨包导入下划线私有模块或引用 examples/。",
+        "gate_test_ref": "tests/test_architecture_boundaries.py::test_gate2_package_layer_dependency_dag",
+        "severity": "HARD",
+    },
+    {
+        "invariant_id": "INV-G3-ZERO-INDUSTRY-LEAK",
+        "module_id": "MOD-MCP",
+        "title": "M2 平台底座零行业词汇硬编码",
+        "rule_statement": "openontology/ 与前端 ui/src/ 必须 100% 领域无关，严禁出现任何具体行业实体名、字段特判或厂商标识。",
+        "gate_test_ref": "tests/test_architecture_boundaries.py::test_gate3_dynamic_m1_industry_vocabulary_reverse_scan",
+        "severity": "HARD",
+    },
+    {
+        "invariant_id": "INV-G5-LINE-CEILINGS",
+        "module_id": "MOD-RUNTIME",
+        "title": "核心文件防膨胀上限",
+        "rule_statement": "dsl.py<=4200、engine.py<=2600、_m0_worker.py<=3100、renderer.js<=3300，接近上限须拆出纯净子模块。",
+        "gate_test_ref": "tests/test_architecture_boundaries.py::test_gate5_core_anti_bloat_line_ceilings",
+        "severity": "HARD",
+    },
+    {
+        "invariant_id": "INV-L0-PRIVACY-SANITATION",
+        "module_id": "MOD-RELAY",
+        "title": "虚拟社会宏观视图零私有载荷泄露",
+        "rule_statement": "summarize_messages 与 WorldSociety.overview 严禁读取单体世界私有业务表或返回 payload_json 原始载荷，禁止静默放宽隐私白名单。",
+        "gate_test_ref": "tests/test_virtual_society.py::test_society_macro_kpis_and_sanitized_clearing_flows",
+        "severity": "HARD",
+    },
+    {
+        "invariant_id": "INV-SOC-CRL-ZERO-WINDOW",
+        "module_id": "MOD-SOCIETY",
+        "title": "跨世界撤权零窗口期与权限隔离",
+        "rule_statement": "自然人/企业解绑或注销后经权威吊销表即时阻断；production 锁定模式下严禁暴露管理员切换入口或越权目录。",
+        "gate_test_ref": "tests/test_virtual_society.py::test_delete_society_world_crl_revocation_handle_block_reinstantiate_and_security",
+        "severity": "HARD",
+    },
+    {
+        "invariant_id": "INV-UI-DUAL-BUNDLE-PARITY",
+        "module_id": "MOD-UI",
+        "title": "双端构建产物同步与视觉硬预言机",
+        "rule_statement": "凡修改 ui/src/ 必须同步重打包 Antigravity m0_cards_app.html 与 DSH client.js 并同步本机 DSH Profile，通过双端前端单测与 Chromium UI 硬预言机。",
+        "gate_test_ref": "scripts/verify_m2_ui_oracles.py",
+        "severity": "HARD",
+    },
+)
+
+
+@multi_perspective_qa.action(roles=("ReleaseCoordinator", "BlindSpotAuditor"), description="登记架构模块边界档案")
+def register_architecture_module(
+    tx: TxContext,
+    *,
+    module_name: Annotated[str, field(description="架构模块中文名称")],
+    layer: Annotated[str, field(description="所属架构层级（M2_DSL/M2_RUNTIME/M2_MCP/M2_UI/M1_DOMAIN/M1_RUNTIME）")],
+    owned_paths: Annotated[str, field(description="管辖代码路径清单（逗号分隔）")],
+    forbidden_deps: Annotated[str, field(description="禁止依赖的层级或目录")] = "",
+    line_ceiling: Annotated[int, field(description="核心单文件行数上限（0 表示无单独上限）")] = 0,
+    doc_section: Annotated[str, field(description="权威架构文档索引章节")] = "docs/architecture.md",
+    requires_arch_review: Annotated[bool, field(description="改动本模块是否强制触发架构复核")] = True,
+    module_id: Annotated[str, field(description="架构模块编号（留空自动生成）")] = "",
+) -> str:
+    clean_name = str(module_name or "").strip()
+    clean_layer = str(layer or "").strip().upper()
+    clean_paths = str(owned_paths or "").strip()
+    if not clean_name:
+        raise InvariantError("架构模块名称不能为空", code="EMPTY_MODULE_NAME")
+    if clean_layer not in _VALID_ARCH_LAYERS:
+        raise InvariantError(f"无效的架构层级 {layer!r}（仅允许 {sorted(_VALID_ARCH_LAYERS)}）", code="INVALID_ARCH_LAYER")
+    if not clean_paths:
+        raise InvariantError("管辖代码路径清单不能为空", code="EMPTY_OWNED_PATHS")
+    if int(line_ceiling) < 0:
+        raise InvariantError("单文件行数上限不能为负数", code="INVALID_LINE_CEILING")
+    mid = str(module_id or "").strip() or tx.next_id(ArchitectureModule, prefix="MOD-")
+    tx.add(
+        ArchitectureModule(
+            module_id=mid,
+            module_name=clean_name,
+            layer=clean_layer,
+            owned_paths=clean_paths,
+            forbidden_deps=str(forbidden_deps or "").strip(),
+            line_ceiling=int(line_ceiling),
+            doc_section=str(doc_section or "docs/architecture.md").strip(),
+            requires_arch_review=bool(requires_arch_review),
+            status="ACTIVE",
+        )
+    )
+    return mid
+
+
+@multi_perspective_qa.action(roles=("ReleaseCoordinator", "BlindSpotAuditor"), description="登记架构红线不变量")
+def register_architecture_invariant(
+    tx: TxContext,
+    *,
+    module_id: Annotated[str, field(description="所属架构模块编号")],
+    title: Annotated[str, field(description="架构红线标题")],
+    rule_statement: Annotated[str, field(description="不可违背的架构红线条款")],
+    gate_test_ref: Annotated[str, field(description="对应自动化门禁测试索引")] = "",
+    severity: Annotated[str, field(description="约束强度（HARD 硬红线 / ADVISORY 提醒）")] = "HARD",
+    invariant_id: Annotated[str, field(description="架构不变量编号（留空自动生成）")] = "",
+) -> str:
+    mod = tx.require(ArchitectureModule, module_id)
+    if mod.status != "ACTIVE":
+        raise InvariantError(f"架构模块 {mod.module_id} 已停用，不可挂载新红线", code="ARCH_MODULE_INACTIVE")
+    if not str(title or "").strip():
+        raise InvariantError("架构红线标题不能为空", code="EMPTY_INVARIANT_TITLE")
+    if not str(rule_statement or "").strip():
+        raise InvariantError("架构红线条款不能为空", code="EMPTY_INVARIANT_RULE")
+    sev = str(severity or "HARD").strip().upper()
+    if sev not in ("HARD", "ADVISORY"):
+        raise InvariantError(f"无效红线强度 {severity!r}（仅允许 HARD / ADVISORY）", code="INVALID_INVARIANT_SEVERITY")
+    iid = str(invariant_id or "").strip() or tx.next_id(ArchitectureInvariant, prefix="INV-")
+    tx.add(
+        ArchitectureInvariant(
+            invariant_id=iid,
+            module_id=mod.module_id,
+            title=str(title).strip(),
+            rule_statement=str(rule_statement).strip(),
+            gate_test_ref=str(gate_test_ref or "").strip(),
+            severity=sev,
+            status="ACTIVE",
+        )
+    )
+    return iid
+
+
+@multi_perspective_qa.action(roles=("ReleaseCoordinator",), description="初始化平台默认架构治理基线")
+def seed_platform_architecture_baseline(tx: TxContext) -> dict[str, int]:
+    """幂等初始化 OpenOntology M2 平台默认架构模块与核心红线档案。"""
+    added_modules = 0
+    added_invariants = 0
+    for m in _DEFAULT_PLATFORM_MODULES:
+        if tx.get(ArchitectureModule, m["module_id"]) is None:
+            tx.add(ArchitectureModule(**m, status="ACTIVE"))
+            added_modules += 1
+    for inv in _DEFAULT_PLATFORM_INVARIANTS:
+        if tx.get(ArchitectureInvariant, inv["invariant_id"]) is None:
+            tx.add(ArchitectureInvariant(**inv, status="ACTIVE"))
+            added_invariants += 1
+    return {"added_modules": added_modules, "added_invariants": added_invariants}
+
+
+@multi_perspective_qa.action(roles=("BlindSpotAuditor",), description="核准修复工单架构合规性")
+def approve_remediation_architecture(
+    tx: TxContext,
+    *,
+    item_id: Annotated[str, field(description="修复工单编号")],
+    note: Annotated[str, field(description="架构合规审查结论与核准说明")],
+) -> None:
+    fix = tx.require(RemediationWorkItem, item_id)
+    if fix.status != "COMPLETED":
+        raise InvariantError(f"修复工单 {fix.item_id} 尚未办结（当前状态：{fix.status}），不可提前核准架构审查", code="REMEDIATION_NOT_COMPLETED")
+    if fix.arch_review_status == "APPROVED":
+        raise InvariantError(f"修复工单 {fix.item_id} 已通过架构复核，无需重复核准", code="ARCH_REVIEW_ALREADY_APPROVED")
+    if not str(note or "").strip():
+        raise InvariantError("核准架构合规性必须填写明确审查结论", code="EMPTY_ARCH_REVIEW_NOTE")
+    fix.arch_review_status = "APPROVED"
+    fix.arch_review_note = str(note).strip()
+
+
+@multi_perspective_qa.action(roles=("BlindSpotAuditor",), description="驳回修复工单架构变更")
+def reject_remediation_architecture(
+    tx: TxContext,
+    *,
+    item_id: Annotated[str, field(description="修复工单编号")],
+    reason: Annotated[str, field(description="架构越界或断言削弱驳回原因")],
+) -> None:
+    fix = tx.require(RemediationWorkItem, item_id)
+    if fix.status != "COMPLETED":
+        raise InvariantError(f"修复工单 {fix.item_id} 尚未办结（当前状态：{fix.status}），不可驳回架构审查", code="REMEDIATION_NOT_COMPLETED")
+    if not str(reason or "").strip():
+        raise InvariantError("驳回修复工单架构变更必须写明违规红线与整改要求", code="EMPTY_ARCH_REVIEW_REASON")
+    fix.arch_review_status = "REJECTED"
+    fix.arch_review_note = str(reason).strip()
+
+
+@multi_perspective_qa.action(roles=("ReleaseCoordinator",), description="派发底座缺陷修复工单")
+def dispatch_remediation_order(
+    tx: TxContext,
+    *,
+    campaign_id: Annotated[str, field(description="关联验收战役编号")],
+    defect_ids_csv: Annotated[str, field(description="指定待修复缺陷编号（逗号分隔，留空自动汇总本战役全部待修复缺陷）")] = "",
+    summary: Annotated[str, field(description="修复指令与整改说明（留空自动生成）")] = "",
+    deadline_minutes: Annotated[int, field(description="修复工单截止时长（分钟）")] = 60,
+    fix_scope: Annotated[str, field(description="修复责任分层（m2_platform / m1_business）")] = "m2_platform",
+    affected_modules_csv: Annotated[str, field(description="指定涉及架构模块编号（逗号分隔，留空自动注入当前生效架构基线）")] = "",
+) -> str:
+    camp = tx.require(AcceptanceCampaign, campaign_id)
+    target = tx.require(ReleaseTarget, camp.target_id)
+    if deadline_minutes < 1 or deadline_minutes > 1440:
+        raise InvariantError("修复工单截止时长必须在 1 到 1440 分钟之间", code="INVALID_DEADLINE")
+    clean_scope = str(fix_scope or "m2_platform").strip().lower() or "m2_platform"
+    if clean_scope not in ("m2_platform", "m1_business"):
+        raise InvariantError("修复责任分层仅允许 m2_platform 或 m1_business", code="INVALID_FIX_SCOPE")
+
+    open_defects = tx.query(DefectTicket, campaign_id=camp.campaign_id, status="OPEN")
+    requested = [d.strip() for d in str(defect_ids_csv or "").split(",") if d.strip()]
+    if requested:
+        by_id = {d.defect_id: d for d in open_defects}
+        selected = [by_id[did] for did in requested if did in by_id]
+        if len(selected) != len(requested):
+            missing = [did for did in requested if did not in by_id]
+            raise InvariantError(f"指定缺陷不存在或已关闭：{missing}", code="DEFECT_NOT_OPEN")
+    else:
+        selected = list(open_defects)
+
+    if not selected:
+        raise InvariantError(f"战役 {camp.campaign_id} 当前无可派发的待修复缺陷单", code="NO_OPEN_DEFECTS_TO_FIX")
+
+    req_mod_ids = [m.strip() for m in str(affected_modules_csv or "").split(",") if m.strip()]
+    selected_modules: list[ArchitectureModule] = []
+    explicit_module_gate = False
+    if req_mod_ids:
+        for mid in req_mod_ids:
+            mod = tx.get(ArchitectureModule, mid)
+            if mod is None or mod.status != "ACTIVE":
+                raise InvariantError(f"指定架构模块 {mid!r} 不存在或已停用", code="ARCH_MODULE_NOT_ACTIVE")
+            selected_modules.append(mod)
+        explicit_module_gate = any(bool(m.requires_arch_review) for m in selected_modules)
+    else:
+        all_active = tx.query(ArchitectureModule, status="ACTIVE")
+        if clean_scope == "m2_platform":
+            m2_mods = [m for m in all_active if str(m.layer or "").startswith("M2_")]
+            selected_modules = m2_mods or list(all_active)
+        else:
+            m1_mods = [m for m in all_active if str(m.layer or "").startswith("M1_")]
+            selected_modules = m1_mods or list(all_active)
+
+    selected_mod_ids = {m.module_id for m in selected_modules}
+    active_invariants = [
+        inv
+        for inv in tx.query(ArchitectureInvariant, status="ACTIVE")
+        if inv.module_id in selected_mod_ids
+    ]
+    doc_sections = list(dict.fromkeys(["docs/architecture.md", *[m.doc_section for m in selected_modules if m.doc_section]]))
+    architecture_context = {
+        "selection_mode": "explicit_modules" if req_mod_ids else "baseline_reference",
+        "required_docs": doc_sections,
+        "modules": [
+            {
+                "module_id": m.module_id,
+                "module_name": m.module_name,
+                "layer": m.layer,
+                "owned_paths": m.owned_paths,
+                "forbidden_deps": m.forbidden_deps,
+                "line_ceiling": m.line_ceiling,
+                "doc_section": m.doc_section,
+                "requires_arch_review": bool(m.requires_arch_review),
+            }
+            for m in selected_modules
+        ],
+        "invariants": [
+            {
+                "invariant_id": inv.invariant_id,
+                "module_id": inv.module_id,
+                "title": inv.title,
+                "rule_statement": inv.rule_statement,
+                "gate_test_ref": inv.gate_test_ref,
+                "severity": inv.severity,
+            }
+            for inv in active_invariants
+        ],
+    }
+
+    fid = tx.next_id(RemediationWorkItem, prefix="FIX-")
+    defect_ids = [d.defect_id for d in selected]
+    eff_summary = (
+        str(summary or "").strip()
+        or f"修复 {target.project_name}（{camp.campaign_id}）的 {len(selected)} 项实测缺陷：{','.join(defect_ids)}"
+    )
+    tx.add(
+        RemediationWorkItem(
+            item_id=fid,
+            from_role="ReleaseCoordinator",
+            reply_role="ReleaseCoordinator",
+            to_target="PlatformFixEngineer",
+            operation="execute_m2_remediation",
+            summary=eff_summary,
+            payload={
+                "fix_id": fid,
+                "campaign_id": camp.campaign_id,
+                "target_id": target.target_id,
+                "project_name": target.project_name,
+                "commit_sha": target.commit_sha,
+                "entry_url": target.entry_url,
+                "fix_scope": clean_scope,
+                "defect_ids": defect_ids,
+                "affected_modules": req_mod_ids,
+                "architecture_context": architecture_context,
+                "defects": [
+                    {
+                        "defect_id": d.defect_id,
+                        "perspective": d.perspective,
+                        "severity": d.severity,
+                        "title": d.title,
+                        "repro_evidence": d.repro_evidence,
+                        "screenshot": d.screenshot.model_dump(mode="json") if d.screenshot is not None else None,
+                    }
+                    for d in selected
+                ],
+            },
+            deadline_at=tx.now + timedelta(minutes=int(deadline_minutes)),
+            campaign_id=camp.campaign_id,
+            target_id=target.target_id,
+            defect_ids_csv=",".join(defect_ids),
+            fix_scope=clean_scope,
+            affected_modules_csv=",".join(req_mod_ids),
+            arch_review_status="PENDING" if explicit_module_gate else "NOT_REQUIRED",
+        )
+    )
+    return fid
+
+
 @multi_perspective_qa.role
 class ReleaseCoordinator(Role):
-    """验收总控调度岗：登记待验收版本、发起五路并发验收、推进缺陷修复复测与轮次收敛。"""
+    """验收总控调度岗：维护架构治理基线、登记待验收版本、发起五路并发验收、派发底座修复并推进复测收敛。"""
 
     allowed_actions = (
         "register_release_target",
         "launch_acceptance_round",
+        "dispatch_remediation_order",
+        "register_architecture_module",
+        "register_architecture_invariant",
+        "seed_platform_architecture_baseline",
+        "ArchitectureModule.deprecate",
         "ReleaseTarget.halt",
         "DefectTicket.mark_verified",
         "WorkItemGroup.cancel",
@@ -463,8 +1008,8 @@ class ReleaseCoordinator(Role):
 
     @sop(trigger="新版本提测或上一轮被否决退回补洞完成修复后")
     def coordinate_rounds(self) -> str:
-        """先核对版本档案与历史阻断缺陷是否已全部复测关闭，再发起新一轮五路并发验收；若达到最大轮次仍未收敛则及时中止上报。"""
-        return "核对历史缺陷关闭状态并发起多视角并发验收"
+        """先核对架构治理基线、版本档案与历史阻断缺陷是否已全部复测关闭；派发底座修复工单时尽量标注涉及的架构模块，完成后待架构复核无阻塞再发起新一轮五路并发验收。"""
+        return "核对架构基线与历史缺陷关闭状态、派发修复或发起多视角并发验收"
 
 
 @multi_perspective_qa.role
@@ -494,19 +1039,52 @@ class PerspectiveEvaluator(Role):
 
 @multi_perspective_qa.role
 class BlindSpotAuditor(Role):
-    """独立只读盲区质询官（Meta-Auditor）：五路汇合栅栏封口后单次唤醒，汇总全视角证据与截图并签发唯一生效终审裁决。"""
+    """独立只读元审计员（盲区质询官）：汇总全视角证据与架构边界复核，签发唯一生效终审裁决。"""
 
     allowed_actions = (
         "AcceptanceCampaign.sign_off",
         "AcceptanceCampaign.veto_backfill",
         "DefectTicket.waive_non_blocker",
+        "register_architecture_module",
+        "register_architecture_invariant",
+        "ArchitectureModule.deprecate",
+        "ArchitectureInvariant.supersede",
+        "approve_remediation_architecture",
+        "reject_remediation_architecture",
     )
     rls_unscoped = True
 
     @sop(trigger="汇合栅栏全部五路回执收齐并触发终审唤醒时")
     def audit_and_verdict(self) -> str:
-        """逐一核对五路回执、交叉审阅所有缺陷单与现场截图（必要时调用看图工具查验）；存在任何未闭环 P0/P1 或证据不足时必须否决退回补洞（VETO_BACKFILL），仅当五路全通过且零阻断缺陷时方可签发终审放行（SIGN_OFF）。"""
-        return "汇总全视角证据并签发 SIGN_OFF 或 VETO_BACKFILL"
+        """逐一核对五路回执、交叉审阅所有缺陷单、现场截图与本版本所有已办结修复工单；凡触及核心架构模块或修改/放宽既有测试断言（modified_existing_assertions=true）的修复工单，必须先对照架构红线核验并显式执行核准或驳回架构复核，确认零架构腐化与零阻断缺陷后方可签发 SIGN_OFF。"""
+        return "汇总全视角证据、完成修复工单架构复核并签发 SIGN_OFF 或 VETO_BACKFILL"
+
+
+@multi_perspective_qa.role
+class PlatformFixEngineer(Role):
+    """M2 平台底座修复工程师：依据架构边界与红线基线完成通用底座根因修复、双端重打包并如实回传架构声明与验证回执。"""
+
+    allowed_actions = (
+        "WorkItem.start",
+        "WorkItem.release",
+        "WorkItem.complete",
+        "WorkItem.reject",
+        "RemediationWorkItem.start",
+        "RemediationWorkItem.release",
+        "RemediationWorkItem.complete",
+        "RemediationWorkItem.reject",
+    )
+    rls_unscoped = True
+
+    @sop(trigger="收到底座缺陷修复派单时")
+    def fix_and_verify(self) -> str:
+        """先认领修复工单，必读派单注入的系统架构边界、生效红线与权威架构文档（docs/architecture.md），严格遵守 M1×M2 隔离与零行业硬编码完成通用根因修复、回归单测与双端重打包；严禁静默修改或放宽既有测试断言/安全白名单，如确需调整必须在回执中如实声明 modified_existing_assertions=true 并附完整依据，触发元审计员架构复核。"""
+        return "核阅架构边界与红线后完成通用底座修复并如实提交架构声明回执"
+
+    @objective(goal="零行业硬编码与全门禁通过")
+    def m2_purity(self) -> str:
+        """严禁在平台底座写死具体行业/实体特判，每次修复都必须附带可复现的回归单测与门禁验证摘要。"""
+        return "通用化根因修复且双端回归全绿"
 
 
 @multi_perspective_qa.role(public=True)
@@ -572,3 +1150,15 @@ def inv_no_waived_blockers(tx: ReadContext) -> None:
                 f"阻断缺陷 {defect.defect_id}（{defect.severity}）禁止豁免",
                 code="BLOCKER_WAIVE_FORBIDDEN",
             )
+
+
+@multi_perspective_qa.invariant(code="REMEDIATION_ARCH_REVIEW_REQUIRED_BEFORE_SIGNOFF")
+def inv_remediation_arch_review_required_before_signoff(tx: ReadContext) -> None:
+    """红线 4：凡触及核心架构模块或修改既有测试断言的修复工单，未经元审计员显式架构核准前严禁签发 SIGN_OFF。"""
+    for camp in tx.query(AcceptanceCampaign, status="SIGNED_OFF"):
+        for fix in tx.query(RemediationWorkItem, target_id=camp.target_id, status="COMPLETED"):
+            if _remediation_requires_arch_review(tx, fix) and fix.arch_review_status != "APPROVED":
+                raise InvariantError(
+                    f"修复工单 {fix.item_id} 涉及核心架构模块或修改了既有测试断言，尚未通过独立元审计员架构复核（当前状态：{fix.arch_review_status}），严禁签发 SIGN_OFF",
+                    code="PENDING_ARCH_REVIEW",
+                )
