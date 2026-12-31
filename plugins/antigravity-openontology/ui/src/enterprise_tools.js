@@ -351,6 +351,41 @@ export function mountTableExportImportBar(ctx, hostEl, card, { requeryTable }) {
     const pickedNameSpan = el("span", "oo-att-hint", "未选择文件");
     filePickerWrap.append(pickFileBtn, pickedNameSpan, fileInp);
 
+    const tplBtn = el("button", "oo-btn oo-btn-xs", "📄 下载导入模板");
+    tplBtn.type = "button";
+    tplBtn.setAttribute("data-oo-import-template", entityName);
+    tplBtn.addEventListener("click", async () => {
+      try {
+        const rawRes = await bridge.callServerTool({
+          name: "world_ops",
+          arguments: {
+            session_id: sid,
+            op: "import_template",
+            action: actSel.value,
+          },
+        });
+        const parsed = extractToolPayload(rawRes);
+        if (!parsed || parsed.ok === false || !parsed.data || !parsed.data.content_base64) {
+          resultBox.textContent = "";
+          resultBox.appendChild(el("div", "oo-item oo-item-err", (parsed && parsed.message) || "下载导入模板失败"));
+          return;
+        }
+        const d = parsed.data;
+        _triggerBrowserDownload(documentRef, d.filename, d.mime_type, d.content_base64);
+        const cols = Array.isArray(d.columns) ? d.columns : [];
+        const reqCols = cols.filter((c) => c && c.required).map((c) => c.label);
+        const autoCols = cols.filter((c) => c && c.auto_generated).map((c) => c.label);
+        const tipParts = [`已下载标准导入模板：${d.filename}`];
+        if (reqCols.length > 0) tipParts.push(`必填列：${reqCols.join("、")}`);
+        if (autoCols.length > 0) tipParts.push(`自动编号列（留空自动顺延）：${autoCols.join("、")}`);
+        resultBox.textContent = "";
+        resultBox.appendChild(el("div", "oo-kv", tipParts.join("；")));
+      } catch (err) {
+        resultBox.textContent = "";
+        resultBox.appendChild(el("div", "oo-item oo-item-err", `下载导入模板失败：${err && err.message ? err.message : err}`));
+      }
+    });
+
     const previewBtn = el("button", "oo-btn oo-btn-primary oo-btn-xs", "1. 预演校验");
     previewBtn.type = "button";
     previewBtn.setAttribute("data-oo-import-preview", entityName);
@@ -361,6 +396,11 @@ export function mountTableExportImportBar(ctx, hostEl, card, { requeryTable }) {
     commitBtn.setAttribute("data-oo-import-commit", entityName);
 
     const resultBox = el("div", "oo-import-result");
+    const tipLine = el(
+      "div",
+      "oo-att-hint",
+      "提示：支持直接上传本页导出的中文表头表格或下载标准模板；自动发号列留空即可顺延编号，校验未通过时整批回滚零脏账。"
+    );
 
     fileInp.addEventListener("change", async () => {
       const f = fileInp.files && fileInp.files[0];
@@ -432,8 +472,8 @@ export function mountTableExportImportBar(ctx, hostEl, card, { requeryTable }) {
     previewBtn.addEventListener("click", () => runImport(true));
     commitBtn.addEventListener("click", () => runImport(false));
     if (createOps.length > 1) ctrlRow.appendChild(actSel);
-    ctrlRow.append(filePickerWrap, previewBtn, commitBtn);
-    importDrawer.append(head, ctrlRow, resultBox);
+    ctrlRow.append(tplBtn, filePickerWrap, previewBtn, commitBtn);
+    importDrawer.append(head, tipLine, ctrlRow, resultBox);
 
     impBtn.addEventListener("click", () => {
       importDrawer.style.display = importDrawer.style.display === "none" ? "" : "none";

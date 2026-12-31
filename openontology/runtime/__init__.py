@@ -120,6 +120,7 @@ from .society import (
 )
 from .sync_rules import SyncContext, SyncRule
 from .tabular import (
+    build_import_template_csv,
     export_entity_tabular,
     export_rows_to_csv_bytes,
     export_rows_to_xlsx_bytes,
@@ -190,6 +191,7 @@ __all__ = [
     "sanitize_filename",
     "sniff_verified_mime",
     "render_entity_print_html",
+    "build_import_template_csv",
     "export_entity_tabular",
     "export_rows_to_csv_bytes",
     "export_rows_to_xlsx_bytes",

@@ -313,6 +313,7 @@ class WorldOpsParams(BaseModel):
         "counter_set_mode",
         "export_tabular",
         "import_tabular",
+        "import_template",
         "upload_attachment",
         "get_attachment",
         "render_print_doc",
@@ -463,8 +464,10 @@ class M0SessionManager:
         switcher_mode: str | None = None,
         max_live_workers: int | None = None,
         worker_env: Mapping[str, str] | None = None,
+        allow_multi_user_sessions: bool = False,
     ) -> None:
         self.allow_admin = allow_admin
+        self.allow_multi_user_sessions = bool(allow_multi_user_sessions)
         self.locked_actor = dict(locked_actor) if locked_actor is not None else load_locked_actor_from_env()
         self.timeout_seconds = float(timeout_seconds)
         self._worker_env: dict[str, str] = {str(k): str(v) for k, v in (worker_env or {}).items()}
@@ -1072,7 +1075,12 @@ class M0SessionManager:
                 return self._get_session(sid)
         return None
 
-    def open_session(self, params: OpenSessionParams) -> dict[str, Any]:
+    def open_session(
+        self,
+        params: OpenSessionParams,
+        *,
+        worker_allow_admin: bool | None = None,
+    ) -> dict[str, Any]:
         # Allow lazy identity activation from UI directory without exposing host paths on the wire
         if not params.runtime_module:
             ref_sid = params.peer_session_id or params.sandbox_peer_session_id
@@ -1292,6 +1300,9 @@ class M0SessionManager:
                 return out
 
         session_id = f"m0_{uuid.uuid4().hex[:12]}"
+        eff_worker_allow_admin = (
+            self.allow_admin if worker_allow_admin is None else bool(self.allow_admin and worker_allow_admin)
+        )
         init_cfg = {
             "session_id": session_id,
             "runtime_module": rt_module,
@@ -1311,7 +1322,7 @@ class M0SessionManager:
             "actor_id": resolved["actor_id"],
             "rls_tags": resolved["rls_tags"],
             "unmasked": resolved["unmasked"],
-            "allow_admin": self.allow_admin,
+            "allow_admin": eff_worker_allow_admin,
             "emit_cards": params.emit_cards,
         }
         if params.instance_id:
@@ -1404,8 +1415,13 @@ class M0SessionManager:
         else:
             self._last_agent_focus_sid = session_id
             self._last_agent_focus_seq = rec.focus_seq
-        # Hard-bind first session in production mode even when OO_M0_LOCKED_ACTOR was not explicitly configured
-        if self.switcher_mode == "production" and self.locked_actor is None and self._production_bound_lock is None:
+        # Hard-bind first session in single-user production mode even when OO_M0_LOCKED_ACTOR was not explicitly configured
+        if (
+            self.switcher_mode == "production"
+            and not self.allow_multi_user_sessions
+            and self.locked_actor is None
+            and self._production_bound_lock is None
+        ):
             self._production_bound_lock = {
                 "runtime_module": rt_module,
                 "role": init_cfg["role"],
@@ -2283,6 +2299,26 @@ class M0SessionManager:
             payload["handler_mode"] = handler_mode
         return self._rpc(pair[0], pair[1], "world_ops", payload)
 
+    def dispatch_pending_outbox(self, *, limit: int = 200) -> list[dict[str, Any]]:
+        """Sweep pending/failed/expired-lease outbox rows using an active live worker (non-blocking)."""
+        with self._mgr_lock:
+            candidates = [
+                r
+                for r in self._sessions.values()
+                if r.init_cfg.get("mode", "live") == "live" and r.proc.poll() is None
+            ]
+        for rec in candidates:
+            if not rec.io_lock.acquire(blocking=False):
+                continue
+            try:
+                res = self._rpc(rec.proc, rec.read_buf, "dispatch_pending_outbox", {"limit": int(limit)})
+                return list(res.get("dispatched") or [])
+            except Exception:
+                return []
+            finally:
+                rec.io_lock.release()
+        return []
+
     def close_session(self, session_id: str) -> dict[str, Any]:
         rec = self._sessions.pop(session_id, None)
         ev = self._evicted.pop(session_id, None)
@@ -2344,6 +2380,7 @@ def create_m0_mcp_server(
     switcher_mode: str | None = None,
     max_live_workers: int | None = None,
     worker_env: Mapping[str, str] | None = None,
+    allow_multi_user_sessions: bool = False,
 ) -> MCPServer:
     """Create the headless M0 (OSDK) MCP server with per-session worker isolation & MCP Apps UI."""
     mgr = M0SessionManager(
@@ -2356,6 +2393,7 @@ def create_m0_mcp_server(
         switcher_mode=switcher_mode,
         max_live_workers=max_live_workers,
         worker_env=worker_env,
+        allow_multi_user_sessions=allow_multi_user_sessions,
     )
     srv = MCPServer("openontology-m0-mcp")
     # Attach manager reference for explicit deterministic cleanup in tests
@@ -2548,6 +2586,17 @@ def create_m0_mcp_server(
             raise ValueError(f"world_ops op={op!r} requires 'session_id'")
         if op == "reset_sandbox":
             return mgr.reset_sandbox_session(session_id, ui_initiated=ui_initiated)
+        if op in ("reload", "close"):
+            try:
+                _caller_rec = mgr._get_session(session_id)
+                _caller_surf = str(_caller_rec.init_cfg.get("surface") or "role")
+            except Exception:
+                _caller_surf = "role"
+            if _caller_surf in ("public", "mailbox"):
+                raise PermissionDeniedError(
+                    f"world_ops op={op!r} is forbidden from surface={_caller_surf!r}",
+                    code="SURFACE_PRIVILEGE_FORBIDDEN",
+                )
         if op == "reload":
             return mgr.reload_session(session_id)
         if op == "close":

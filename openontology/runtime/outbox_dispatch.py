@@ -65,7 +65,7 @@ def dispatch_service_outbox(
         rt.outbox_log.append(entry)
         return entry
 
-    with rt.engine.begin() as conn:
+    def _claim_outbox(conn: Any) -> tuple[dict[str, Any] | None, int, dict[str, str]]:
         row = conn.execute(
             select(rt._outbox_tbl).where(rt._outbox_tbl.c.call_id == call_id)
         ).mappings().first()
@@ -83,20 +83,25 @@ def dispatch_service_outbox(
         if row is None or (row["status"] in ("ACKNOWLEDGED", "COMPLETED", "DEAD_LETTER")) or (
             row["status"] == "DISPATCHED" and not lease_expired
         ):
-            return {
-                "call_id": call_id,
-                "target": target,
-                "operation": operation,
-                "status": str(row["status"]) if row else "MISSING",
-            }
-        if not rls_tags and row.get("rls_tags_json"):
+            return (
+                {
+                    "call_id": call_id,
+                    "target": target,
+                    "operation": operation,
+                    "status": str(row["status"]) if row else "MISSING",
+                },
+                0,
+                rls_tags,
+            )
+        eff_rls = dict(rls_tags)
+        if not eff_rls and row.get("rls_tags_json"):
             try:
                 loaded_rls = json.loads(str(row["rls_tags_json"]))
                 if isinstance(loaded_rls, dict):
-                    rls_tags = {str(k): str(v) for k, v in loaded_rls.items()}
+                    eff_rls = {str(k): str(v) for k, v in loaded_rls.items()}
             except Exception:
                 pass
-        attempts = int(row.get("attempts") or 0) + 1
+        next_attempts = int(row.get("attempts") or 0) + 1
         lease_until = ts + timedelta(seconds=300)
         allowed_from = ("PENDING", "FAILED", "DISPATCHED") if lease_expired else ("PENDING", "FAILED")
         upd_res = conn.execute(
@@ -105,21 +110,32 @@ def dispatch_service_outbox(
                 rt._outbox_tbl.c.call_id == call_id,
                 rt._outbox_tbl.c.status.in_(allowed_from),
             )
-            .values(status="DISPATCHED", attempts=attempts, lease_until=lease_until, updated_at=ts)
+            .values(status="DISPATCHED", attempts=next_attempts, lease_until=lease_until, updated_at=ts)
         )
         if (upd_res.rowcount or 0) != 1:
-            return {
-                "call_id": call_id,
-                "target": target,
-                "operation": operation,
-                "status": "ALREADY_CLAIMED",
-            }
+            return (
+                {
+                    "call_id": call_id,
+                    "target": target,
+                    "operation": operation,
+                    "status": "ALREADY_CLAIMED",
+                },
+                0,
+                eff_rls,
+            )
+        return None, next_attempts, eff_rls
+
+    short_circuit, attempts, rls_tags = rt._run_write_tx(_claim_outbox)
+    if short_circuit is not None:
+        return short_circuit
 
     by_ent, all_masked = collect_masked_fields(rt.ontology)
     sens_vals = collect_sensitive_values(params, all_masked) | rt._collect_stored_masked_values()
-    try:
-        from .adapters import SandboxAdapterGuard
+    from .adapters import SandboxAdapterGuard
 
+    # Isolate external side-effect call from local DB ACK commit so transient SQLite lock contention
+    # NEVER marks an already-succeeded external call as FAILED!
+    try:
         if isinstance(adapter, SandboxAdapterGuard):
             raw_out = adapter.invoke_sync(
                 operation,
@@ -133,51 +149,13 @@ def dispatch_service_outbox(
             )
         else:
             raw_out = adapter.invoke_sync(operation, params, idempotency_key=call_id)
-        serialized = _json_safe(raw_out)
-        res_payload = serialized if isinstance(serialized, dict) else {"value": serialized}
-        with rt.engine.begin() as conn:
-            conn.execute(
-                rt._outbox_tbl.update()
-                .where(rt._outbox_tbl.c.call_id == call_id)
-                .values(
-                    status="ACKNOWLEDGED",
-                    result_json=json.dumps(res_payload, ensure_ascii=False),
-                    error_code=None,
-                    error_message=None,
-                    lease_until=None,
-                    updated_at=rt.clock.now,
-                )
-            )
-        on_sync_outbox_acknowledged(
-            rt,
-            ob_rec,
-            raw_out,
-            is_sandbox_intercepted=isinstance(adapter, SandboxAdapterGuard),
-        )
-        entry = {
-            "call_id": call_id,
-            "run_id": run_id,
-            "target": target,
-            "operation": operation,
-            "status": "ACKNOWLEDGED",
-            "attempts": attempts,
-            "result": redact_masked_data(
-                serialized,
-                masked_keys=all_masked,
-                by_entity=by_ent,
-                sensitive_values=sens_vals,
-                match_sensitive_tokens=True,
-            ),
-            "timestamp": rt.clock.now.isoformat(),
-        }
-        rt.outbox_log.append(entry)
-        return entry
     except Exception as exc:
         err_code = str(getattr(exc, "code", type(exc).__name__))
         safe_err = sanitize_error_message(str(exc), sensitive_values=sens_vals)
         is_dead = attempts >= max_retries
         new_status = "DEAD_LETTER" if is_dead else "FAILED"
-        with rt.engine.begin() as conn:
+
+        def _commit_failure(conn: Any) -> None:
             conn.execute(
                 rt._outbox_tbl.update()
                 .where(rt._outbox_tbl.c.call_id == call_id)
@@ -189,7 +167,9 @@ def dispatch_service_outbox(
                     updated_at=rt.clock.now,
                 )
             )
-        on_sync_outbox_failed(rt, ob_rec, new_status=new_status, safe_error=safe_err)
+            on_sync_outbox_failed(rt, ob_rec, new_status=new_status, safe_error=safe_err, conn=conn)
+
+        rt._run_write_tx(_commit_failure, max_retries=12)
         entry = {
             "call_id": call_id,
             "run_id": run_id,
@@ -232,6 +212,50 @@ def dispatch_service_outbox(
             )
             entry["dead_letter_work_item_id"] = alert_snap["item_id"]
         return entry
+
+    serialized = _json_safe(raw_out)
+    res_payload = serialized if isinstance(serialized, dict) else {"value": serialized}
+
+    def _commit_ack(conn: Any) -> None:
+        conn.execute(
+            rt._outbox_tbl.update()
+            .where(rt._outbox_tbl.c.call_id == call_id)
+            .values(
+                status="ACKNOWLEDGED",
+                result_json=json.dumps(res_payload, ensure_ascii=False),
+                error_code=None,
+                error_message=None,
+                lease_until=None,
+                updated_at=rt.clock.now,
+            )
+        )
+        on_sync_outbox_acknowledged(
+            rt,
+            ob_rec,
+            raw_out,
+            is_sandbox_intercepted=isinstance(adapter, SandboxAdapterGuard),
+            conn=conn,
+        )
+
+    rt._run_write_tx(_commit_ack, max_retries=12)
+    entry = {
+        "call_id": call_id,
+        "run_id": run_id,
+        "target": target,
+        "operation": operation,
+        "status": "ACKNOWLEDGED",
+        "attempts": attempts,
+        "result": redact_masked_data(
+            serialized,
+            masked_keys=all_masked,
+            by_entity=by_ent,
+            sensitive_values=sens_vals,
+            match_sensitive_tokens=True,
+        ),
+        "timestamp": rt.clock.now.isoformat(),
+    }
+    rt.outbox_log.append(entry)
+    return entry
 
 
 def outbox_records(
@@ -319,7 +343,7 @@ def requeue_outbox(
     """Requeue a ``DEAD_LETTER``, ``FAILED``, or stale ``DISPATCHED`` outbox command back to ``PENDING``."""
     if actor is not None:
         rt._enforce_registered_actor(actor)
-    with rt.engine.begin() as conn:
+    def _apply_requeue(conn: Any) -> tuple[dict[str, Any], int]:
         row = conn.execute(
             select(rt._outbox_tbl).where(rt._outbox_tbl.c.call_id == str(call_id))
         ).mappings().first()
@@ -348,7 +372,7 @@ def requeue_outbox(
         conn.execute(
             rt._outbox_tbl.update().where(rt._outbox_tbl.c.call_id == str(call_id)).values(**updates)
         )
-        rec = {
+        rec_out = {
             "call_id": row["call_id"],
             "target": row["target"],
             "operation": row["operation"],
@@ -361,10 +385,13 @@ def requeue_outbox(
             "source_entity_id": row.get("source_entity_id"),
             "sync_rule_id": row.get("sync_rule_id"),
         }
-        on_sync_outbox_requeued(rt, conn, rec)
+        on_sync_outbox_requeued(rt, conn, rec_out)
+        return rec_out, int(row.get("attempts") or 0)
+
+    rec, prev_attempts = rt._run_write_tx(_apply_requeue)
     if dispatch:
         return rt._dispatch_service_outbox(rec)
-    return {"call_id": str(call_id), "status": "PENDING", "attempts": 0 if reset_attempts else int(row.get("attempts") or 0)}
+    return {"call_id": str(call_id), "status": "PENDING", "attempts": 0 if reset_attempts else prev_attempts}
 
 
 def dispatch_pending_outbox(

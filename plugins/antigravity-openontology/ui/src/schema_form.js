@@ -115,7 +115,18 @@ export function buildSchemaFormWithCtx(
     const isMaskedField = Boolean(fschema && fschema["x-oo-masked"]);
     const rawInitCandidate = fname in init ? init[fname] : fschema.default;
     const maskedRedactedInit = isMaskedField && rawInitCandidate === "***";
-    const rawInit = maskedRedactedInit ? "" : rawInitCandidate;
+    const draftCtx = state && state._lastSubmittedFormDraft;
+    const restoredMaskedDraft =
+      maskedRedactedInit &&
+      draftCtx &&
+      draftCtx.sessionId === (sessionId || state.activeSessionId) &&
+      draftCtx.action === targetName &&
+      draftCtx.params &&
+      Object.prototype.hasOwnProperty.call(draftCtx.params, fname) &&
+      draftCtx.params[fname] !== "***"
+        ? draftCtx.params[fname]
+        : "";
+    const rawInit = maskedRedactedInit ? restoredMaskedDraft : rawInitCandidate;
 
     if (isAttachmentField && typeof renderAttachmentInput === "function") {
       fieldBox.className = "oo-field oo-field-wide";

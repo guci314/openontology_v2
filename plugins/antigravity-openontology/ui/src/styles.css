@@ -2040,8 +2040,29 @@ select.oo-input {
   .oo-table.oo-table-entity td {
     padding: 6px 7px;
   }
-  .oo-table.oo-table-entity td {
+  .oo-table.oo-table-entity td:not(.oo-wb-act-cell) {
     max-width: 195px;
+  }
+  .oo-table.oo-table-entity td.oo-wb-act-cell {
+    max-width: none;
+    overflow: visible;
+    width: 1%;
+    white-space: nowrap;
+  }
+  .oo-table.oo-table-entity th:first-child,
+  .oo-table.oo-table-entity td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    white-space: nowrap;
+    border-right: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.22));
+    box-shadow: 4px 0 8px -4px rgba(15, 23, 42, 0.12);
+  }
+  .oo-table.oo-table-entity th:first-child {
+    background: var(--color-background-secondary, #f6f8fa);
+  }
+  .oo-table.oo-table-entity td:first-child {
+    background: var(--color-background-primary, #ffffff);
   }
   .oo-table.oo-table-entity td.oo-cell-wrap {
     min-width: 96px;
@@ -2100,6 +2121,13 @@ select.oo-input {
 .oo-table td.oo-wb-act-cell {
   white-space: nowrap;
   width: 1%;
+  max-width: none;
+  overflow: visible;
+}
+
+.oo-wb-queue-table .oo-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .oo-ref-link {
@@ -2173,10 +2201,13 @@ select.oo-input {
     min-width: 100%;
   }
   .oo-table th.oo-wb-act-col,
-  .oo-table td.oo-wb-act-cell {
+  .oo-table td.oo-wb-act-cell,
+  .oo-table.oo-table-entity th:first-child,
+  .oo-table.oo-table-entity td:first-child {
     position: static;
     box-shadow: none;
     border-left: none;
+    border-right: none;
   }
   .oo-wb-layout {
     grid-template-columns: minmax(0, 1fr);

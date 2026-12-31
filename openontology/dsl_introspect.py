@@ -238,13 +238,6 @@ def extract_action_semantics(
             transitions.append((ename, from_st, to_st))
         else:
             updates.append((ename, guarded))
-        return {
-            "creates": creates,
-            "requires": requires,
-            "state_requires": state_requires,
-            "transitions": transitions,
-            "updates": updates,
-        }
 
     try:
         src = textwrap.dedent(inspect.getsource(fn))
@@ -325,23 +318,34 @@ def extract_action_semantics(
 
     guarded_by_var: dict[str, list[str]] = {}
     assigned_by_var: dict[str, list[str]] = {}
+    def _iter_guard_compares(test_node: ast.AST) -> list[ast.Compare]:
+        if isinstance(test_node, ast.Compare):
+            return [test_node]
+        if isinstance(test_node, ast.BoolOp) and isinstance(test_node.op, ast.Or):
+            comps: list[ast.Compare] = []
+            for v in test_node.values:
+                if isinstance(v, ast.Compare):
+                    comps.append(v)
+            return comps
+        return []
+
     for node in ast.walk(tree):
-        if isinstance(node, ast.If) and isinstance(node.test, ast.Compare):
-            if any(isinstance(st, ast.Raise) for st in node.body):
-                left = node.test.left
+        if isinstance(node, ast.If) and any(isinstance(st, ast.Raise) for st in node.body):
+            for cmp_node in _iter_guard_compares(node.test):
+                left = cmp_node.left
                 if (
                     isinstance(left, ast.Attribute)
                     and isinstance(left.value, ast.Name)
                     and left.value.id in var_types
-                    and len(node.test.ops) == 1
-                    and len(node.test.comparators) == 1
+                    and len(cmp_node.ops) == 1
+                    and len(cmp_node.comparators) == 1
                 ):
                     vname = left.value.id
                     ename = var_types[vname]
                     ecls_v = non_wi_entities.get(ename)
                     if ecls_v is not None and left.attr == ecls_v.__oo_status_field__:
-                        op_node = node.test.ops[0]
-                        comp = node.test.comparators[0]
+                        op_node = cmp_node.ops[0]
+                        comp = cmp_node.comparators[0]
                         vals: list[str] = []
                         if isinstance(op_node, ast.NotEq):
                             sv = resolve_ast_str(comp, fn_globals)

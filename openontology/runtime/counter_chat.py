@@ -248,8 +248,14 @@ class CounterChatManager:
                 code="COUNTER_STAFF_FORBIDDEN",
             )
         req_rls = {str(k): str(v) for k, v in dict(target_rls_tags or {}).items() if v is not None and str(v) != ""}
-        if req_rls and by_actor.role != "admin" and not self.runtime._is_rls_unscoped(by_actor):
-            if not rls_scope_matches(by_actor, req_rls):
+        is_unscoped = by_actor.role == "admin" or self.runtime._is_rls_unscoped(by_actor)
+        if not is_unscoped:
+            if not req_rls and by_actor.rls_tags:
+                raise PermissionDeniedError(
+                    "当前岗位受限于特定区域或组织数据范围，无权查看、回复或接管全局无界对外接待会话",
+                    code="COUNTER_RLS_FORBIDDEN",
+                )
+            if req_rls and not rls_scope_matches(by_actor, req_rls):
                 raise PermissionDeniedError(
                     "跨主体数据范围不匹配，无权查看或回复他人所属的对外对话线程",
                     code="COUNTER_RLS_FORBIDDEN",
@@ -308,11 +314,20 @@ class CounterChatManager:
     ) -> dict[str, Any]:
         if handler_mode not in ("ai", "human"):
             raise ValueError(f"Unsupported handler_mode: {handler_mode!r}")
-        eff_rls = dict(target_rls_tags) if target_rls_tags is not None else dict(by_actor.rls_tags)
-        self._assert_staff_authorized(public_role, by_actor, eff_rls)
+        if thread_id:
+            target_th = self.get_thread(str(thread_id))
+            if target_th is None:
+                raise NotFoundError(f"未找到对话线程 {thread_id!r}", code="COUNTER_THREAD_NOT_FOUND")
+            eff_rls = dict(target_th.target_rls_tags)
+            self._assert_staff_authorized(target_th.public_role, by_actor, eff_rls)
+            public_role = target_th.public_role
+        else:
+            eff_rls = dict(target_rls_tags) if target_rls_tags is not None else dict(by_actor.rls_tags)
+            self._assert_staff_authorized(public_role, by_actor, eff_rls)
         skey = f"{public_role}|{_canon_rls(eff_rls)}"
         now = _utc_now()
-        with self.runtime.engine.begin() as conn:
+
+        def _apply_mode(conn: Any) -> None:
             existing = conn.execute(
                 select(self._settings_tbl).where(self._settings_tbl.c.setting_key == skey)
             ).mappings().first()
@@ -349,6 +364,8 @@ class CounterChatManager:
                     )
                     .values(handler_mode=handler_mode, updated_at=now)
                 )
+
+        self.runtime._run_write_tx(_apply_mode)
         out: dict[str, Any] = {"public_role": public_role, "handler_mode": handler_mode, "rls_tags": eff_rls}
         if thread_id:
             updated_th = self.get_thread(str(thread_id))
@@ -960,8 +977,11 @@ class CounterChatManager:
         visible_threads: list[dict[str, Any]] = []
         for r in rows:
             th = self._row_to_thread(r)
-            if th.target_rls_tags and not is_unscoped and not rls_scope_matches(by_actor, th.target_rls_tags):
-                continue
+            if not is_unscoped:
+                if not th.target_rls_tags and by_actor.rls_tags:
+                    continue
+                if th.target_rls_tags and not rls_scope_matches(by_actor, th.target_rls_tags):
+                    continue
             visible_threads.append(
                 {
                     **th.model_dump(mode="json"),

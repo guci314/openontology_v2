@@ -6615,3 +6615,463 @@ test("P2/P3 polish ratchets: RLS value Chinese label, hidden locked RLS facet, C
   await new Promise((r) => setTimeout(r, 0));
   assert.match(root.textContent, /费用报销单.*3/, "Sidebar entity badge must sync immediately to 3 after atomic batch import");
 });
+
+test("Swarm #196 Bugs 6 & 7: Mailbox AttachmentRef upload widget + zero raw JSON in receipts/history/dashboard", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const uploadedRef = {
+    attachment_id: "ATT-DRV-01",
+    filename: "driver_box.png",
+    content_type: "image/png",
+    size_bytes: 2048,
+    sha256: "deadbeef1234567890",
+  };
+  const bridge = {
+    canSendMessage: () => true,
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "world_ops" && req.arguments?.op === "upload_attachment") {
+        return wrapToolResult({ attachment: uploadedRef });
+      }
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+
+  // 1. Bug 6: Mailbox receipt form renders file upload widget for AttachmentRef and submits AttachmentRef object
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_id: "mb-att-1",
+        card_type: "mailbox",
+        title: "外勤终端收件箱",
+        ontology: "dispatch_demo",
+        session_id: "s-mb-1",
+        mode: "live",
+        actor: { actor_id: "drv:w1", role: "FieldTerminal", display_name: "王师傅" },
+        payload: {
+          inbox: {
+            items: [
+              {
+                item_id: "WI-001",
+                status: "IN_PROGRESS",
+                from_role: "Dispatcher",
+                claimed_by: "drv:w1",
+                claimed_by_label: "王师傅",
+                summary: "请上传合规照片",
+                result_schema: {
+                  type: "object",
+                  properties: {
+                    plate_no: { type: "string", description: "车牌号" },
+                    photo: {
+                      anyOf: [{ $ref: "#/$defs/AttachmentRef" }, { type: "null" }],
+                      description: "发车合规照片",
+                      "x-oo-attachment": true,
+                      format: "oo-attachment",
+                    },
+                  },
+                  required: ["plate_no", "photo"],
+                },
+                actions: [
+                  {
+                    id: "complete_WI-001",
+                    label: "提交处理回执",
+                    style: "primary",
+                    execution: { tool: "work_items", params: { session_id: "s-mb-1", op: "complete", item_id: "WI-001" } },
+                  },
+                ],
+              },
+            ],
+          },
+          history: {
+            items: [
+              {
+                item_id: "WI-000",
+                status: "COMPLETED",
+                from_role: "Dispatcher",
+                summary: "历史已办任务",
+                result_payload: { plate_no: "沪A88888", photo: uploadedRef },
+                result_field_labels: { plate_no: "车牌号", photo: "发车合规照片" },
+              },
+            ],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+
+  // History tab must render AttachmentRef chip instead of raw sha256 JSON!
+  assert.doesNotMatch(root.textContent, /deadbeef1234567890/);
+  assert.doesNotMatch(root.textContent, /"attachment_id"/);
+  assert.match(root.textContent, /driver_box\.png/);
+
+  // Open receipt form on active task -> must render file upload input (NOT plain text input!)
+  const openBtn = Array.from(root.querySelectorAll("button")).find((b) => b.textContent.includes("提交处理回执"));
+  assert.ok(openBtn);
+  await openBtn.dispatch("click");
+  const attWrap = root.querySelector('[data-oo-attachment-input="photo"]');
+  assert.ok(attWrap, "Mailbox receipt form must render AttachmentRef upload widget");
+  const fileInp = root.querySelector('[data-oo-att-file="photo"]');
+  assert.ok(fileInp && fileInp.type === "file", "Expected input[type=file] inside mailbox receipt form");
+
+  // Fill plate_no and upload file via mock FileReader/arrayBuffer
+  const plateInp = root.querySelector('[data-oo-result-field="plate_no"]');
+  plateInp.value = "沪A12345";
+  fileInp.files = [
+    {
+      name: "driver_box.png",
+      type: "image/png",
+      text: async () => "PNG-MOCK",
+    },
+  ];
+  await fileInp.dispatch("change");
+  await new Promise((r) => setTimeout(r, 0));
+
+  const form = root.querySelector("form");
+  assert.ok(form);
+  await form.dispatch("submit");
+  await new Promise((r) => setTimeout(r, 0));
+
+  const wiCall = calls.find((c) => c.name === "work_items" && c.arguments?.op === "complete");
+  assert.ok(wiCall, "Expected work_items(op=complete) submission");
+  assert.equal(wiCall.arguments.result_payload.plate_no, "沪A12345");
+  assert.equal(wiCall.arguments.result_payload.photo.attachment_id, "ATT-DRV-01");
+  assert.equal(wiCall.arguments.result_payload.photo.filename, "driver_box.png");
+
+  // 2. Bug 7: Detail page green receipt banner renders clickable chip with ZERO raw JSON
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_id: "ent-det-att-1",
+        card_type: "entity",
+        title: "冷链运单 · CC-001",
+        ontology: "dispatch_demo",
+        session_id: "s-role-1",
+        mode: "live",
+        actor: { actor_id: "disp:1", role: "Dispatcher", display_name: "周明" },
+        payload: {
+          view: "detail",
+          entity_type: "Shipment",
+          primary_key_field: "sid",
+          fields: [{ name: "sid", label: "运单号", value: "CC-001" }],
+          work_item_receipts: [
+            {
+              item_id: "WI-001",
+              status: "COMPLETED",
+              claimed_by_label: "王师傅",
+              fields: [
+                { key: "plate_no", label: "车牌号", value: "沪A12345" },
+                { key: "photo", label: "发车合规照片", value: uploadedRef },
+              ],
+            },
+          ],
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.doesNotMatch(root.textContent, /deadbeef1234567890/);
+  assert.doesNotMatch(root.textContent, /"attachment_id"/);
+  assert.ok(root.querySelector('[data-oo-attachment-id="ATT-DRV-01"]'), "Receipt callout must render clickable attachment chip");
+});
+
+test("Swarm #200 Bugs 10C, 11 & 12: Import template button, service params actor_labels, and prod staff queue button", async () => {
+  const { doc, root } = createFakeDoc();
+  const calls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      calls.push(req);
+      if (req.name === "world_ops" && req.arguments?.op === "import_template") {
+        return wrapToolResult({
+          action: "create_shipment",
+          filename: "create_shipment_导入模板.csv",
+          mime_type: "text/csv; charset=utf-8",
+          content_base64: Buffer.from("\ufeff运单号,委托医药客户,协议运费(元)\r\n", "utf8").toString("base64"),
+          columns: [
+            { name: "shipment_id", label: "运单号", required: false, auto_generated: true },
+            { name: "client_code", label: "委托医药客户", required: true, auto_generated: false },
+            { name: "freight_fee", label: "协议运费(元)", required: true, auto_generated: false },
+          ],
+        });
+      }
+      if (req.name === "world_ops" && req.arguments?.op === "counter_list_threads") {
+        return wrapToolResult({ threads: [], managed_public_roles: [{ role: "Desk", label: "客户柜台", waiting_count: 1 }] });
+      }
+      return wrapToolResult({ ok: true });
+    },
+  };
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.setHostOptions({ hideSessionBar: true });
+
+  // 1. Bug 12: Standalone prod host (hideSessionBar=true) shows 💬 接待队列 when role manages a public role
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_id: "role-prod-queue",
+        card_type: "role",
+        title: "大区调度员",
+        ontology: "dispatch_demo",
+        session_id: "s-prod-q",
+        mode: "live",
+        actor: { actor_id: "disp:zm", role: "Dispatcher", display_name: "周明", rls_tags: { region: "EAST" } },
+        payload: {
+          role: {
+            name: "Dispatcher",
+            display_name: "大区调度员",
+            sops: [],
+            managed_public_roles: [{ role: "Desk", label: "客户柜台", waiting_count: 2 }],
+          },
+          dashboard: { world_display_name: "星辰冷链", kpis: [], pending_table: null, global_actions: [], secondary_readonly: [] },
+          entities: ["Shipment"],
+          entity_labels: { Shipment: "冷链运单" },
+          entity_counts: { Shipment: 1 },
+          inbox: { count: 0, items: [] },
+          write_ops: [],
+          readonly_ops: [],
+        },
+        interactions: [],
+      },
+    })
+  );
+  const qBtn = root.querySelector('[data-oo-staff-queue-toggle="1"]');
+  assert.ok(qBtn, "Standalone prod home header must render 💬 接待队列 button for staff managing public roles");
+  assert.match(qBtn.textContent, /接待队列 \(2\)/);
+  await qBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(root.querySelector('[data-oo-staff-queue="1"]'), "Clicking 💬 接待队列 with hideSessionBar=true must mount staff reception drawer");
+  // Close drawer before proceeding to next card check
+  await root.querySelector('[data-oo-staff-queue-toggle="1"]').dispatch("click");
+
+  // 2. Bug 11: Service committed card translates actor_id via payload.actor_labels
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_id: "svc-act-lbl",
+        card_type: "service",
+        title: "审核派单 · 已提交",
+        ontology: "dispatch_demo",
+        session_id: "s-prod-q",
+        mode: "live",
+        actor: { actor_id: "disp:zm", role: "Dispatcher", display_name: "周明" },
+        payload: {
+          phase: "committed",
+          target: { name: "Shipment.dispatch", description: "审核派单" },
+          params: { driver_actor_id: "drv:hd_wang", note: "准时发车" },
+          actor_labels: { "drv:hd_wang": "王师傅（华东冷链司机）" },
+          input_schema: {
+            type: "object",
+            properties: {
+              driver_actor_id: { type: "string", description: "指派外勤司机" },
+              note: { type: "string", description: "调度备注" },
+            },
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.match(root.textContent, /王师傅（华东冷链司机）/);
+  assert.doesNotMatch(root.textContent, /drv:hd_wang/);
+
+  // 3. Bug 10C: Batch import drawer renders 📄 下载导入模板 button & fetches template
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_id: "ent-tbl-tpl",
+        card_type: "entity",
+        title: "冷链运单 列表",
+        ontology: "dispatch_demo",
+        session_id: "s-prod-q",
+        mode: "live",
+        actor: { actor_id: "disp:zm", role: "Dispatcher", display_name: "周明" },
+        payload: {
+          view: "table",
+          entity_type: "Shipment",
+          entity_label: "冷链运单",
+          primary_key_field: "shipment_id",
+          columns: [{ name: "shipment_id", label: "运单号", type: "str", masked: false }],
+          rows: [],
+          create_actions: [{ action: "create_shipment", label: "新建运单" }],
+        },
+        interactions: [],
+      },
+    })
+  );
+  await root.querySelector('[data-oo-import-open="Shipment"]').dispatch("click");
+  const tplBtn = root.querySelector('[data-oo-import-template="Shipment"]');
+  assert.ok(tplBtn, "Batch import drawer must expose 📄 下载导入模板 button");
+  await tplBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(calls.some((c) => c.name === "world_ops" && c.arguments?.op === "import_template"));
+  assert.match(root.textContent, /必填列：委托医药客户、协议运费\(元\)/);
+  assert.match(root.textContent, /自动编号列（留空自动顺延）：运单号/);
+});
+
+test("5-Way Eval M2 UI ratchets: DEF-P1-08 wide action col CSS, DEF-P1-09 chat overlay reset on pushCard, DEF-P1-10 masked draft preserved on reject", async () => {
+  // 1. DEF-P1-08: styles.css never clamps td.oo-wb-act-cell to 195px and prevents vertical wrap on queue buttons
+  const fs = await import("node:fs");
+  const cssPath = new URL("../src/styles.css", import.meta.url);
+  const cssText = fs.readFileSync(cssPath, "utf-8");
+  assert.match(cssText, /\.oo-table\.oo-table-entity td:not\(\.oo-wb-act-cell\)\s*\{\s*max-width:\s*195px;/);
+  assert.match(cssText, /\.oo-table\.oo-table-entity td\.oo-wb-act-cell\s*\{[^}]*max-width:\s*none;[^}]*overflow:\s*visible;/);
+  assert.match(cssText, /\.oo-wb-queue-table \.oo-btn\s*\{[^}]*white-space:\s*nowrap;/);
+
+  // 2. DEF-P1-09: pushCard resets open CounterChat & StaffQueue overlays so switching sessions/sandbox never locks on chat
+  const { doc, root } = createFakeDoc();
+  let rejectNext = true;
+  const bridge = {
+    canSendMessage: () => false,
+    callServerTool: async (req) => {
+      if (req.name === "dry_run_action" && rejectNext) {
+        rejectNext = false;
+        return {
+          isError: true,
+          structuredContent: {
+            ok: false,
+            error: "INVALID_AMOUNT",
+            message: "金额必须大于 0",
+            card: {
+              schema: "oo.card/v1",
+              card_id: "svc-rej-masked",
+              card_type: "service",
+              title: "新建记录 · 校验未通过",
+              ontology: "generic_ops",
+              session_id: "s-ui-1",
+              mode: "live",
+              actor: { actor_id: "op:1", role: "Operator", display_name: "张专员" },
+              payload: {
+                phase: "rejected",
+                error: { code: "INVALID_AMOUNT", message: "金额必须大于 0" },
+                target: { name: "OpsSvc.create", description: "新建记录", readonly: false },
+                params: { contact_phone: "***", amount: "0.00" },
+                input_schema: {
+                  type: "object",
+                  properties: {
+                    contact_phone: { type: "string", description: "联系电话", "x-oo-masked": true },
+                    amount: { type: "string", format: "decimal", description: "金额" },
+                  },
+                  required: ["contact_phone", "amount"],
+                },
+              },
+              interactions: [],
+            },
+          },
+          content: [{ type: "text", text: "{}" }],
+        };
+      }
+      if (req.name === "dry_run_action") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_id: "svc-dry-ok",
+            card_type: "service",
+            title: "预演通过",
+            ontology: "generic_ops",
+            session_id: "s-ui-1",
+            mode: "live",
+            actor: { actor_id: "op:1", role: "Operator", display_name: "张专员" },
+            payload: {
+              phase: "dry_run_preview",
+              target: { name: "OpsSvc.create", description: "新建记录", readonly: false },
+              params: { contact_phone: "***", amount: "88.00" },
+              diffs: [],
+            },
+            interactions: [
+              {
+                id: "commit_1",
+                label: "确认提交",
+                execution: { tool: "invoke_action", params: { session_id: "s-ui-1", action: "OpsSvc.create", params: { contact_phone: "***", amount: "88.00" } } },
+              },
+            ],
+          },
+        });
+      }
+      if (req.name === "invoke_action") {
+        return wrapToolResult({
+          card: {
+            schema: "oo.card/v1",
+            card_id: "svc-com-ok",
+            card_type: "service",
+            title: "已提交",
+            ontology: "generic_ops",
+            session_id: "s-ui-1",
+            mode: "live",
+            actor: { actor_id: "op:1", role: "Operator", display_name: "张专员" },
+            payload: {
+              phase: "committed",
+              target: { name: "OpsSvc.create", description: "新建记录", readonly: false },
+              params: { contact_phone: "***", amount: "88.00" },
+              diffs: [],
+            },
+            interactions: [],
+          },
+        });
+      }
+      return wrapToolResult({});
+    },
+  };
+  const ctrl = createM0CardController({ root, documentRef: doc, bridge });
+  ctrl.state._counterChat = { open: true, turns: [], publicRole: "Desk" };
+  ctrl.state._staffQueue = { open: true, threads: [] };
+  ctrl.applyToolResult(
+    wrapToolResult({
+      card: {
+        schema: "oo.card/v1",
+        card_id: "svc-form-masked",
+        card_type: "service",
+        title: "新建记录",
+        ontology: "generic_ops",
+        session_id: "s-ui-1",
+        mode: "live",
+        actor: { actor_id: "op:1", role: "Operator", display_name: "张专员" },
+        payload: {
+          phase: "form",
+          target: { name: "OpsSvc.create", description: "新建记录", readonly: false },
+          params: {},
+          input_schema: {
+            type: "object",
+            properties: {
+              contact_phone: { type: "string", description: "联系电话", "x-oo-masked": true },
+              amount: { type: "string", format: "decimal", description: "金额" },
+            },
+            required: ["contact_phone", "amount"],
+          },
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.equal(ctrl.state._counterChat.open, false, "pushCard must close CounterChat overlay");
+  assert.equal(ctrl.state._staffQueue.open, false, "pushCard must close StaffQueue overlay");
+
+  // 3. DEF-P1-10: Fill masked phone + invalid amount -> server rejects with '***' -> form keeps typed phone!
+  const form1 = root.querySelector('[data-oo-form-target="OpsSvc.create"]');
+  assert.ok(form1);
+  const inputs1 = form1.querySelectorAll("input");
+  const phoneInp1 = inputs1.find((i) => i.name === "contact_phone") || inputs1[0];
+  const amtInp1 = inputs1.find((i) => i.name === "amount") || inputs1[1];
+  phoneInp1.value = "13800138000";
+  amtInp1.value = "0.00";
+  await form1.dispatch("submit");
+  await new Promise((r) => setTimeout(r, 0));
+
+  const formRej = root.querySelector('[data-oo-form-target="OpsSvc.create"]');
+  assert.ok(formRej, "Rejected card must render retry form");
+  const inputsRej = formRej.querySelectorAll("input");
+  const phoneInpRej = inputsRej.find((i) => i.name === "contact_phone") || inputsRej[0];
+  const amtInpRej = inputsRej.find((i) => i.name === "amount") || inputsRej[1];
+  assert.equal(phoneInpRej.value, "13800138000", "Typed masked phone MUST be preserved on validation failure!");
+
+  // Fix amount and submit -> commits cleanly and clears local draft memory!
+  amtInpRej.value = "88.00";
+  await formRej.dispatch("submit");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(ctrl.state._lastSubmittedFormDraft, null, "Local masked draft MUST be wiped immediately after commit");
+});

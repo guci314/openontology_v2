@@ -217,3 +217,313 @@ class QuoteService(Service, QuoteApi):
     assert info["mermaid"]["happy_path"]["mermaid"] == ""
     assert info["mermaid"]["happy_path"]["node_count"] == 0
     assert "QuoteService.quote" in info["mermaid"]["business_process"]
+
+
+def test_attachment_ref_chinese_label_and_happy_path_exception_and_child_item_ordering() -> None:
+    """Ratchet for Swarm #188 M2 Bugs 1 & 2:
+    1. AttachmentRef | None on both Entity fields and WorkItem Value result models maps cleanly to '附件'.
+    2. Exception/isolation entities & redispatch recovery actions are filtered out of happy_path.
+    3. Stateless child-item creators never chain after parent's terminal sign-off action.
+    """
+    from pydantic import Field as PydanticField
+    from openontology import AgentInterface, AttachmentRef, Ref, Role, Value, WorkItem, sop
+
+    onto = Ontology("dispatch_ratchet")
+
+    @onto.entity
+    class DispatchDoc(Entity):
+        """履约主单"""
+
+        doc_id: str = field(primary_key=True, description="主单号")
+        proof_file: AttachmentRef | None = field(default=None, description="发车合规附件")
+        status: str = field(default="draft", description="主单状态")
+        __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
+            "draft": ("dispatched",),
+            "dispatched": ("in_transit",),
+            "in_transit": ("delivered", "exception_isolated"),
+            "exception_isolated": ("dispatched", "claimed_voided"),
+            "delivered": (),
+            "claimed_voided": (),
+        }
+        __state_labels__: ClassVar[dict[str, str]] = {
+            "draft": "草稿",
+            "dispatched": "已派单",
+            "in_transit": "执行中",
+            "delivered": "已签收",
+            "exception_isolated": "异常隔离",
+            "claimed_voided": "作废理赔",
+        }
+
+        @action(roles=("Dispatcher",))
+        def dispatch(self) -> None:
+            """调度派发"""
+            if self.status != "draft":
+                raise ValueError("仅草稿可派发")
+            self.status = "dispatched"
+
+        @action(roles=("Dispatcher",))
+        def start_transit(self) -> None:
+            """发车启运"""
+            if self.status != "dispatched":
+                raise ValueError("仅已派单可启运")
+            self.status = "in_transit"
+
+        @action(roles=("Dispatcher",))
+        def sign_off(self) -> None:
+            """质检签收完工"""
+            if self.status != "in_transit":
+                raise ValueError("仅执行中可签收")
+            self.status = "delivered"
+
+    @onto.entity
+    class DocItem(Entity):
+        """履约明细"""
+
+        item_id: str = field(primary_key=True, description="明细号")
+        doc_id: Ref[DispatchDoc] = field(description="关联主单")
+        title: str = field(description="明细品名")
+
+    @onto.entity
+    class ExceptionRecord(Entity):
+        """异常隔离单"""
+
+        case_id: str = field(primary_key=True, description="异常单号")
+        doc_id: Ref[DispatchDoc] = field(description="关联主单")
+        status: str = field(default="isolated", description="异常状态")
+        __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
+            "isolated": ("redispatched", "claimed_voided"),
+            "redispatched": (),
+            "claimed_voided": (),
+        }
+
+    class ReceiptPayload(Value):
+        """回执凭证"""
+
+        summary: str = PydanticField(description="回执说明")
+        photo: AttachmentRef | None = PydanticField(default=None, description="现场凭证照片")
+
+    class FieldExecutor(AgentInterface):
+        """外勤执行端"""
+
+        trust: ClassVar[str] = "organ"
+
+    @onto.entity
+    class ExecuteTask(WorkItem):
+        """外勤任务"""
+
+        __result_model__: ClassVar[type[Value]] = ReceiptPayload
+
+    @onto.service
+    class DispatchService(Service):
+        """主流程服务"""
+
+        @op(roles=("Dispatcher",))
+        def create_doc(self, tx: TxContext, doc_id: str) -> str:
+            """创建主单"""
+            tx.add(DispatchDoc(doc_id=doc_id, status="draft"))
+            return doc_id
+
+        @op(roles=("Dispatcher",))
+        def add_doc_item(self, tx: TxContext, item_id: str, doc_id: Ref[DispatchDoc], title: str) -> str:
+            """补录明细"""
+            doc = tx.get(DispatchDoc, doc_id)
+            if doc is None or doc.status != "draft":
+                raise ValueError("仅草稿主单可补录明细")
+            tx.add(DocItem(item_id=item_id, doc_id=doc_id, title=title))
+            return item_id
+
+        @op(roles=("Dispatcher",))
+        def report_exception(self, tx: TxContext, case_id: str, doc_id: Ref[DispatchDoc]) -> str:
+            """上报异常隔离"""
+            doc = tx.get(DispatchDoc, doc_id)
+            if doc is None or doc.status != "in_transit":
+                raise ValueError("仅执行中可上报异常")
+            doc.status = "exception_isolated"
+            tx.add(ExceptionRecord(case_id=case_id, doc_id=doc_id, status="isolated"))
+            return case_id
+
+        @op(roles=("Dispatcher",))
+        def approve_redispatch(self, tx: TxContext, case_id: Ref[ExceptionRecord]) -> str:
+            """核准退单重派"""
+            case = tx.get(ExceptionRecord, case_id)
+            if case is None or case.status != "isolated":
+                raise ValueError("仅隔离单可核准重派")
+            case.status = "redispatched"
+            return case_id
+
+    @onto.role
+    class Dispatcher(Role):
+        """调度员"""
+
+        allowed_actions: ClassVar[tuple[str, ...]] = (
+            "DispatchService.create_doc",
+            "DispatchService.add_doc_item",
+            "DispatchDoc.dispatch",
+            "DispatchDoc.start_transit",
+            "DispatchDoc.sign_off",
+            "DispatchService.report_exception",
+            "DispatchService.approve_redispatch",
+        )
+
+        @sop(trigger="日常调度")
+        def work(self) -> str:
+            return "受理主单、补录明细并跟进派发签收"
+
+    mm = onto.to_mermaid()
+    dm = mm["domain_model"]
+    # Bug 1: AttachmentRef | None renders as Chinese '附件' on BOTH Entity and Value result models!
+    assert "AttachmentRef" not in dm
+    assert "+附件 发车合规附件" in dm
+    assert "+附件 现场凭证照片" in dm
+    assert "+文本 现场凭证照片" not in dm
+
+    # Bug 2A: Exception reporting & redispatch recovery are completely excluded from happy_path
+    hp = mm["happy_path"]
+    diag = hp["mermaid"]
+    assert "HP_OP_DispatchService_report_exception" not in diag
+    assert "HP_OP_DispatchService_approve_redispatch" not in diag
+    cats = {it["category"]: it["actions"] for it in hp["omitted_branches"]}
+    assert "上报异常隔离" in cats.get("作废与异常分支", [])
+    assert "核准退单重派" in cats.get("退回与反审", [])
+
+    # Bug 2B: Stateless child-item creator sits cleanly between create_doc and dispatch (NEVER after sign_off!)
+    assert "HP_OP_DispatchDoc_sign_off --> HP_OP_DispatchService_add_doc_item" not in diag
+    assert "HP_OP_DispatchService_add_doc_item --> HP_END" not in diag
+    assert "HP_OP_DispatchService_create_doc --> HP_OP_DispatchService_add_doc_item" in diag
+    assert "HP_OP_DispatchService_add_doc_item --> HP_OP_DispatchDoc_dispatch" in diag
+    assert "HP_OP_DispatchDoc_sign_off --> HP_END" in diag
+
+
+def test_entity_action_cross_entity_creates_transitions_and_business_boundary_label() -> None:
+    """Ratchet for Swarm #192 M2 Bugs 4 & 5:
+    1. Entity.@action(tx) calling tx.add(OtherEntity) and mutating parent via tx.require(Parent)
+       must populate creates & transitions so business_process never orphans exception actions at BP_START
+       and parent state_diagrams carry exact Chinese action labels on cross-entity edges.
+    2. service_boundary uses plain Chinese business wording ('核心单据与台账') instead of jargon ('领域模型').
+    """
+    from openontology import Ref, Role, sop
+
+    onto = Ontology("cross_entity_action_ratchet")
+
+    @onto.entity
+    class MainOrder(Entity):
+        """履约主单"""
+
+        order_id: str = field(primary_key=True, description="主单号")
+        status: str = field(default="pending_audit", description="主单状态")
+        __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
+            "pending_audit": ("in_transit",),
+            "in_transit": ("delivered", "exception_isolated"),
+            "exception_isolated": ("pending_audit", "claimed_voided"),
+            "delivered": (),
+            "claimed_voided": (),
+        }
+
+        @action(roles=("Dispatcher",))
+        def dispatch(self) -> None:
+            """审核派单"""
+            if self.status != "pending_audit":
+                raise ValueError("仅待审核可派单")
+            self.status = "in_transit"
+
+        @action(roles=("Dispatcher",))
+        def sign_off(self) -> None:
+            """签收完工"""
+            if self.status != "in_transit":
+                raise ValueError("仅在途可签收")
+            self.status = "delivered"
+
+        @action(roles=("Dispatcher",))
+        def report_exception(self, tx: TxContext, case_id: str) -> str:
+            """上报异常隔离"""
+            if self.status != "in_transit":
+                raise ValueError("仅在途可报异常")
+            self.status = "exception_isolated"
+            tx.add(AnomalyCase(case_id=case_id, order_id=self.order_id, status="isolated"))
+            return case_id
+
+    @onto.entity
+    class AnomalyCase(Entity):
+        """异常隔离单"""
+
+        case_id: str = field(primary_key=True, description="异常单号")
+        order_id: Ref[MainOrder] = field(description="关联主单")
+        status: str = field(default="isolated", description="异常状态")
+        __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {
+            "isolated": ("redispatched", "claimed_voided"),
+            "redispatched": (),
+            "claimed_voided": (),
+        }
+
+        @action(roles=("Dispatcher",))
+        def approve_redispatch(self, tx: TxContext) -> None:
+            """核准退单重派"""
+            if self.status != "isolated":
+                raise ValueError("仅隔离中可重派")
+            self.status = "redispatched"
+            parent = tx.require(MainOrder, self.order_id)
+            if parent.status != "exception_isolated":
+                raise ValueError("主单未处于异常隔离")
+            parent.status = "pending_audit"
+
+        @action(roles=("HQDirector",))
+        def settle_claim_and_void(self, tx: TxContext) -> None:
+            """核定理赔作废"""
+            if self.status != "isolated":
+                raise ValueError("仅隔离中可理赔作废")
+            self.status = "claimed_voided"
+            parent = tx.require(MainOrder, self.order_id)
+            parent.status = "claimed_voided"
+
+    @onto.action(roles=("Dispatcher",))
+    def create_order(tx: TxContext, order_id: str) -> str:
+        """创建主单"""
+        tx.add(MainOrder(order_id=order_id, status="pending_audit"))
+        return order_id
+
+    @onto.role
+    class Dispatcher(Role):
+        """调度员"""
+
+        allowed_actions: ClassVar[tuple[str, ...]] = (
+            "create_order",
+            "MainOrder.dispatch",
+            "MainOrder.sign_off",
+            "MainOrder.report_exception",
+            "AnomalyCase.approve_redispatch",
+        )
+
+        @sop(trigger="日常调度")
+        def work(self) -> str:
+            return "跟进履约主单"
+
+    @onto.role
+    class HQDirector(Role):
+        """总部总监"""
+
+        allowed_actions: ClassVar[tuple[str, ...]] = ("AnomalyCase.settle_claim_and_void",)
+
+        @sop(trigger="异常终审")
+        def work(self) -> str:
+            return "审批理赔作废"
+
+    mm = onto.to_mermaid()
+    bp = mm["business_process"]
+    assert "BP_OP_MainOrder_report_exception --> BP_OP_AnomalyCase_approve_redispatch" in bp
+    assert "BP_OP_MainOrder_report_exception --> BP_OP_AnomalyCase_settle_claim_and_void" in bp
+    assert "BP_OP_AnomalyCase_approve_redispatch --> BP_OP_MainOrder_dispatch" in bp
+    assert "BP_START --> BP_OP_AnomalyCase_approve_redispatch" not in bp
+    assert "BP_START --> BP_OP_AnomalyCase_settle_claim_and_void" not in bp
+
+    sd_main = mm["state_diagrams"]["MainOrder"]
+    assert "exception_isolated --> pending_audit : 核准退单重派" in sd_main
+    assert "exception_isolated --> claimed_voided : 核定理赔作废" in sd_main
+
+    hp_diag = mm["happy_path"]["mermaid"]
+    assert "HP_OP_MainOrder_report_exception" not in hp_diag
+    assert "HP_OP_AnomalyCase_approve_redispatch" not in hp_diag
+    assert "HP_OP_AnomalyCase_settle_claim_and_void" not in hp_diag
+
+    sb = mm["service_boundary"]
+    assert "核心单据与台账" in sb
+    assert "📦 领域模型" not in sb

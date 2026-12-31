@@ -44,4 +44,9 @@ description: "OpenOntology v4 M0 业务运行态（Antigravity 原生 MCP Apps �
    * 写动作：`dry_run_action` -> `invoke_action`；
    * 办待办：`work_items(op="inbox" | "get" | "start" | "release" | "complete" | "reject" | "cancel")`；
    * **人员名录管理（运行态 IAM，无需修改业务蓝图）**：当用户说“添加两个物业调度员（刘德华、刘亦菲）”或“添加外勤师傅（王师傅）”或“停用某员工”时，直接调用 `world_ops(session_id, op="register_actor" | "list_actors" | "update_actor" | "disable_actor" | "enable_actor", ...)` 登记到运行态名录；之后可直接按中文名（如 `actor_id="刘德华"`）打开对应岗位或收件箱卡片，并自动带出其数据范围（RLS）与派单下拉选项；
+   * **企业三件套与对外接待队列（经 `world_ops` 受控执行）**：
+     - 脱敏表格导出与两阶段原子批量导入：`export_tabular`（CSV/Excel）、`import_template`（纯中文模板）、`import_tabular`（`dry_run=True` 预检 → `dry_run=False, atomic=True` 单事务原子落库）；
+     - 内容寻址附件与 A4 打印：`upload_attachment`、`get_attachment`、`render_print_doc`；
+     - 多轮对话柜台人工接管：`counter_list_threads`、`counter_reply`、`counter_set_mode`；
+     - 沙盘一键重置：`reset_sandbox`（仅沙盘允许）；多员工正式上线门户统一部署于 `openontology.mcp.prod_web_host`（员工登录 `/` + 独立按访客隔离的 `/public`）。
    * 查账本/时钟/外写拦截：`world_ops`。

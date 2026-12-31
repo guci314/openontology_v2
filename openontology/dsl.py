@@ -24,6 +24,7 @@ import re
 import sys
 import textwrap
 import typing
+from contextvars import ContextVar
 from dataclasses import dataclass, field as _dc_field, replace as _dc_replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -62,6 +63,9 @@ from .stereotypes import (
 
 _UNSET = object()
 TEntity = TypeVar("TEntity", bound="Entity")
+_TX_STATUS_WRITE_LOG: ContextVar[list[tuple[Any, str, Any, Any]] | None] = ContextVar(
+    "oo_tx_status_write_log", default=None
+)
 
 
 def _to_snake_case(name: str) -> str:
@@ -142,16 +146,21 @@ def compute_diff_hash(
     diffs: Sequence[EntityDiff | Mapping[str, Any]],
     *,
     staged_outbox: Sequence[Mapping[str, Any]] = (),
+    pre_state_snapshots: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+    auto_id_entities: Mapping[tuple[str, str], str] | None = None,
 ) -> str:
     """Compute a deterministic SHA-256 digest binding the exact pre/post state diffs (and staged outbox) of a dry_run preview.
 
     Strips volatile auto-generated timestamps on ``CREATE`` diffs and normalizes newly auto-stamped
     audit/lifecycle timestamps (including generic ``*_at`` ISO timestamps) on ``CREATE``/``UPDATE``
     diffs so an immediate commit after ``dry_run`` matches when live wall-clock advances without
-    concurrent state drift, while any concurrent change to entity state (including masked fields)
-    or outbound commands flips the hash and aborts stale commits (TOCTOU guard).
+    concurrent state drift, while any concurrent change to entity state (including masked fields
+    and untouched columns on updated rows via ``pre_state_snapshots``) or outbound commands flips
+    the hash and aborts stale commits (TOCTOU guard).
     """
     normalized: list[dict[str, Any]] = []
+    auto_map = dict(auto_id_entities or {})
+    pre_map = dict(pre_state_snapshots or {})
     for d in diffs:
         if isinstance(d, EntityDiff):
             op = d.op
@@ -165,27 +174,42 @@ def compute_diff_hash(
             eid = str(d.get("entity_id") or "")
             before = dict(d.get("before") or {})
             after = dict(d.get("after") or {})
+        eff_eid = eid
         if op == "CREATE":
+            auto_pk_field = auto_map.get((etype, eid))
+            if auto_pk_field:
+                eff_eid = "<AUTO_ID>"
             clean_after: dict[str, Any] = {}
             for k, v in after.items():
                 if k in _VOLATILE_DIFF_FIELDS:
                     continue
-                clean_after[k] = "<AUTO_TIMESTAMP>" if _is_volatile_timestamp_field(k, v) else v
+                if auto_pk_field and k == auto_pk_field and str(v) == str(eid):
+                    clean_after[k] = "<AUTO_ID>"
+                else:
+                    clean_after[k] = "<AUTO_TIMESTAMP>" if _is_volatile_timestamp_field(k, v) else v
             after = clean_after
         elif op == "UPDATE":
             for k in list(after.keys()):
                 if _is_volatile_timestamp_field(k, after.get(k)) and after.get(k) != before.get(k):
                     after[k] = "<AUTO_TIMESTAMP>"
-        normalized.append(
-            {
-                "op": op,
-                "entity_type": etype,
-                "entity_id": eid,
-                "before": before,
-                "after": after,
-            }
+        entry: dict[str, Any] = {
+            "op": op,
+            "entity_type": etype,
+            "entity_id": eff_eid,
+            "before": before,
+            "after": after,
+        }
+        if op == "UPDATE" and (etype, eid) in pre_map:
+            entry["pre_state"] = dict(pre_map[(etype, eid)])
+        normalized.append(entry)
+    normalized.sort(
+        key=lambda item: (
+            item["entity_type"],
+            item["entity_id"],
+            item["op"],
+            json.dumps(item["after"], sort_keys=True, default=str),
         )
-    normalized.sort(key=lambda item: (item["entity_type"], item["entity_id"], item["op"]))
+    )
     payload_obj: Any = normalized
     if staged_outbox:
         norm_ob = [
@@ -888,6 +912,17 @@ class Entity(metaclass=_EntityMeta):
             if k not in fields and not k.startswith("_"):
                 raise TypeError(f"{k!r} is an invalid field for {type(self).__name__}")
             setattr(self, k, v)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        log = _TX_STATUS_WRITE_LOG.get()
+        if log is not None and not name.startswith("_"):
+            cls = type(self)
+            st_field = getattr(cls, "__oo_status_field__", "status")
+            if name == st_field and getattr(cls, "__oo_transitions__", None):
+                old_val = self.__dict__.get(name, _UNSET)
+                if old_val is not _UNSET:
+                    log.append((self, name, old_val, value))
+        super().__setattr__(name, value)
 
     @classmethod
     def primary_key_name(cls) -> str:
@@ -2280,9 +2315,46 @@ class WorkItem(Entity):
     def result_schema(cls) -> dict[str, Any] | None:
         """Return JSON Schema for structured A2A ``DataPart`` completion receipts if declared."""
         rm = getattr(cls, "__result_model__", None)
-        if isinstance(rm, type) and issubclass(rm, BaseModel):
-            return rm.model_json_schema()
-        return None
+        if not (isinstance(rm, type) and issubclass(rm, BaseModel)):
+            return None
+        schema = rm.model_json_schema()
+        props = schema.get("properties")
+        if isinstance(props, dict):
+            for fname, finfo in rm.model_fields.items():
+                if fname not in props or not isinstance(props[fname], dict):
+                    continue
+                fspec_found: FieldSpec | None = None
+                for meta in getattr(finfo, "metadata", ()) or ():
+                    if isinstance(meta, FieldSpec):
+                        fspec_found = meta
+                        break
+                if fspec_found is None:
+                    fspec_found = _extract_field_spec_from_type(getattr(finfo, "annotation", None))
+                if fspec_found is not None:
+                    if fspec_found.choices and "enum" not in props[fname]:
+                        props[fname]["enum"] = list(fspec_found.choices)
+                    if fspec_found.choice_labels:
+                        props[fname]["x-oo-choice-labels"] = dict(fspec_found.choice_labels)
+                    if fspec_found.masked:
+                        props[fname]["x-oo-masked"] = True
+                raw_ann = getattr(finfo, "annotation", None)
+                is_att = False
+                if isinstance(raw_ann, typing.ForwardRef):
+                    raw_ann = raw_ann.__forward_arg__
+                if isinstance(raw_ann, str):
+                    is_att = bool(re.search(r"\bAttachmentRef\b", raw_ann))
+                else:
+                    inner_ann, _ = _unwrap_optional(raw_ann)
+                    if get_origin(inner_ann) is Annotated:
+                        ann_args = get_args(inner_ann)
+                        if ann_args:
+                            inner_ann, _ = _unwrap_optional(ann_args[0])
+                    if isinstance(inner_ann, type) and issubclass(inner_ann, AttachmentRef):
+                        is_att = True
+                if is_att:
+                    props[fname]["x-oo-attachment"] = True
+                    props[fname]["format"] = "oo-attachment"
+        return schema
 
     def _assert_actor_can_operate(self, actor: Actor | None, *, check_claim: bool = False) -> None:
         if actor is None or actor.role == "admin":
@@ -3123,6 +3195,7 @@ class Ontology:
         "datetime": "时间",
         "date": "日期",
         "Decimal": "小数",
+        "AttachmentRef": "附件",
         "Any": "任意",
     }
 
@@ -3157,14 +3230,66 @@ class Ontology:
     }
 
     @classmethod
+    def _mm_annotation_type_label(
+        cls,
+        ann: Any,
+        domain_entities: Mapping[str, type[Entity]] | None = None,
+    ) -> str:
+        if isinstance(ann, typing.ForwardRef):
+            ann = ann.__forward_arg__
+        if isinstance(ann, str):
+            raw_s = ann.strip()
+            m_opt = re.fullmatch(r"Optional\[(.+)\]", raw_s)
+            if m_opt:
+                raw_s = m_opt.group(1).strip()
+            if "|" in raw_s:
+                parts = [p.strip() for p in raw_s.split("|") if p.strip() not in ("None", "NoneType")]
+                if parts:
+                    raw_s = parts[0]
+            if raw_s.startswith(("list[", "tuple[", "set[", "Sequence[")):
+                return "列表"
+            if raw_s.startswith(("dict[", "Mapping[")):
+                return "对象"
+            m_ref = re.fullmatch(r"Ref\[\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*\]", raw_s)
+            if m_ref:
+                ref_target = m_ref.group(1)
+                tgt_cls = (domain_entities or {}).get(ref_target)
+                tgt_lbl = cls._mm_entity_label(tgt_cls) if tgt_cls is not None else ref_target
+                safe_tgt = re.sub(r"[^0-9A-Za-z_\u4e00-\u9fff]", "", tgt_lbl)
+                return f"关联_{safe_tgt}" if safe_tgt else "关联"
+            base_name = raw_s.split("[", 1)[0].split(".")[-1].strip()
+            return cls._TYPE_ZH_LABELS.get(base_name, base_name or "文本")
+        inner, _ = _unwrap_optional(ann)
+        base, ref_meta = _extract_ref_meta(inner)
+        if ref_meta is not None:
+            ref_target = ref_meta.target.__name__ if isinstance(ref_meta.target, type) else str(ref_meta.target)
+            tgt_cls = (domain_entities or {}).get(ref_target)
+            tgt_lbl = cls._mm_entity_label(tgt_cls) if tgt_cls is not None else ref_target
+            safe_tgt = re.sub(r"[^0-9A-Za-z_\u4e00-\u9fff]", "", tgt_lbl)
+            return f"关联_{safe_tgt}" if safe_tgt else "关联"
+        origin = get_origin(base)
+        if origin in (list, tuple, set):
+            return "列表"
+        if origin is dict:
+            return "对象"
+        if origin in (Union, getattr(typing, "UnionType", type(int | str))):
+            non_none = [a for a in get_args(base) if a is not type(None)]
+            if non_none:
+                return cls._mm_annotation_type_label(non_none[0], domain_entities)
+            return "文本"
+        raw_t = getattr(base, "__name__", None)
+        if not raw_t:
+            return "文本"
+        return cls._TYPE_ZH_LABELS.get(raw_t, raw_t)
+
+    @classmethod
     def _mm_type_label(cls, fmeta: FieldMeta, domain_entities: Mapping[str, type[Entity]]) -> str:
         if fmeta.ref_target:
             tgt_cls = domain_entities.get(fmeta.ref_target)
             tgt_lbl = cls._mm_entity_label(tgt_cls) if tgt_cls is not None else fmeta.ref_target
             safe_tgt = re.sub(r"[^0-9A-Za-z_\u4e00-\u9fff]", "", tgt_lbl)
             return f"关联_{safe_tgt}" if safe_tgt else "关联"
-        raw_t = getattr(fmeta.base_type, "__name__", "Any")
-        return cls._TYPE_ZH_LABELS.get(raw_t, raw_t)
+        return cls._mm_annotation_type_label(fmeta.base_type, domain_entities)
 
     @classmethod
     def _mm_class_member_name(cls, text: str | None, *, fallback: str, max_len: int = 16) -> str:

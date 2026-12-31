@@ -286,6 +286,7 @@ class AttachmentStore:
         *,
         actor: Actor,
         world_uri: str | None = None,
+        rls_unscoped: bool = False,
     ) -> tuple[StoredAttachment, bytes]:
         aid = str(attachment_id or "").strip()
         if not aid:
@@ -297,7 +298,7 @@ class AttachmentStore:
         if world_uri and str(row["world_uri"]) != str(world_uri):
             raise PermissionDeniedError("无权跨世界访问该附件", code="ATTACHMENT_WORLD_FORBIDDEN")
         rls_tags = json.loads(row["rls_tags_json"]) if row["rls_tags_json"] else {}
-        if actor.role != "admin" and rls_tags and not rls_scope_matches(actor, rls_tags):
+        if actor.role != "admin" and not rls_unscoped and rls_tags and not rls_scope_matches(actor, rls_tags):
             raise PermissionDeniedError("当前账号无权查看该数据范围之外的附件", code="RLS_READ_FORBIDDEN")
         rec = StoredAttachment(
             attachment_id=str(row["attachment_id"]),

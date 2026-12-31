@@ -542,7 +542,12 @@ function renderTurnList(el, turns, { perspective = "caller" } = {}) {
         if (r.details && typeof r.details === "object") {
           const kvParts = Object.entries(r.details)
             .slice(0, 6)
-            .map(([k, v]) => `${k}：${typeof v === "object" ? JSON.stringify(v) : String(v)}`);
+            .map(([k, v]) => {
+              if (v && typeof v === "object" && typeof v.attachment_id === "string" && typeof v.filename === "string") {
+                return `${k}：📎 ${v.filename}`;
+              }
+              return `${k}：${typeof v === "object" ? JSON.stringify(v) : String(v)}`;
+            });
           if (kvParts.length > 0) rc.appendChild(el("div", "oo-kv", kvParts.join(" · ")));
         }
         row.appendChild(rc);

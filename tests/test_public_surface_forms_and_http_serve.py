@@ -267,3 +267,90 @@ def test_stdlib_http_gateway_server_exposes_public_services_and_blocks_private()
         server.shutdown()
         server.server_close()
         rt.close()
+
+
+def test_public_surface_keeps_human_service_interface_alongside_public_role_while_hiding_b2b_protocol(tmp_path: Path) -> None:
+    """Ratchet for Swarm #196 M2 Bug 8:
+    A public Service implementing a domain-declared ServiceInterface (e.g. customer tracking) MUST remain
+    visible on surface='public' even when @onto.role(public=True) is also declared, while standard B2B
+    federation protocols from openontology.protocols remain hidden on the human public portal.
+    """
+    rt_file = tmp_path / "pub_iface_and_role_runtime.py"
+    rt_file.write_text(
+        '''from __future__ import annotations
+from decimal import Decimal
+from typing import ClassVar
+from openontology import Entity, Ontology, ReadContext, Role, Service, ServiceInterface, TxContext, Value, field, op, sop
+from openontology.protocols import AttestationRegistryProtocol, AttestationStandingDTO
+from openontology.runtime import OntologyRuntime
+
+onto = Ontology("pub_iface_portal")
+
+@onto.entity
+class Parcel(Entity):
+    """运单"""
+    parcel_id: str = field(primary_key=True, description="运单号")
+    status: str = field(default="in_transit", description="状态")
+
+class TrackingSummary(Value):
+    parcel_id: str
+    status: str
+
+class PublicTrackingApi(ServiceInterface):
+    """对外自助查单服务"""
+    @op(readonly=True)
+    def track_parcel(self, parcel_id: str) -> TrackingSummary: ...
+
+@onto.service
+class PublicTrackingService(Service, PublicTrackingApi):
+    """自助查单"""
+    @op(readonly=True)
+    def track_parcel(self, tx: ReadContext, parcel_id: str) -> TrackingSummary:
+        p = tx.get(Parcel, parcel_id)
+        return TrackingSummary(parcel_id=parcel_id, status=p.status if p else "not_found")
+
+@onto.service
+class B2BRegistryService(Service, AttestationRegistryProtocol):
+    """B2B 联邦资质查验通道"""
+    @op(readonly=True)
+    def verify_standing(self, tx: ReadContext, subject_ref: str) -> AttestationStandingDTO:
+        return AttestationStandingDTO(
+            subject_ref=subject_ref,
+            standing="good_standing",
+            active=True,
+            issuer_org="reg:main",
+        )
+
+@onto.role(public=True)
+class CustomerDeskRole(Role):
+    """对外客服柜台"""
+    allowed_actions: ClassVar[tuple[str, ...]] = ()
+    @sop(trigger="客户咨询")
+    def greet(self) -> str:
+        return "礼貌答复客户查单进度"
+
+def build_runtime(db_url: str = "sqlite:///:memory:", **_kw) -> OntologyRuntime:
+    rt = OntologyRuntime(onto, db_url=db_url, auto_dispatch=False)
+    rt.bind_human_role(CustomerDeskRole)
+    return rt
+''',
+        encoding="utf-8",
+    )
+
+    m0 = create_m0_mcp_server()
+    try:
+        opened = m0.call_tool(
+            "open_session",
+            {"runtime_module": str(rt_file), "surface": "public", "mode": "sandbox"},
+        )
+        assert opened["ok"] is True, opened
+        payload = opened["data"]["card"]["payload"]
+        shortcuts = payload.get("shortcuts") or {}
+        ro_ops = shortcuts.get("readonly_ops") or []
+        ro_names = {(x["service"], x["operation"]) for x in ro_ops}
+        # Domain-declared human-facing ServiceInterface stays visible!
+        assert ("PublicTrackingService", "track_parcel") in ro_names, shortcuts
+        # B2B federation protocol from openontology.protocols stays hidden on human portal!
+        assert ("B2BRegistryService", "verify_standing") not in ro_names
+    finally:
+        m0.session_manager.close_all()

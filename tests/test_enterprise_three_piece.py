@@ -117,9 +117,19 @@ class FinanceClerk(Role):
     def work(self) -> str:
         return "审核并登记本分支机构报销单"
 
+@onto.role
+class HQDirector(Role):
+    """总部财务总监"""
+    rls_unscoped: ClassVar[bool] = True
+    allowed_actions: ClassVar[tuple[str, ...]] = ("create_voucher", "add_line")
+    @sop(trigger="跨区统筹")
+    def work(self) -> str:
+        return "跨分支机构审阅全部报销单据与发票附件"
+
 def build_runtime(db_url: str = "sqlite:///:memory:", **_kw) -> OntologyRuntime:
     rt = OntologyRuntime(onto, db_url=db_url, auto_dispatch=False)
     rt.bind_human_role(FinanceClerk)
+    rt.bind_human_role(HQDirector)
     return rt
 ''',
         encoding="utf-8",
@@ -459,3 +469,449 @@ def test_enterprise_three_piece_end_to_end_via_mcp_and_prod_web_host(tmp_path: P
         httpd.shutdown()
         httpd.server_close()
         srv.session_manager.close_all()
+
+
+def test_attachment_store_allows_rls_unscoped_hq_role_while_blocking_other_branches(tmp_path: Path) -> None:
+    """Ratchet for Swarm #188 M2 Bug 3: rls_unscoped=True HQ roles must read regional attachments."""
+    # 1. Direct AttachmentStore unit check
+    store = AttachmentStore(tmp_path / "att_store")
+    sh_actor = Actor(actor_id="u:sh", role="FinanceClerk", rls_tags={"branch": "SH"})
+    bj_actor = Actor(actor_id="u:bj", role="FinanceClerk", rls_tags={"branch": "BJ"})
+    hq_actor = Actor(actor_id="u:hq", role="HQDirector", rls_tags={})
+    rec = store.save(actor=sh_actor, world_uri="world://ent/live", filename="invoice.png", raw_bytes=_VALID_PNG_BYTES)
+
+    with pytest.raises(PermissionDeniedError):
+        store.load(rec.attachment_id, actor=bj_actor, world_uri="world://ent/live", rls_unscoped=False)
+    loaded_rec, loaded_bytes = store.load(
+        rec.attachment_id, actor=hq_actor, world_uri="world://ent/live", rls_unscoped=True
+    )
+    assert loaded_rec.attachment_id == rec.attachment_id
+    assert loaded_bytes == _VALID_PNG_BYTES
+
+    # 2. End-to-end Production Web Host + MCP world_ops(op="get_attachment") check
+    rt_file = _write_enterprise_runtime(tmp_path)
+    httpd, srv, auth_store = create_production_web_server(
+        str(rt_file),
+        db_path=tmp_path / "hq_prod.sqlite3",
+        port=0,
+        auto_migrate=True,
+        auto_backup=False,
+    )
+    auth_store.create_user(
+        "sh_clerk",
+        "Password123!",
+        role="FinanceClerk",
+        actor_id="fin:sh",
+        display_name="上海财务",
+        rls_tags={"branch": "SH"},
+    )
+    auth_store.create_user(
+        "bj_clerk",
+        "Password123!",
+        role="FinanceClerk",
+        actor_id="fin:bj",
+        display_name="北京财务",
+        rls_tags={"branch": "BJ"},
+    )
+    auth_store.create_user(
+        "hq_director",
+        "Password123!",
+        role="HQDirector",
+        actor_id="hq:dir",
+        display_name="总部总监",
+        rls_tags={},
+    )
+    th = threading.Thread(target=httpd.serve_forever, daemon=True)
+    th.start()
+    base_url = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def _req(
+        method: str,
+        path: str,
+        body: Any = None,
+        *,
+        cookie: str = "",
+        csrf: str = "",
+    ) -> tuple[int, dict[str, str], bytes]:
+        headers: dict[str, str] = {}
+        data = None
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if cookie:
+            headers["Cookie"] = cookie
+        if csrf:
+            headers["X-OO-CSRF-Token"] = csrf
+        req = urllib.request.Request(base_url + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+        except urllib.error.HTTPError as err:
+            return err.code, {k.lower(): v for k, v in err.headers.items()}, err.read()
+
+    def _login(u: str) -> tuple[str, str]:
+        st, hdrs, raw = _req("POST", "/api/auth/login", {"username": u, "password": "Password123!"})
+        assert st == 200, raw
+        ck = hdrs["set-cookie"].split(";", 1)[0]
+        return ck, json.loads(raw)["csrf_token"]
+
+    try:
+        ck_sh, csrf_sh = _login("sh_clerk")
+        ck_bj, _ = _login("bj_clerk")
+        ck_hq, _ = _login("hq_director")
+
+        st, _, raw_up = _req(
+            "POST",
+            "/api/attachments/upload",
+            {
+                "filename": "sh_receipt.pdf",
+                "content_base64": base64.b64encode(_VALID_PDF_BYTES).decode("ascii"),
+            },
+            cookie=ck_sh,
+            csrf=csrf_sh,
+        )
+        assert st == 200, raw_up
+        att_id = json.loads(raw_up)["data"]["attachment"]["attachment_id"]
+
+        # BJ branch user still blocked with 403
+        st_bj, _, _ = _req("GET", f"/api/attachments/{att_id}", cookie=ck_bj)
+        assert st_bj == 403
+
+        # HQ Director (rls_unscoped=True) reads SH attachment cleanly with 200 OK
+        st_hq, hdrs_hq, raw_hq = _req("GET", f"/api/attachments/{att_id}", cookie=ck_hq)
+        assert st_hq == 200, raw_hq
+        assert raw_hq == _VALID_PDF_BYTES
+        assert hdrs_hq.get("content-type") == "application/pdf"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        srv.session_manager.close_all()
+
+
+def test_workitem_attachment_result_schema_receipt_summary_and_print_actor_labels(tmp_path: Path) -> None:
+    """Ratchet for Swarm #196 M2 Bugs 6, 7 & 9:
+    1. WorkItem.result_schema() marks AttachmentRef | None with x-oo-attachment=True & format='oo-attachment'.
+    2. Related-table _receipt_summary & A4 Print Doc format AttachmentRef as '📎 filename' (zero raw JSON/sha256)
+       and resolve claimed_by via actor_labels instead of leaking raw actor_id.
+    3. auto_generate=True creation dry_run -> invoke_action(expected_params_hash, expected_diff_hash) commits cleanly.
+    """
+    rt_file = tmp_path / "wi_att_print_runtime.py"
+    rt_file.write_text(
+        '''from __future__ import annotations
+from typing import ClassVar
+from pydantic import Field as PydanticField
+from openontology import AgentInterface, AttachmentRef, Entity, Ontology, Ref, Role, TxContext, Value, WorkItem, action, field, sop
+from openontology.runtime import OntologyRuntime, OrganAdapter
+
+onto = Ontology("wi_att_print")
+
+class DriverReceipt(Value):
+    plate_no: str = PydanticField(description="车牌号")
+    tracker_no: str = PydanticField(default="", description="温控记录仪编号")
+    photo: AttachmentRef | None = PydanticField(default=None, description="发车合规照片")
+    driver_note: str = PydanticField(default="", description="司机说明")
+
+class FieldTerminal(AgentInterface):
+    """外勤终端"""
+    trust: ClassVar[str] = "organ"
+
+onto.use(FieldTerminal)
+
+@onto.entity
+class Shipment(Entity):
+    """发运单"""
+    ship_id: str = field(primary_key=True, auto_generate=True, id_prefix="SHP", description="单号")
+    contact_phone: str = field(masked=True, default="13900001234", description="联系人手机")
+    tracker_no: str = field(default="", description="温控记录仪编号")
+    status: str = field(default="open", description="状态")
+    __transitions__: ClassVar[dict[str, tuple[str, ...]]] = {"open": ("dispatched",), "dispatched": ("closed",), "closed": ()}
+    __state_labels__: ClassVar[dict[str, str]] = {"open": "待派发", "dispatched": "已派发", "closed": "已签收"}
+
+    @action(roles=("Dispatcher",))
+    def sign_off(self, qa_note: str, tracker_no: str = "", photo: AttachmentRef | None = None) -> None:
+        """质检签收"""
+        if self.status != "dispatched":
+            raise ValueError("仅已派发可签收")
+        if tracker_no:
+            self.tracker_no = tracker_no
+        self.status = "closed"
+
+@onto.entity
+class DriverTask(WorkItem):
+    """外勤派单任务"""
+    __result_model__: ClassVar[type[Value]] = DriverReceipt
+    ship_id: Ref[Shipment] = field(description="关联发运单")
+
+@onto.action(roles=("Dispatcher",))
+def create_shipment(tx: TxContext, contact_phone: str = "13900008888", ship_id: str = "") -> str:
+    """新建发运单"""
+    sid = ship_id.strip() or tx.generate_id(Shipment)
+    tx.add(Shipment(ship_id=sid, contact_phone=contact_phone, status="open"))
+    return sid
+
+@onto.action(roles=("Dispatcher",))
+def dispatch_shipment(tx: TxContext, ship_id: Ref[Shipment]) -> str:
+    """派发外勤"""
+    s = tx.require(Shipment, ship_id)
+    s.status = "dispatched"
+    wid = tx.generate_id(DriverTask)
+    tx.add(
+        DriverTask(
+            item_id=wid,
+            ship_id=ship_id,
+            to_target="FieldTerminal",
+            from_role="Dispatcher",
+            summary="请发车并上传照片",
+        )
+    )
+    return wid
+
+@onto.role
+class Dispatcher(Role):
+    """调度员"""
+    allowed_actions: ClassVar[tuple[str, ...]] = ("create_shipment", "dispatch_shipment", "Shipment.sign_off")
+    can_delegate_to: ClassVar[tuple[str, ...]] = ("FieldTerminal",)
+    @sop(trigger="日常调度")
+    def work(self) -> str:
+        return "建单并派发外勤"
+
+def build_runtime(db_url: str = "sqlite:///:memory:", **_kw) -> OntologyRuntime:
+    rt = OntologyRuntime(onto, db_url=db_url, auto_dispatch=False)
+    rt.bind_human_role(Dispatcher)
+    rt.bind(FieldTerminal, OrganAdapter())
+    if rt.actors.get("disp:zm") is None:
+        rt.actors.register(actor_id="disp:zm", display_name="周明", target_name="Dispatcher")
+    if rt.actors.get("drv:hd_wang") is None:
+        rt.actors.register(actor_id="drv:hd_wang", display_name="王师傅", target_name="FieldTerminal")
+    return rt
+''',
+        encoding="utf-8",
+    )
+
+    m0 = create_m0_mcp_server()
+    db_file = tmp_path / "wi_att_print.sqlite3"
+    try:
+        # 1. Open Dispatcher & FieldTerminal sessions
+        r_disp = m0.call_tool(
+            "open_session",
+            {
+                "runtime_module": str(rt_file),
+                "role": "Dispatcher",
+                "actor_id": "disp:zm",
+                "actor_display_name": "周明",
+                "mode": "live",
+                "db_path": str(db_file),
+            },
+        )
+        assert r_disp["ok"] is True, r_disp
+        s_disp = r_disp["data"]["session_id"]
+        r_drv = m0.call_tool(
+            "open_session",
+            {
+                "runtime_module": str(rt_file),
+                "role": "FieldTerminal",
+                "surface": "mailbox",
+                "actor_id": "drv:hd_wang",
+                "actor_display_name": "王师傅",
+                "mode": "live",
+                "db_path": str(db_file),
+            },
+        )
+        assert r_drv["ok"] is True, r_drv
+        s_drv = r_drv["data"]["session_id"]
+
+        # Bug 9 check: auto_generate=True + masked field dry_run -> commit(expected_params_hash, expected_diff_hash)
+        dry = m0.call_tool(
+            "dry_run_action",
+            {"session_id": s_disp, "action": "create_shipment", "params": {"contact_phone": "13899997777"}},
+        )
+        assert dry["ok"] is True, dry
+        commit_intent = next(
+            it for it in dry["data"]["card"]["interactions"] if it["execution"]["tool"] == "invoke_action"
+        )
+        committed = m0.call_tool("invoke_action", commit_intent["execution"]["params"])
+        assert committed["ok"] is True, committed
+        ship_id = committed["data"]["result"]["return_value"]
+        assert ship_id == "SHP-001"
+
+        # Dispatch to FieldTerminal
+        disp_res = m0.call_tool("invoke_action", {"session_id": s_disp, "action": "dispatch_shipment", "params": {"ship_id": ship_id}})
+        assert disp_res["ok"] is True, disp_res
+        wi_id = disp_res["data"]["result"]["return_value"]
+
+        # Bug 6 backend check: inbox card result_schema carries x-oo-attachment & format='oo-attachment'
+        inbox = m0.call_tool("work_items", {"session_id": s_drv, "op": "inbox"})
+        assert inbox["ok"] is True
+        wi_item = inbox["data"]["card"]["payload"]["inbox"]["items"][0]
+        photo_schema = wi_item["result_schema"]["properties"]["photo"]
+        assert photo_schema.get("x-oo-attachment") is True
+        assert photo_schema.get("format") == "oo-attachment"
+
+        # Driver uploads PNG attachment via mailbox surface & completes task with AttachmentRef
+        up = m0.call_tool(
+            "world_ops",
+            {
+                "session_id": s_drv,
+                "op": "upload_attachment",
+                "filename": "driver_box.png",
+                "content_base64": base64.b64encode(_VALID_PNG_BYTES).decode("ascii"),
+            },
+        )
+        assert up["ok"] is True, up
+        att_ref = up["data"]["attachment"]
+        assert m0.call_tool("work_items", {"session_id": s_drv, "op": "start", "item_id": wi_id})["ok"] is True
+        comp = m0.call_tool(
+            "work_items",
+            {
+                "session_id": s_drv,
+                "op": "complete",
+                "item_id": wi_id,
+                "result_payload": {
+                    "plate_no": "沪A88888",
+                    "tracker_no": "LOG-2026-8801",
+                    "photo": att_ref,
+                    "driver_note": "已装箱预冷",
+                },
+            },
+        )
+        assert comp["ok"] is True, comp
+
+        # Bug 7 & Bug 13 backend check:
+        # 1) Detail card related_tables._receipt_summary & A4 Print Doc show '📎 driver_box.png' & '王师傅'
+        # 2) Downstream Shipment.sign_off suggested_params prefills clean scalar 'LOG-2026-8801' and intact
+        #    AttachmentRef dict — NEVER concatenating unrelated receipt fields or raw dict/sha256 strings!
+        det = m0.call_tool("query_objects", {"session_id": s_disp, "entity": "Shipment", "pk": ship_id})
+        assert det["ok"] is True
+        avail_acts = det["data"]["card"]["payload"]["available_actions"]
+        sign_off_act = next(a for a in avail_acts if a["action"] == "Shipment.sign_off")
+        sugg = sign_off_act.get("suggested_params") or {}
+        assert sugg.get("tracker_no") == "LOG-2026-8801", f"Polluted suggested_params: {sugg}"
+        assert isinstance(sugg.get("photo"), dict) and sugg["photo"].get("attachment_id") == att_ref["attachment_id"], sugg
+        assert "sha256" not in str(sugg.get("tracker_no") or "")
+        assert "沪A88888" not in str(sugg.get("tracker_no") or "")
+        rel_tables = det["data"]["card"]["payload"]["related_tables"]
+        wi_tbl = next(t for t in rel_tables if t["entity_type"] == "DriverTask")
+        rec_sum = wi_tbl["rows"][0]["_receipt_summary"]
+        assert "📎 driver_box.png" in rec_sum
+        assert "sha256" not in rec_sum and "attachment_id" not in rec_sum
+
+        pr = m0.call_tool("world_ops", {"session_id": s_disp, "op": "render_print_doc", "entity": "Shipment", "pk": ship_id})
+        assert pr["ok"] is True
+        html_doc = pr["data"]["html"]
+        assert "📎 driver_box.png" in html_doc
+        assert "sha256" not in html_doc and "attachment_id" not in html_doc
+        assert "王师傅" in html_doc
+        assert "drv:hd_wang" not in html_doc
+    finally:
+        m0.session_manager.close_all()
+
+
+def test_batch_import_same_fk_multi_row_auto_id_roundtrip_headers_zh_errors_and_template(tmp_path: Path) -> None:
+    """Ratchet for Swarm #200 M2 Bugs 9 & 10:
+    1. Leading Ref[Client] foreign key (client_code) MUST NOT be mistaken for the creation primary key;
+       importing multiple rows for the SAME client_code with blank auto_id generates sequential IDs cleanly.
+    2. Re-importing exported Chinese column headers (from target Entity field descriptions) and display-labeled
+       Ref cells like '上海医药 (CLI-01)' works seamlessly.
+    3. ValidationError produces pure Chinese messages with ZERO Pydantic class names or errors.pydantic.dev URLs.
+    4. build_import_template_csv & world_ops(op='import_template') emit clean Chinese CSV headers.
+    """
+    from openontology.runtime import build_import_template_csv
+
+    onto = Ontology("fk_batch_ratchet")
+
+    @onto.entity(kind="master")
+    class PartnerClient(Entity):
+        """往来客户"""
+        client_code: str = field(primary_key=True, description="客户编号")
+        region: str = field(rls_tag=True, description="大区")
+        name: str = field(description="客户名称")
+
+    @onto.entity
+    class DeliveryOrder(Entity):
+        """配送运单"""
+        order_id: str = field(primary_key=True, auto_generate=True, id_prefix="ORD", description="运单号")
+        region: str = field(rls_tag=True, description="大区")
+        client_code: Ref[PartnerClient] = field(description="委托医药客户")
+        freight_fee: Decimal = field(description="协议运费(元)")
+        proof_file: AttachmentRef | None = field(default=None, description="合规附件")
+
+    @onto.invariant(code="FEE_POS", description="协议运费必须大于 0")
+    def fee_pos(tx: TxContext) -> bool:
+        return all(o.freight_fee > Decimal("0") for o in tx.query(DeliveryOrder))
+
+    @onto.action(roles=("Dispatcher",))
+    def register_client(tx: TxContext, client_code: str, region: str, name: str) -> str:
+        tx.add(PartnerClient(client_code=client_code, region=region, name=name))
+        return client_code
+
+    @onto.action(roles=("Dispatcher",))
+    def create_order(
+        tx: TxContext,
+        region: str,
+        client_code: Ref[PartnerClient],
+        freight_fee: Decimal,
+        order_id: str = "",
+        proof_file: AttachmentRef | None = None,
+    ) -> str:
+        oid = order_id.strip() or tx.generate_id(DeliveryOrder)
+        tx.add(
+            DeliveryOrder(
+                order_id=oid,
+                region=region,
+                client_code=client_code,
+                freight_fee=freight_fee,
+                proof_file=proof_file,
+            )
+        )
+        return oid
+
+    @onto.role
+    class Dispatcher(Role):
+        allowed_actions: ClassVar[tuple[str, ...]] = ("register_client", "create_order")
+
+    rt = OntologyRuntime(onto, db_url=f"sqlite:///{tmp_path / 'fk_batch.sqlite3'}")
+    try:
+        east = Actor(actor_id="u:e1", role="Dispatcher", rls_tags={"region": "EAST"})
+        rt.execute(east, "register_client", client_code="CLI-01", region="EAST", name="上海康宁医药")
+
+        # 1. Template download skips locked RLS 'region' & AttachmentRef 'proof_file', uses Entity Chinese headers
+        tpl = build_import_template_csv(rt, east, "create_order")
+        tpl_text = tpl["bytes"].decode("utf-8-sig")
+        assert "委托医药客户" in tpl_text
+        assert "协议运费(元)" in tpl_text
+        assert "运单号" in tpl_text
+        assert "合规附件" not in tpl_text
+        assert "大区" not in tpl_text
+
+        # 2. Multi-row import for SAME client_code with blank auto_id + exported Chinese header '委托医药客户'
+        #    and display-labeled Ref cell '上海康宁医药 (CLI-01)'
+        good_csv = (
+            "运单号,委托医药客户,协议运费(元)\r\n"
+            ",CLI-01,1200.50\r\n"
+            ",上海康宁医药 (CLI-01),880.00\r\n"
+        ).encode("utf-8-sig")
+        dry = run_batch_import(rt, east, "create_order", filename="orders.csv", raw_bytes=good_csv, dry_run=True)
+        assert dry["total"] == 2 and dry["succeeded"] == 2 and dry["failed"] == 0, dry
+        committed = run_batch_import(rt, east, "create_order", filename="orders.csv", raw_bytes=good_csv, dry_run=False, atomic=True)
+        assert committed["committed"] is True and committed["succeeded"] == 2, committed
+        ids = [r["params"]["order_id"] for r in committed["rows"]]
+        assert ids == ["ORD-001", "ORD-002"], ids
+
+        # 3. Missing required column & invalid numeric value -> pure Chinese errors (ZERO Pydantic English/URL!)
+        bad_csv = (
+            "运单号,委托医药客户,协议运费(元)\r\n"
+            ",,500.00\r\n"
+            ",CLI-01,not_a_number\r\n"
+        ).encode("utf-8-sig")
+        bad_rep = run_batch_import(rt, east, "create_order", filename="bad.csv", raw_bytes=bad_csv, dry_run=True)
+        assert bad_rep["failed"] == 2
+        e0 = bad_rep["rows"][0]["error_message"]
+        e1 = bad_rep["rows"][1]["error_message"]
+        assert "委托医药客户" in e0 and "缺少必填项" in e0
+        assert "协议运费(元)" in e1 and "数值格式无效" in e1
+        for err_txt in (e0, e1):
+            assert "pydantic" not in err_txt.lower()
+            assert "validation error" not in err_txt.lower()
+            assert "http" not in err_txt.lower()
+    finally:
+        rt.close()

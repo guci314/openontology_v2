@@ -19,14 +19,14 @@ description: "OpenOntology v4 M2 平台底座工程师（内核元模型 DSL / �
    - 负责 `Entity`、`Service`、`Role`、`ServiceInterface`、`AgentInterface`、`WorkItem`、`@invariant`、`@sop`、`@objective`、静态参数推断（`Ref` / `auto_id` / `advanced`）及确定性 Mermaid 蓝图投射；
    - **绝对零数据库、零网络 IO、零运行态依赖**（Gate 1）。
 2. **运行态引擎、OSDK 与对抗证伪器**（`openontology/runtime/`）
-   - 负责 `engine.py`、`orm_compiler.py`、`osdk.py`、`security.py`（RBAC / RLS / 脱敏 / 抗侧信道）、`outbox.py`、`sync.py`、`clock.py`、`actors.py`、`falsifier.py`（波普尔差分对抗证伪与账本 X 光）。
+   - 负责 `engine.py`、`orm_compiler.py`、`osdk.py`、`security.py`（RBAC / RLS / 脱敏 / 抗侧信道）、`outbox_dispatch.py`、`sync_rules.py`、`clock.py`、`directory.py`、`bindings.py`、`tabular.py`、`attachments.py`、`print_doc.py`、`migrations.py`、`counter_chat.py`、`falsifier.py`（波普尔差分对抗证伪与账本 X 光）。
 3. **MCP 协议栈、会话治理与卡片编译器**（`openontology/mcp/`）
-   - 负责 `builder_tools.py`、`fde_tools.py`、`m0_tools.py`（隔离 Worker 子进程监督、沙盘快照与 `reset_sandbox`、双向 `focus_seq` 同步）、`_m0_worker.py`、`_m0_worker_helpers.py`（`Ref` 下拉选项、标签翻译、待办摘要）、`cards.py`（`oo.card/v1` 四卡片生成）、`workbench_harness.py`（本地四卡片浏览器工作台宿主）。
+   - 负责 `builder_tools.py`、`fde_tools.py`、`m0_tools.py`（隔离 Worker 子进程监督、沙盘快照与 `reset_sandbox`、双向 `focus_seq` 同步）、`_m0_worker.py`、`_m0_worker_helpers.py`、`_m0_worker_enterprise.py`、`cards.py`（`oo.card/v1` 四卡片生成）、`workbench_harness.py`（本地四卡片浏览器演示宿主）、`prod_web_host.py`（生产多用户认证并发宿主 + 独立 `/public` 访客服务台 + 后台 Outbox 周期清扫）。
 4. **Antigravity × DSH 双端原生交互工作台**
-   - **唯一前端源码源头**：`plugins/antigravity-openontology/ui/src/`（`renderer.js`、`styles.css`、`formatters.js`、`switcher.js`、`focus_sync.js`、`app.js`）与 `plugins/dsh-openontology-m0/src/`；
+   - **唯一前端源码源头**：`plugins/antigravity-openontology/ui/src/`（`renderer.js`、`styles.css`、`formatters.js`、`schema_form.js`、`service_card.js`、`workbench_dashboard.js`、`enterprise_tools.js`、`counter_chat.js`、`switcher.js`、`focus_sync.js`、`app.js`）与 `plugins/dsh-openontology-m0/src/`；
    - **双端编译产物**（严禁手改编译产物，必须由构建脚本生成）：
      - Antigravity MCP App：`openontology/mcp/assets/m0_cards_app.html`
-     - DSH 侧边栏插件：`plugins/dsh-openontology-m0/lib/client.js`
+     - DSH 侧边栏插件：`plugins/dsh-openontology-m0/lib/client.js`（并同步到本机 DSH Profile `/Users/guci/.dsh/profiles/web/node_modules/dsh-openontology-m0/lib/client.js`）
 5. **跨企业联邦协议与声明式制度内核**（`openontology/federation/`）
    - 负责标准水平协议包、`InProcessFederationBus`、L0 物理守恒法则、`SocietyCharter` / 奥斯特罗姆 `ADICOClause` / `MacroVitalSigns` 与双目标梯度评估器。
 6. **蒸馏引擎与平台工具链**（`openontology/distill/`、`openontology/serve.py`、插件清单与规则 `plugins/antigravity-openontology/`）
@@ -55,12 +55,13 @@ description: "OpenOntology v4 M2 平台底座工程师（内核元模型 DSL / �
 
 1. **复现定位与最小化通用设计**：
    - 先用最小化通用单测复现缺陷（后端在 `tests/test_mcp_apps_and_plugin.py` 等平台测试中构造匿名最小本体；前端在 `plugins/antigravity-openontology/ui/test/render.test.mjs` 中构造纯 JSON 卡片夹具），严禁依赖具体外部业务案例来写平台测试。
-2. **双端 UI 源码修改与同步打包（改动 UI 时必做）**：
+2. **双端 UI 源码修改与同步打包（改动 UI 时必做，含本机 DSH Profile 同步）**：
    ```bash
    # 1) 重新打包 Antigravity 原生 MCP App 并跑前端单测
    cd plugins/antigravity-openontology/ui && bun build.mjs && node --test test/render.test.mjs
-   # 2) 同步重新打包 DSH 侧边栏插件（确保共享 styles.css / renderer.js 一致）
-   cd plugins/dsh-openontology-m0 && bun build.mjs
+   # 2) 同步重新打包 DSH 侧边栏插件并同步至本机 DSH Profile（严禁产物漂移！）
+   cd plugins/dsh-openontology-m0 && bun build.mjs && node --test test/render.test.mjs
+   cp -f plugins/dsh-openontology-m0/lib/client.js /Users/guci/.dsh/profiles/web/node_modules/dsh-openontology-m0/lib/client.js
    ```
 3. **强制回归与架构门禁验证（交付前必全绿）**：
    ```bash

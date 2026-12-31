@@ -251,7 +251,7 @@ export function renderRoleRepliesSection(el, host, card, state, { renderWorkItem
       for (const [k, v] of Object.entries(rwi.result_payload)) {
         if (v === null || v === undefined || v === "") continue;
         const kLbl = formatFieldLabel(k, rfLabels[k] || "", fieldLabels);
-        const vStr = typeof v === "object" ? JSON.stringify(v) : formatValue(v, k);
+        const vStr = formatValue(v, k);
         rpKv.appendChild(el("span", "oo-badge", `${kLbl}：${vStr}`));
       }
       if (rpKv.children.length > 0) box.appendChild(rpKv);
@@ -507,7 +507,7 @@ export function renderSituationHome(
   el,
   card,
   state,
-  { invokeServerTool, executeWriteAction, renderInboxSection, renderRepliesSection, render }
+  { invokeServerTool, executeWriteAction, renderInboxSection, renderRepliesSection, onToggleStaffQueue, render }
 ) {
   const p = card.payload || {};
   const d = p.dashboard || {};
@@ -550,6 +550,17 @@ export function renderSituationHome(
     }
     miniHead.appendChild(miniLeft);
     const mActs = el("div", "oo-actions oo-actions-inline");
+    const managedPubRoles = Array.isArray(p.role && p.role.managed_public_roles) ? p.role.managed_public_roles : [];
+    if (managedPubRoles.length > 0 && typeof onToggleStaffQueue === "function") {
+      const waitingTotal = managedPubRoles.reduce((acc, m) => acc + (Number(m && m.waiting_count) || 0), 0);
+      const qOpen = Boolean(state._staffQueue && state._staffQueue.open);
+      const qLbl = qOpen ? "收起接待" : waitingTotal > 0 ? `💬 接待队列 (${waitingTotal})` : "💬 接待队列";
+      const qBtn = el("button", "oo-btn oo-btn-sm" + (waitingTotal > 0 ? " oo-btn-primary" : ""), qLbl);
+      qBtn.type = "button";
+      qBtn.setAttribute("data-oo-staff-queue-toggle", "1");
+      qBtn.addEventListener("click", () => onToggleStaffQueue());
+      mActs.appendChild(qBtn);
+    }
     if (Array.isArray(p.role && p.role.sops) && p.role.sops.length > 0) {
       const sopBtn = el("button", "oo-btn oo-btn-sm", state._sopDrawerOpen ? "收起指引" : "? 岗位指引");
       sopBtn.type = "button";

@@ -99,14 +99,20 @@ export function renderServicePayloadWithCtx(ctx, body, card) {
     body.appendChild(el("div", "oo-sec-title", "已填参数"));
     const grid = el("div", "oo-grid");
     const schemaProps = (p.input_schema && p.input_schema.properties) || {};
+    const svcActorLabels = p.actor_labels && typeof p.actor_labels === "object" ? p.actor_labels : {};
     for (const [k, v] of orderedParamEntries(p.params, p.input_schema)) {
       const kv = el("div", "oo-kv");
       const pDesc = (schemaProps[k] && (schemaProps[k].description || schemaProps[k].title)) || "";
       const kLbl = formatFieldLabel(k, pDesc);
       kv.appendChild(el("div", "oo-kv-k", kLbl));
       const chLbls = (schemaProps[k] && schemaProps[k]["x-oo-choice-labels"]) || svcStateLabels;
-      const vTxt =
-        chLbls && typeof v === "string" && chLbls[v]
+      const mappedActor =
+        typeof v === "string" && Object.prototype.hasOwnProperty.call(svcActorLabels, v)
+          ? String(svcActorLabels[v])
+          : null;
+      const vTxt = mappedActor
+        ? mappedActor
+        : chLbls && typeof v === "string" && chLbls[v]
           ? String(chLbls[v])
           : ENUM_VALUE_FIELDS.has(k) && typeof v === "string"
             ? formatStatus(v, svcStateLabels)

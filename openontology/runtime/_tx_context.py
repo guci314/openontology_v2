@@ -96,6 +96,7 @@ class _TxChangeTracker:
     def __init__(self) -> None:
         self._created: dict[tuple[str, str], Entity] = {}
         self._updated: dict[tuple[str, str], tuple[Entity, dict[str, Any]]] = {}
+        self._pre_snapshots: dict[tuple[str, str], dict[str, Any]] = {}
         self._deleted: dict[tuple[str, str], dict[str, Any]] = {}
 
     def capture(self, session: Session, _flush_context: Any = None, _instances: Any = None) -> None:
@@ -114,14 +115,23 @@ class _TxChangeTracker:
                 continue
             state = sa_inspect(obj)
             _, before_map = self._updated.setdefault(key, (obj, {}))
+            capture_full_pre = key not in self._pre_snapshots
+            full_pre: dict[str, Any] = {}
             for col in state.mapper.column_attrs:
                 attr_key = col.key
                 if attr_key == "_entity_type":
                     continue
                 hist = state.attrs[attr_key].history
-                if hist.has_changes() and attr_key not in before_map:
+                if hist.has_changes():
                     old_val = hist.deleted[0] if hist.deleted else None
-                    before_map[attr_key] = _json_safe(old_val)
+                    if attr_key not in before_map:
+                        before_map[attr_key] = _json_safe(old_val)
+                    if capture_full_pre:
+                        full_pre[attr_key] = _json_safe(old_val)
+                elif capture_full_pre:
+                    full_pre[attr_key] = _json_safe(getattr(obj, attr_key, None))
+            if capture_full_pre:
+                self._pre_snapshots[key] = full_pre
 
         for obj in session.deleted:
             if not isinstance(obj, Entity):
@@ -202,7 +212,14 @@ def _extract_session_diffs(session: Session) -> tuple[list[EntityDiff], list[dic
     return diffs, created_open
 
 
-def _validate_fsm_transitions(diffs: Sequence[EntityDiff], ontology: Ontology) -> None:
+def _validate_fsm_transitions(
+    diffs: Sequence[EntityDiff],
+    ontology: Ontology,
+    *,
+    status_writes: Sequence[tuple[Any, str, Any, Any]] = (),
+    created_keys: Sequence[tuple[str, str]] | set[tuple[str, str]] | frozenset[tuple[str, str]] = (),
+) -> None:
+    created_set = set(created_keys)
     for d in diffs:
         cls = ontology.entities.get(d.entity_type)
         if cls is None:
@@ -221,13 +238,38 @@ def _validate_fsm_transitions(diffs: Sequence[EntityDiff], ontology: Ontology) -
         elif d.op == "UPDATE" and st_field in d.after:
             old_st = d.before.get(st_field)
             new_st = d.after.get(st_field)
-            if old_st != new_st:
-                allowed = transitions.get(old_st, ())
-                if new_st not in allowed:
-                    raise InvariantError(
-                        f"{d.entity_type}:{d.entity_id} illegal FSM transition {old_st!r} -> {new_st!r}",
-                        code="ILLEGAL_FSM_TRANSITION",
-                    )
+            allowed = transitions.get(old_st, ())
+            if new_st not in allowed:
+                raise InvariantError(
+                    f"{d.entity_type}:{d.entity_id} illegal FSM transition {old_st!r} -> {new_st!r}",
+                    code="ILLEGAL_FSM_TRANSITION",
+                )
+
+    if status_writes:
+        first_seen: dict[int, tuple[Entity, str, Any]] = {}
+        for obj, st_field, old_val, _new_val in status_writes:
+            if not isinstance(obj, Entity):
+                continue
+            oid = id(obj)
+            if oid not in first_seen:
+                first_seen[oid] = (obj, st_field, old_val)
+        for obj, st_field, first_old_st in first_seen.values():
+            cls = type(obj)
+            if cls.__name__ not in ontology.entities:
+                continue
+            transitions = cls.__oo_transitions__
+            if not transitions or st_field != cls.__oo_status_field__:
+                continue
+            key = (cls.__name__, str(obj.primary_key_value()))
+            if key in created_set:
+                continue
+            final_st = getattr(obj, st_field, None)
+            allowed = transitions.get(first_old_st, ())
+            if final_st not in allowed:
+                raise InvariantError(
+                    f"{cls.__name__}:{key[1]} illegal FSM transition {first_old_st!r} -> {final_st!r}",
+                    code="ILLEGAL_FSM_TRANSITION",
+                )
 
 
 class _ReadOnlyEntityView:
@@ -542,6 +584,8 @@ def _format_visible_tx_outputs(
     ret_val: Any,
     by_entity_masked: Mapping[str, set[str]],
     all_masked_fields: set[str],
+    pre_state_snapshots: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+    auto_id_entities: Mapping[tuple[str, str], str] | None = None,
 ) -> tuple[str, list[EntityDiff], list[dict[str, Any]], Any]:
     """Compute raw TOCTOU diff_hash and redact diffs/outbox/return_value per PSM Transparency & @masked."""
     from ..dsl import compute_diff_hash
@@ -550,7 +594,12 @@ def _format_visible_tx_outputs(
     domain_outbox = [
         ob for ob in staged_outbox if str(ob.get("origin") or "domain_commitment") != "psm_sync"
     ]
-    raw_diff_hash = compute_diff_hash(diffs, staged_outbox=domain_outbox)
+    raw_diff_hash = compute_diff_hash(
+        diffs,
+        staged_outbox=domain_outbox,
+        pre_state_snapshots=pre_state_snapshots,
+        auto_id_entities=auto_id_entities,
+    )
 
     visible_diffs = list(diffs)
     if not actor.unmasked and all_masked_fields:

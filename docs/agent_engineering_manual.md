@@ -488,12 +488,13 @@ class ReceptionDeskRole(Role):
 ### 教程 5 · 外周人工终端与结构化回执收件箱（`AgentInterface` & `WorkItem`）
 
 ```python
-from openontology import AgentInterface, Value, WorkItem, skill
-from openontology.runtime import OrganAdapter
+from openontology import AgentInterface, AttachmentRef, Value, WorkItem, skill
+from openontology.runtime import AgentAdapter
 
 class RepairReceiptForm(Value):
     repair_note: str = field(description="现场维修说明")
     parts_used: str = field(default="", description="更换配件明细")
+    photo: AttachmentRef | None = field(default=None, description="现场完工照片")
 
 @onto.agent_interface
 class FieldTechnicianOrgan(AgentInterface):
@@ -508,6 +509,8 @@ class DispatchWorkOrder(WorkItem):
     """外勤派单任务（支持结构化回执模型与共享池抢单锁）。"""
     __result_model__ = RepairReceiptForm
     ticket_id: Ref[RepairTicket] = field(index=True, description="关联报修单")
+
+# 运行态绑定外勤人类收件箱：rt.bind(FieldTechnicianOrgan, AgentAdapter(handler=None))
 ```
 
 - **内置 `WorkItem` 基类字段**：`item_id`（主键，经 `tx.generate_id(DispatchWorkOrder)` 传实体类生成）、`from_role`、`reply_role`、`to_target`、`operation`、`summary`、`payload`、`result_payload`、`resolution`、`status`（`OPEN`/`IN_PROGRESS`/`COMPLETED`/`REJECTED`/`CANCELLED`，界面全底座统一译作「待处理 / 处理中 / 已完成 / 已退回 / 已取消」）、`claimed_by` 与 `assignee_actor_id`。
@@ -549,7 +552,23 @@ rt.bind_human_role(dom.DispatcherRole)
   - 多岗位共享同一沙盘传 `sandbox_peer_session_id=<已有沙盘 session_id>`；跨世界联邦沙盘传 `federated_sandbox=True`（经 `SQLiteFederationRelay.clone_to` + `quiesce_lock` 一致性克隆参与方库与中继）；
   - 沙盘一键还原：`world_ops(session_id=..., op="reset_sandbox")`（仅沙盘允许，正式库以 `RESET_SANDBOX_FORBIDDEN_IN_LIVE` 硬拒），同步终止同沙盘目录的全部兄弟 Worker 并重新拉取当前正式库最新快照；
   - 推进时间：`world_ops(session_id=..., op="advance_clock", advance_seconds=...)`。
-- **热重载与表结构演进**：调 `world_ops(op="reload")` 热刷新会话；新增 `Entity` 重启自动建表，已有 `Entity` 加列/改列执行标准 SQL `ALTER TABLE`。
+- **热重载、在线热备与自动平滑迁移（SQLite WAL + PostgreSQL 多节点）**：
+  - 生产环境开启 `OO_AUTO_MIGRATE=1` 与 `OO_AUTO_BACKUP=1`（`prod_web_host` 默认开启）：启动前自动执行 `backup_sqlite_db`（或 PostgreSQL `backup_postgres_db`）在线一致热备，随后 `init_runtime_schema` 经 `plan_schema_migration` + `apply_safe_schema_migration` 自动安全增量建表/加列并记录 `ontology_schema_migrations`（严禁手工零散敲 `ALTER TABLE`；破坏性删列/改类型继续硬拦 `SCHEMA_DRIFT_DETECTED`）；
+  - **生产多用户并发 Web 宿主（`openontology.mcp.prod_web_host`）与企业三件套**：
+    ```bash
+    # 单机 SQLite WAL 或多节点 PostgreSQL 水平扩展部署（内置 UserAuthStore、CSRF、防暴力破解、后台 Outbox 清扫与按访客 Cookie 隔离的 /public 服务台）
+    /Users/guci/miniforge3/bin/python3.13 -m openontology.mcp.prod_web_host \
+      --runtime <slug>/runtime/<app>_runtime.py \
+      --db-url postgresql+psycopg://user:pass@pg:5432/app_db \
+      --auth-db-url postgresql+psycopg://user:pass@pg:5432/app_db \
+      --attachments-dir /mnt/shared/.attachments \
+      --node-id web-01 --host 127.0.0.1 --port 8080 --trust-proxy
+    ```
+  - **企业三件套内核 API**（100% OSDK RBAC/RLS/脱敏受控，前端由 `enterprise_tools.js` 自动挂载）：
+    - 表格导入/导出（`openontology/runtime/tabular.py`）：`build_import_template_csv`（RBAC 鉴权 + 纯中文表头）、`export_entity_tabular`（CSV/XLSX 脱敏 + 防公式注入）、`run_batch_import(dry_run=True|False, atomic=True)`（单 DB 事务全量原子提交/回滚 + 还原防公式前缀 + 跳过 `AttachmentRef` 列）；
+    - 内容寻址附件（`openontology/runtime/attachments.py`）：`AttachmentRef` + `AttachmentStore`（`OO_ATTACHMENTS_DIR`，SHA-256 去重、魔数校验与跨租户 RLS 403 拦截）；
+    - A4 单据打印（`openontology/runtime/print_doc.py`）：`render_entity_print_html`（纯中文标签、关联明细与隐私字段脱敏）。
+  - 调 `world_ops(op="reload")` 热刷新管理员会话（`public`/`mailbox` 严禁调用）。
 
 ---
 
@@ -564,7 +583,7 @@ rt.bind_human_role(dom.DispatcherRole)
    - 视觉几何硬检：用本地 `mmdc` / Chromium 渲染 Mermaid 蓝图，经 DOM `getBoundingClientRect()` 量化验证零文字溢出与节点碰撞。
 2. **M1 业务上线与多场景黑盒客户验收闭环（由 `oo-team` 独立执行）**：
    - **下限轴**：`check_pim_gates(..., check_subprocess_isolation=True)` + `run_brain_simulation` + `verify_differential_falsification(..., require_probe=True)`（`CORROBORATED` + `ΔS_ext` 对账 + `analyze_ledger_coverage` 覆盖率 X 光）；
-   - **上限轴（零剧透黑盒试客）**：同时拉起 Antigravity 本地工作台（`python3.13 -m openontology.mcp.workbench_harness --runtime <rt.py> --port <p1> --db <db>` 或 `--society-only --society-dir <dir>`）与 DSH Web 端（`dsh web --no-open --host 127.0.0.1 --port <p2>`），派出**只读 `docs/user_manual.md`** 的独立黑盒客户实测冷启动、公开服务台、多轮对话柜台、外周收件箱、AI 数字员工、跨租户越权与沙盘演练并截屏留证；
+   - **上限轴（零剧透无头 Playwright 多视角并发黑盒验收）**：生产业务验收优先拉起 `openontology.mcp.prod_web_host`（含 `/login` 多账号认证与按访客 Cookie 隔离 `/public`），本地多世界/沙盘演示可拉起 `workbench_harness` 及 DSH Web 端（`dsh web --no-open --host 127.0.0.1 --port <p2>`）；派出**只读 `docs/user_manual.md`** 的独立黑盒验收代理经**本机无头 Playwright Chromium + 多模态看图**并发覆盖业务核账、三视口 UI、权限合规、并发/韧性与架构白盒，全部零人类弹窗介入；
    - **独立只读 Meta-Auditor 终审签字（`SIGN_OFF` / `VETO_BACKFILL`）与双层棘轮**：确认 `P0 = 0, P1 = 0` 方可 `SIGN_OFF`；若归因属 M2 共性底座问题，由 `oo-team` 通过 `send_message` 自动派单给独立 M2 会话，M2 修完双端重打包并过 Gate 1–6 + Chromium 硬预言机后自动回执 `oo-team` 重启复测，全程零人工中转。
 
 ---
@@ -716,6 +735,10 @@ res = run_agent_to_counter_negotiation(
 | 精确金额 | `from decimal import Decimal` |
 | 多行明细表单（实时汇总） | `class LineIn(Value): ...` + 服务入参 `Annotated[list[LineIn], field(description="明细行")]` |
 | 条件筛选外键 / 安全选价 | `Ref.where(Supplier, status="active")` / `Ref.with_price(Product, "sale_price", status="active")` |
+| 附件凭证（实体 & 回执） | `AttachmentRef` + `AttachmentStore`（`OO_ATTACHMENTS_DIR`） |
+| 表格导出与单事务原子批导 | `export_entity_tabular` / `build_import_template_csv` / `run_batch_import(atomic=True)` |
+| A4 单据打印 | `render_entity_print_html`（`world_ops(op="render_print_doc")`） |
+| 多用户生产宿主与迁移备份 | `prod_web_host`（`UserAuthStore` + `/public`）+ `OO_AUTO_MIGRATE=1` + `backup_sqlite_db` / `backup_postgres_db` |
 | 情景工作台派生只读 KPI | `@op(readonly=True, kpi=True, kpi_unit="元", kpi_entity=Order, roles=(...), description="今日营收")` |
 | 公开对话柜台角色 | `@onto.role(public=True)` + `staff_roles = (...)` + `allowed_readonly_services = ("Svc.op",)` |
 | 意志律目标函数 | `@objective(goal="...", weight=...)`（`openontology.objectives`） |
@@ -731,8 +754,9 @@ res = run_agent_to_counter_negotiation(
 # 1. Antigravity MCP Apps 界面重打包与单测（唯一前端源头 ui/src/）
 cd /Users/guci/work/openontology_v2/plugins/antigravity-openontology/ui && bun build.mjs && node --test test/render.test.mjs
 
-# 2. DSH 右侧边栏直调插件重打包与单测（如有本地 DSH web profile 可按需同步 lib/client.js）
+# 2. DSH 右侧边栏直调插件重打包、单测并同步至本机 DSH Profile（防双端部署漂移！）
 cd /Users/guci/work/openontology_v2/plugins/dsh-openontology-m0 && bun build.mjs && node --test test/render.test.mjs
+cp -f /Users/guci/work/openontology_v2/plugins/dsh-openontology-m0/lib/client.js /Users/guci/.dsh/profiles/web/node_modules/dsh-openontology-m0/lib/client.js
 
 # 3. 六大架构边界门禁（Gate 1–6，含 Gate 5 单文件防膨胀红线）与核心回归
 /Users/guci/miniforge3/bin/python3.13 -m pytest -q \

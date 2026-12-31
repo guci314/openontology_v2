@@ -88,6 +88,7 @@ def render_entity_print_html(
     actor_label: str = "",
     printed_at: str | None = None,
     state_labels: Mapping[str, str] | None = None,
+    ref_labels: Mapping[str, Mapping[str, str]] | None = None,
     auto_print: bool = False,
 ) -> str:
     """Render a clean, standalone, A4 print-optimized HTML business voucher for any Entity."""
@@ -108,8 +109,10 @@ def render_entity_print_html(
             continue
         ch_lbls = f.get("choice_labels") if isinstance(f.get("choice_labels"), Mapping) else None
         st_lbls = state_labels if fname == "status" else None
+        top_ref_map = ref_labels.get(fname) if (isinstance(ref_labels, Mapping) and isinstance(ref_labels.get(fname), Mapping)) else None
+        disp_val = top_ref_map[str(raw_val)] if (top_ref_map is not None and raw_val is not None and str(raw_val) in top_ref_map) else raw_val
         formatted = _fmt_cell(
-            raw_val,
+            disp_val,
             state_labels=st_lbls,
             choice_labels=ch_lbls,
             is_numeric=bool(f.get("is_numeric")),
@@ -138,6 +141,7 @@ def render_entity_print_html(
             continue
         cols = rt_tbl.get("columns") or []
         r_state_labels = rt_tbl.get("state_labels") if isinstance(rt_tbl.get("state_labels"), Mapping) else {}
+        r_ref_labels = rt_tbl.get("ref_labels") if isinstance(rt_tbl.get("ref_labels"), Mapping) else {}
         ths = "".join(f"<th>{_esc(c.get('label') or c.get('name'))}</th>" for c in cols)
         trs = []
         for r in rows:
@@ -146,8 +150,12 @@ def render_entity_print_html(
                 cn = str(c.get("name") or "")
                 c_ch = c.get("choice_labels") if isinstance(c.get("choice_labels"), Mapping) else None
                 c_st = r_state_labels if cn == "status" else None
+                col_ref_map = r_ref_labels.get(cn) if isinstance(r_ref_labels.get(cn), Mapping) else None
+                cell_raw = r.get(cn)
+                if col_ref_map is not None and cell_raw is not None and str(cell_raw) in col_ref_map:
+                    cell_raw = col_ref_map[str(cell_raw)]
                 tds.append(
-                    f"<td>{_esc(_fmt_cell(r.get(cn), state_labels=c_st, choice_labels=c_ch, is_numeric=bool(c.get('is_numeric'))))}</td>"
+                    f"<td>{_esc(_fmt_cell(cell_raw, state_labels=c_st, choice_labels=c_ch, is_numeric=bool(c.get('is_numeric'))))}</td>"
                 )
             trs.append(f"<tr>{''.join(tds)}</tr>")
         rel_sections.append(

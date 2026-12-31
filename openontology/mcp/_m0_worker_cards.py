@@ -520,14 +520,26 @@ def build_related_tables(w: "M0SessionWorker", actual_cls: type[Any], pk_val: An
                 act_lbls = w._actor_labels_map()
                 if act_lbls:
                     child_ref_labels["claimed_by"] = act_lbls
+                    child_ref_labels["assignee_actor_id"] = act_lbls
                 if any(isinstance(r.get("result_payload"), Mapping) and r.get("result_payload") for r in raw_rows):
+                    def _fmt_rp_val(v: Any) -> str:
+                        if v is True:
+                            return "是"
+                        if v is False:
+                            return "否"
+                        if isinstance(v, Mapping) and "attachment_id" in v and "filename" in v:
+                            return f"📎 {v['filename']}"
+                        if isinstance(v, list):
+                            return "、".join(_fmt_rp_val(x) for x in v)
+                        return str(v)
+
                     child_cols.append({"name": "_receipt_summary", "label": "回执详情", "type": "str", "masked": False, "ref_target": None})
                     for sr, rr in zip(safe_rows, raw_rows):
                         rp = rr.get("result_payload")
                         if isinstance(rp, Mapping) and rp:
                             rf_labels = w._work_item_result_field_labels(rr)
                             sr["_receipt_summary"] = " · ".join(
-                                f"{rf_labels.get(k, k)}：{'是' if v is True else '否' if v is False else v}"
+                                f"{rf_labels.get(k, k)}：{_fmt_rp_val(v)}"
                                 for k, v in rp.items() if v not in (None, "", {}, [])
                             )
                         else:

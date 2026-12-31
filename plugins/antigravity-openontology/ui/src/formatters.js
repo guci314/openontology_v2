@@ -379,6 +379,9 @@ export function formatValue(val, fieldName = "", fieldLabel = "") {
     return val;
   }
   if (typeof val === "object" && !Array.isArray(val)) {
+    if (typeof val.attachment_id === "string" && val.attachment_id && typeof val.filename === "string") {
+      return `📎 ${val.filename}`;
+    }
     if ((typeof val.amount === "number" || typeof val.amount === "string") && typeof val.currency === "string") {
       const sym = resolveCurrencySymbol(val.currency);
       const amtFmt =

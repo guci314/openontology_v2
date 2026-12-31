@@ -31,12 +31,12 @@ onto = Ontology("my_biz")
 # 场景 A：对外提供契约（外部人员/系统调用）—— 契约类不加装饰器，由公开 Service 实现
 class GreetingContract(ServiceInterface):
     @op(readonly=True)
-    def greet(self, name: str) -> str: ...
+    def greet(self, name: Annotated[str, field(description="来客称呼")]) -> str: ...
 
 @onto.service
 class GreetingService(Service, GreetingContract):  # 自动 public=True，Gate 6 禁泄 Entity/Ref[T]
     @op(readonly=True)
-    def greet(self, tx: ReadContext, name: str) -> str:
+    def greet(self, tx: ReadContext, name: Annotated[str, field(description="来客称呼")]) -> str:
         return f"Hello, {name}!"
 
 # 场景 B：出站依赖外部系统 —— 统一用 onto.use(...) 声明
@@ -51,9 +51,15 @@ class CarrierAgent(AgentInterface):
 onto.use(ErpApi)
 onto.use(CarrierAgent)
 ```
+* **常用企业与对话原语**：
+  - 附件字段（实体字段及 `WorkItem.__result_model__` 均支持）：`from openontology import AttachmentRef`，如 `proof: AttachmentRef | None = field(default=None, description="合规凭证照片")`；
+  - 首页派生指标：`@op(readonly=True, kpi=True, kpi_unit="元", kpi_entity=Order, roles=(...), description="累计净收入")`（零必填参数）；
+  - 跨区域/全公司总览岗位：在 `@onto.role` 类体内声明 `rls_unscoped = True`；
+  - 对外公开对话柜台：`@onto.role(public=True)`，并在类体声明 `staff_roles = (...)`（**严禁将带 RLS 限制的区域岗位挂入无界全局柜台**，以免跨区越权看/答他区客户！）与 `allowed_readonly_services = ("PublicSvc.op",)`；
+  - 状态机防重入铁律：凡变更状态或产生资金/任务副作用的 `@action` 必须在入口显式校验前置状态（`if self.status != ...: raise InvariantError(...)`），配合内核 FSM 同态自环拦截形成双保险。
 * 严禁使用已废弃概念：`ProvidedPort`、`RequiredPort`、独立 `@query`、`overlay`、`Automation`。
 * 统一使用 `@op(readonly=True)` 与 `@op`；单实体状态变迁留在 `Entity.@action`，不要把 `Service` 写成贫血 CRUD。
-* **面向中国客户的纯中文图表与卡片标注**：为所有 `Entity`（类 docstring 首句）、`field(description="...")`、`@action` / `@op` / `@role` / `@invariant` / `ServiceInterface` / `AgentInterface` 写简明中文描述（如 `class RepairTicket(Entity): """报修工单：..."""`、`ticket_id: str = field(primary_key=True, description="工单编号")`），内核会自动将**全部四张确定性 Mermaid 图**（服务边界图、领域模型与红线图、状态流转图、泳道活动图）以及运行态卡片字段全部投影为纯中文。
+* **面向中国客户的纯中文图表与卡片标注（强制）**：为所有 `Entity`（类 docstring 首句）、`field(description="...")`、`@action` / `@op` / `@role` / `@invariant` / `ServiceInterface` / `AgentInterface` 写简明中文描述；**凡不与当前实体字段同名的 `@action` / `@op` 参数与 `WorkItem.payload` 键，一律使用 `Annotated[..., field(description="中文标签")]` 补齐中文描述**，避免表单与回执卡片裸露英文参数名。
 * **纯公开 `Service` 本体不需要伪造内部 `Role`**（`openontology_m0` 支持 `surface="public"` 直接调用公开服务）。
 
 ## 标准闭环（Reuse Stdlib -> Edit PIM -> Verify via MCP -> Brain Simulation -> Show Verbatim Mermaid）

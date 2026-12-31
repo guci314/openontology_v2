@@ -679,20 +679,36 @@ class M0SessionWorker:
                     prop["x-oo-choice-labels"] = ch_lbls
         return schema
 
+    @staticmethod
+    def _is_federation_protocol_service(sspec: Any) -> bool:
+        """Return True iff ``sspec`` implements a machine-to-machine B2B federation protocol."""
+        if not sspec.implements:
+            return False
+        svc_cls = getattr(sspec, "cls", None)
+        if svc_cls is not None:
+            for base in svc_cls.__mro__[1:]:
+                if base.__name__ in sspec.implements:
+                    if getattr(base, "__module__", "") == "openontology.protocols":
+                        return True
+                    if getattr(base, "federation_only", False) or getattr(base, "b2b_protocol", False):
+                        return True
+        return False
+
     def _public_surface_ops(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         write_ops: list[dict[str, Any]] = []
         readonly_ops: list[dict[str, Any]] = []
         seen_write: set[str] = set()
         # When an ontology declares a dedicated human-facing public portal/role alongside B2B
-        # machine-to-machine federation protocol providers (sspec.implements), hide federation
-        # protocol ops from the anonymous human web portal (they remain 100% live on Gateway/Bus).
+        # machine-to-machine federation protocol providers (from openontology.protocols or
+        # marked federation_only/b2b_protocol), hide ONLY those federation protocol ops from the
+        # anonymous human web portal (ordinary human-facing ServiceInterface contracts stay visible!).
         has_human_public_surface = bool(self.runtime.ontology.public_roles) or any(
-            (not sspec.implements)
+            (not self._is_federation_protocol_service(sspec))
             and any(op.public and not op.is_webhook and not getattr(op, "ui_hidden", False) for op in sspec.operations.values())
             for sspec in self.runtime.ontology.public_services.values()
         )
         for sname, sspec in sorted(self.runtime.ontology.public_services.items()):
-            if has_human_public_surface and sspec.implements:
+            if has_human_public_surface and self._is_federation_protocol_service(sspec):
                 continue
             for oname, ospec in sorted(sspec.operations.items()):
                 if not ospec.public or ospec.is_webhook or getattr(ospec, "ui_hidden", False):
@@ -1616,12 +1632,16 @@ class M0SessionWorker:
         action_params = dict(params.get("params") or {})
         expected_hash = params.get("expected_params_hash")
         expected_diff_hash = params.get("expected_diff_hash")
+        preview_auto_id_params: list[str] = []
         if expected_hash and str(expected_hash) in self._preview_param_store:
-            stored_params = self._preview_param_store[str(expected_hash)]
+            stored_entry = self._preview_param_store[str(expected_hash)]
+            if isinstance(stored_entry, dict) and "__oo_preview_params__" in stored_entry:
+                stored_params = dict(stored_entry["__oo_preview_params__"])
+                preview_auto_id_params = list(stored_entry.get("__oo_auto_id_params__") or ())
+            else:
+                stored_params = dict(stored_entry)
             action_params = restore_masked_placeholders(action_params, stored_params)
         raw_user_params = dict(action_params)
-        if not expected_hash:
-            action_params = self._fill_auto_id_params(action_name, action_params)
         try:
             pub_kind, pub_target, pub_op = self._assert_public_action_allowed(action_name)
             if expected_hash:
@@ -1631,6 +1651,11 @@ class M0SessionWorker:
                         f"Action params hash mismatch for {action_name!r}: expected {expected_hash!r}, got {actual_hash!r}",
                         code="PARAMS_HASH_MISMATCH",
                     )
+            exec_params = dict(action_params)
+            # Clear auto-generated preview PKs back to blank so OntologyRuntime.execute() allocates
+            # a collision-free sequential ID atomically INSIDE BEGIN IMMEDIATE (zero gkpj races!).
+            for ap_name in preview_auto_id_params:
+                exec_params[ap_name] = ""
             before_n = len(self.runtime.dispatch_log)
             self._sync_live_clock(persist=True)
             if self.surface == "public" and pub_kind == "service" and self.gateway is not None:
@@ -1640,14 +1665,14 @@ class M0SessionWorker:
                         pub_target,
                         pub_op,
                         idempotency_key=params.get("idempotency_key"),
-                        **action_params,
+                        **exec_params,
                     )
                 else:
                     gw_res = self.gateway.invoke_service(
                         pub_target,
                         pub_op,
                         expected_diff_hash=str(expected_diff_hash) if expected_diff_hash else None,
-                        **action_params,
+                        **exec_params,
                     )
                 res_run_id = gw_res.run_id
                 res_diff_hash = None
@@ -1664,12 +1689,28 @@ class M0SessionWorker:
                 res = self.sdk.actions.invoke(
                     action_name,
                     expected_diff_hash=str(expected_diff_hash) if expected_diff_hash else None,
-                    **action_params,
+                    **exec_params,
                 )
                 res_run_id = res.run_id
                 res_diff_hash = res.diff_hash
                 res_staged_outbox = list(res.staged_outbox or ())
                 result_dict = res.model_dump(mode="json")
+                # Reflect the actual atomically allocated PK(s) into display params for the committed card
+                aspec_disp = self.runtime.ontology.actions.get(action_name)
+                if aspec_disp is not None:
+                    hints_disp = self.runtime.ontology.infer_action_param_hints(aspec_disp)
+                    for ap_name, h_info in hints_disp.items():
+                        auto_info = h_info.get("auto_id") if isinstance(h_info, Mapping) else None
+                        if auto_info and (
+                            ap_name in preview_auto_id_params
+                            or action_params.get(ap_name) is None
+                            or (isinstance(action_params.get(ap_name), str) and not action_params.get(ap_name).strip())
+                        ):
+                            ent_name = str(auto_info.get("entity") or "")
+                            for d in res.diff:
+                                if d.op == "CREATE" and d.entity_type == ent_name:
+                                    action_params[ap_name] = d.entity_id
+                                    break
         except Exception as exc:
             if self.emit_cards:
                 setattr(exc, "_oo_card", self._build_rejected_service_card(action_name, raw_user_params, exc))
@@ -1748,17 +1789,35 @@ class M0SessionWorker:
                 )
             return out_form
         raw_user_params = dict(action_params)
-        action_params = self._fill_auto_id_params(action_name, action_params)
+        blank_auto_params: list[str] = []
+        hints_dry = self.runtime.ontology.infer_action_param_hints(aspec) if aspec is not None else {}
+        for pname, h_info in hints_dry.items():
+            auto_info = h_info.get("auto_id") if isinstance(h_info, Mapping) else None
+            if auto_info:
+                rv = raw_user_params.get(pname)
+                if rv is None or (isinstance(rv, str) and not rv.strip()):
+                    blank_auto_params.append(pname)
         try:
             self._assert_public_action_allowed(action_name)
             self._sync_live_clock(persist=False)
-            res = self.sdk.actions.dry_run(action_name, **action_params)
+            res = self.sdk.actions.dry_run(action_name, **raw_user_params)
         except Exception as exc:
             if self.emit_cards:
                 setattr(exc, "_oo_card", self._build_rejected_service_card(action_name, raw_user_params, exc))
             raise
+        action_params = dict(raw_user_params)
+        for ap_name in blank_auto_params:
+            auto_info = (hints_dry.get(ap_name) or {}).get("auto_id") or {}
+            ent_name = str(auto_info.get("entity") or "")
+            for d in res.diff:
+                if d.op == "CREATE" and d.entity_type == ent_name:
+                    action_params[ap_name] = d.entity_id
+                    break
         p_hash = compute_params_hash(action_name, action_params)
-        self._preview_param_store[p_hash] = dict(action_params)
+        self._preview_param_store[p_hash] = {
+            "__oo_preview_params__": dict(action_params),
+            "__oo_auto_id_params__": list(blank_auto_params),
+        }
         if len(self._preview_param_store) > 64:
             self._preview_param_store.pop(next(iter(self._preview_param_store)))
         result_dict = res.model_dump(mode="json")
@@ -2155,7 +2214,7 @@ class M0SessionWorker:
         op = str(params["op"])
         if op in ("counter_open_thread", "counter_send_message", "counter_list_threads", "counter_reply", "counter_set_mode"):
             return _handle_counter_ops(self, op, params)
-        if op in ("export_tabular", "import_tabular", "upload_attachment", "get_attachment", "render_print_doc"):
+        if op in ("export_tabular", "import_tabular", "import_template", "upload_attachment", "get_attachment", "render_print_doc"):
             from ._m0_worker_enterprise import handle_enterprise_ops
 
             return handle_enterprise_ops(self, op, params)
@@ -2271,6 +2330,12 @@ class M0SessionWorker:
         raise ValueError(f"Unsupported worker world_ops op {op!r}")
 
     def close(self) -> None:
+        att = getattr(self, "_attachment_store", None)
+        if att is not None and hasattr(att, "close"):
+            try:
+                att.close()
+            except Exception:
+                pass
         self.runtime.close()
 
 
@@ -2321,6 +2386,8 @@ def _main() -> int:
                 data = worker.call_readonly_service(args)
             elif cmd == "world_ops":
                 data = worker.world_ops(args)
+            elif cmd == "dispatch_pending_outbox":
+                data = {"dispatched": worker.runtime.dispatch_pending_outbox(limit=int(args.get("limit") or 200))}
             elif cmd == "find_linked_actors":
                 data = _find_linked_actors(worker.runtime, str(args.get("external_identity") or ""))
             elif cmd == "check_access":
@@ -2376,9 +2443,15 @@ def _main() -> int:
             err_payload: dict[str, Any] = {"ok": False, "error": err_code, "message": err_msg}
             if card is not None:
                 err_payload["card"] = card
-                c_msg = ((card.get("payload") or {}).get("error") or {}).get("message")
+                c_err = (card.get("payload") or {}).get("error") or {}
+                c_msg = c_err.get("message")
+                c_code = c_err.get("code")
                 if c_msg:
                     err_payload["message"] = str(c_msg)
+                if c_code in ("DUPLICATE_KEY", "DB_LOCK_CONFLICT", "MISSING_REQUIRED_FIELD"):
+                    err_payload["error"] = str(c_code)
+            elif err_code in ("gkpj", "e3q8"):
+                err_payload["error"] = "DUPLICATE_KEY" if err_code == "gkpj" else "DB_LOCK_CONFLICT"
             _emit(err_payload)
             if worker is None:
                 return 0

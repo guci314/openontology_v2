@@ -480,7 +480,7 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
             if len(ent_labels) > 4:
                 ent_preview += f" 等{len(ent_labels)}类"
             inv_line = f"<br/>{len(onto.invariants)} 条业务红线" if onto.invariants else ""
-            sb.append(f'        DOM_CORE[("📦 领域模型<br/>{ent_preview}{inv_line}")]')
+            sb.append(f'        DOM_CORE[("📦 核心单据与台账<br/>{ent_preview}{inv_line}")]')
         sb.append("    end")
 
     if onto.service_interfaces or onto.agent_interfaces:
@@ -703,8 +703,7 @@ def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
                 dm.append(f"    class {rm_name} {{")
             dm.append("        <<回执契约>>")
             for fname, finfo in rm_cls.model_fields.items():
-                ft = getattr(finfo.annotation, "__name__", "文本")
-                ft_zh = onto._TYPE_ZH_LABELS.get(ft, ft)
+                ft_zh = onto._mm_annotation_type_label(finfo.annotation, domain_entities)
                 f_disp = onto._mm_class_member_name(finfo.description, fallback=fname, max_len=14)
                 dm.append(f"        +{ft_zh} {f_disp}")
             dm.append("    }")

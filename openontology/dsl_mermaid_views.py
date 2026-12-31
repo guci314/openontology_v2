@@ -1138,6 +1138,19 @@ _NEG_STATE_TOKENS: tuple[str, ...] = (
     "defaulted",
     "escalat",
     "penalt",
+    "exception",
+    "isolat",
+    "abnormal",
+    "anomal",
+    "quarantin",
+    "excursion",
+    "damage",
+    "defect",
+    "fault",
+    "alarm",
+    "scrap",
+    "write_off",
+    "written_off",
 )
 _ABORT_METHOD_TOKENS: tuple[str, ...] = (
     "cancel",
@@ -1154,6 +1167,14 @@ _ABORT_METHOD_TOKENS: tuple[str, ...] = (
     "forfeit",
     "mark_overdue",
     "escalat",
+    "exception",
+    "isolat",
+    "quarantin",
+    "abnormal",
+    "excursion",
+    "scrap",
+    "write_off",
+    "damage",
 )
 _ROLLBACK_METHOD_TOKENS: tuple[str, ...] = (
     "unaudit",
@@ -1169,6 +1190,10 @@ _ROLLBACK_METHOD_TOKENS: tuple[str, ...] = (
     "refund",
     "chargeback",
     "resubmit",
+    "redispatch",
+    "re_dispatch",
+    "reissue",
+    "re_issue",
 )
 _EDIT_METHOD_TOKENS: tuple[str, ...] = (
     "reassign",
@@ -1273,7 +1298,13 @@ def _classify_happy_path_action(
     dispatches = action_dispatches.get(aname, ())
     outbox_dispatches = action_outbox_dispatches.get(aname, ())
 
-    # 1. Negative / abort / cancel / reject / force_close / overdue / escalation transitions
+    def _is_neg_init_entity(ename: str) -> bool:
+        if ename not in fsm_info:
+            return False
+        e_init, _, e_neg, _ = fsm_info[ename]
+        return bool(e_init and e_init in e_neg)
+
+    # 1. Negative / abort / cancel / reject / force_close / overdue / exception / isolation transitions
     if transitions:
         all_neg = True
         for t_ent, _f_sts, t_st in transitions:
@@ -1283,13 +1314,32 @@ def _classify_happy_path_action(
                 break
         if all_neg:
             return False, "作废与异常分支"
-    elif not creates and any(tok in stem for tok in _ABORT_METHOD_TOKENS):
-        return False, "作废与异常分支"
+    if creates:
+        all_created_neg = True
+        for c_ent, c_init in creates:
+            _, _, c_neg, _ = fsm_info.get(c_ent, (None, {}, set(), 0))
+            c_init_neg = bool(
+                c_init
+                and (c_init in c_neg or any(tok in str(c_init).lower() for tok in _NEG_STATE_TOKENS))
+            )
+            if not (c_init_neg or _is_neg_init_entity(c_ent)):
+                all_created_neg = False
+                break
+        if all_created_neg:
+            return False, "作废与异常分支"
+    if any(tok in stem for tok in _ABORT_METHOD_TOKENS):
+        if not transitions:
+            return False, "作废与异常分支"
 
-    # 2. Rollback / unaudit / revert / refund / recovery-from-rejected transitions
+    # 2. Rollback / unaudit / revert / refund / recovery-from-rejected / exception-recovery transitions
     if any(tok in stem for tok in _ROLLBACK_METHOD_TOKENS):
         return False, "退回与反审"
     if transitions:
+        # Actions owned by or operating exclusively on an exception-lifecycle entity (initial state itself is negative)
+        if (aspec.entity_cls is not None and _is_neg_init_entity(aspec.entity_cls.__name__)) or all(
+            _is_neg_init_entity(t_ent) for t_ent, _f_sts, _t_st in transitions
+        ):
+            return False, "退回与反审"
         # Recovery/resubmit actions whose ONLY source states are negative (e.g. rejected -> submitted)
         all_from_neg = True
         has_from_checked = False
@@ -1785,12 +1835,74 @@ def render_happy_path(
             for up_doc in req_docs:
                 if up_doc in created_here or onto.resolve_entity_kind(up_doc) in ("master", "ledger"):
                     continue
+                up_fsm = fsm_info.get(up_doc)
+                up_neg = up_fsm[2] if up_fsm else set()
+                up_state_reqs = [
+                    st
+                    for re_e, re_sts in sem.get("state_requires", ())
+                    if re_e == up_doc
+                    for st in re_sts
+                    if st not in up_neg
+                ]
+                is_stateless_child = bool(up_fsm is not None and all(c not in fsm_info for c in created_here))
+
                 # Prefer linking from the upstream doc's forward approval/submit actions rather than raw draft creation,
                 # excluding any action that consumes/transitions the entity created right here (prevents inverted edges!).
                 def _consumes_created(cand_act: str) -> bool:
                     c_sem = all_semantics.get(cand_act, {})
                     c_touched = set(c_sem.get("requires", ())) | {t[0] for t in c_sem.get("transitions", ())}
                     return bool(c_touched & created_here)
+
+                already_linked_from_state_req = bool(
+                    up_state_reqs
+                    and any(
+                        u in {nids[pr] for st in up_state_reqs for pr in producers.get((up_doc, st), ()) if pr in nids}
+                        and v == nids[aname]
+                        for u, _, v in raw_edges
+                    )
+                )
+
+                if is_stateless_child:
+                    # Stateless child/line-item action (e.g. add_cargo_item(parent_id: Ref[MainDoc])):
+                    # NEVER chain after parent's terminal/later transitions! Link right after state_requires
+                    # producer (already wired in Section 1) or parent creator, and feed into the parent's
+                    # next forward transition out of that anchor state so chronological order stays faithful.
+                    if not already_linked_from_state_req:
+                        up_sources = [a for a in doc_creators.get(up_doc, ()) if a != aname and not _consumes_created(a)]
+                        for src_act in up_sources:
+                            if any(u == nids[aname] and v == nids[src_act] for u, _, v in raw_edges):
+                                continue
+                            _push_edge(nids[src_act], "-->", nids[aname])
+                    has_child_consumer = any(
+                        other_a != aname
+                        and bool(
+                            (set(all_semantics.get(other_a, {}).get("requires", ())) | {t[0] for t in all_semantics.get(other_a, {}).get("transitions", ())})
+                            & created_here
+                        )
+                        for other_a in kept_actions
+                    )
+                    if not has_child_consumer and up_fsm is not None:
+                        up_init, up_dist, _, _ = up_fsm
+                        anchor_states = up_state_reqs or ([up_init] if up_init else [])
+                        for st in anchor_states:
+                            st_rank = up_dist.get(st, 0)
+                            for co in consumers.get((up_doc, st), ()):
+                                if co == aname or co not in nids:
+                                    continue
+                                co_sem = all_semantics.get(co, {})
+                                advances_from_st = any(
+                                    te == up_doc
+                                    and st in f_sts
+                                    and t_st not in up_neg
+                                    and up_dist.get(t_st, 0) > st_rank
+                                    for te, f_sts, t_st in co_sem.get("transitions", ())
+                                )
+                                if advances_from_st and not any(u == nids[co] and v == nids[aname] for u, _, v in raw_edges):
+                                    _push_edge(nids[aname], "-->", nids[co])
+                    continue
+
+                if already_linked_from_state_req:
+                    continue
 
                 up_sources = [a for a in doc_ready_actions.get(up_doc, ()) if a != aname and not _consumes_created(a)]
                 # If non-waiting ready actions exist (e.g. receipt handler producing 'approved'),

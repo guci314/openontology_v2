@@ -12,7 +12,7 @@ from ..runtime.attachments import AttachmentStore
 from ..runtime.migrations import resolve_sqlite_file_path
 from ..runtime.print_doc import render_entity_print_html
 from ..runtime.security import json_safe as _json_safe
-from ..runtime.tabular import export_entity_tabular, run_batch_import
+from ..runtime.tabular import build_import_template_csv, export_entity_tabular, run_batch_import
 
 if TYPE_CHECKING:
     from ._m0_worker import M0SessionWorker
@@ -21,6 +21,7 @@ ENTERPRISE_WORLD_OPS = frozenset(
     {
         "export_tabular",
         "import_tabular",
+        "import_template",
         "upload_attachment",
         "get_attachment",
         "render_print_doc",
@@ -75,6 +76,17 @@ def handle_enterprise_ops(w: "M0SessionWorker", op: str, params: Mapping[str, An
             "content_base64": base64.b64encode(res["bytes"]).decode("ascii"),
         }
 
+    if op == "import_template":
+        action_name = str(params.get("action") or "").strip()
+        tpl = build_import_template_csv(w.runtime, w.actor, action_name)
+        return {
+            "action": tpl["action"],
+            "filename": tpl["filename"],
+            "mime_type": tpl["mime_type"],
+            "columns": tpl["columns"],
+            "content_base64": base64.b64encode(tpl["bytes"]).decode("ascii"),
+        }
+
     if op == "import_tabular":
         action_name = str(params.get("action") or "").strip()
         filename = str(params.get("filename") or "import.csv").strip()
@@ -122,7 +134,12 @@ def handle_enterprise_ops(w: "M0SessionWorker", op: str, params: Mapping[str, An
     if op == "get_attachment":
         att_id = str(params.get("attachment_id") or "").strip()
         store = _resolve_attachment_store(w)
-        rec, raw_bytes = store.load(att_id, actor=w.actor, world_uri=w.runtime.world_uri)
+        rec, raw_bytes = store.load(
+            att_id,
+            actor=w.actor,
+            world_uri=w.runtime.world_uri,
+            rls_unscoped=w.runtime._is_rls_unscoped(w.actor),
+        )
         return {
             "attachment_id": rec.attachment_id,
             "filename": rec.filename,
@@ -185,6 +202,12 @@ def handle_enterprise_ops(w: "M0SessionWorker", op: str, params: Mapping[str, An
             if role_disp and base_actor and role_disp not in base_actor
             else base_actor
         )
+        top_ref_labels = w._resolve_ref_labels_for_rows(ecls, [safe_item])
+        act_lbls_map = w._actor_labels_map()
+        if act_lbls_map:
+            for fn, val in safe_item.items():
+                if fn not in masked and isinstance(val, str) and val in act_lbls_map:
+                    top_ref_labels.setdefault(fn, {})[val] = act_lbls_map[val]
         clk_dt = w.runtime.clock.now
         local_dt = clk_dt.astimezone() if clk_dt.tzinfo is not None else clk_dt
         html_doc = render_entity_print_html(
@@ -198,6 +221,7 @@ def handle_enterprise_ops(w: "M0SessionWorker", op: str, params: Mapping[str, An
             actor_label=actor_label,
             printed_at=local_dt.strftime("%Y-%m-%d %H:%M"),
             state_labels=state_labels,
+            ref_labels=top_ref_labels,
         )
         return {
             "entity": entity_name,

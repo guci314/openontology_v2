@@ -493,6 +493,7 @@ def on_sync_outbox_acknowledged(
     raw_result: Any,
     *,
     is_sandbox_intercepted: bool = False,
+    conn: Any = None,
 ) -> None:
     """Auto-bind returned external ID into PSM ``ontology_sync_links`` after Outbox ACK."""
     if str(ob_rec.get("origin") or "") != "psm_sync":
@@ -522,8 +523,8 @@ def on_sync_outbox_acknowledged(
                     extracted_ext_id = str(v).strip()
                     break
 
-    with runtime.engine.begin() as conn:
-        existing = conn.execute(select(links_tbl).where(links_tbl.c.link_key == lkey)).mappings().first()
+    def _apply(c: Any) -> None:
+        existing = c.execute(select(links_tbl).where(links_tbl.c.link_key == lkey)).mappings().first()
         prev_ext = str(existing["external_id"]) if (existing and existing.get("external_id")) else None
         eff_ext = extracted_ext_id or prev_ext
         if is_sandbox_intercepted:
@@ -534,7 +535,7 @@ def on_sync_outbox_acknowledged(
             new_status = "SYNCED"
 
         if existing is None:
-            conn.execute(
+            c.execute(
                 links_tbl.insert().values(
                     link_key=lkey,
                     target=target,
@@ -555,7 +556,7 @@ def on_sync_outbox_acknowledged(
             cur_last_call = existing.get("last_call_id")
             if cur_last_call is not None and call_id and str(cur_last_call) != call_id:
                 return
-            conn.execute(
+            c.execute(
                 links_tbl.update()
                 .where(
                     links_tbl.c.link_key == lkey,
@@ -571,6 +572,11 @@ def on_sync_outbox_acknowledged(
                 )
             )
 
+    if conn is not None:
+        _apply(conn)
+    else:
+        runtime._run_write_tx(_apply)
+
 
 def on_sync_outbox_failed(
     runtime: "OntologyRuntime",
@@ -578,6 +584,7 @@ def on_sync_outbox_failed(
     *,
     new_status: str,
     safe_error: str,
+    conn: Any = None,
 ) -> None:
     """Record redacted failure/dead-letter state on ``ontology_sync_links`` (guarded by ``last_call_id``)."""
     if str(ob_rec.get("origin") or "") != "psm_sync":
@@ -590,11 +597,12 @@ def on_sync_outbox_failed(
         return
     lkey = sync_link_key(target, etype, eid)
     links_tbl = runtime._sync_links_tbl
-    with runtime.engine.begin() as conn:
+
+    def _apply(c: Any) -> None:
         conds = [links_tbl.c.link_key == lkey]
         if call_id:
             conds.append(or_(links_tbl.c.last_call_id == call_id, links_tbl.c.last_call_id.is_(None)))
-        conn.execute(
+        c.execute(
             links_tbl.update()
             .where(*conds)
             .values(
@@ -603,6 +611,11 @@ def on_sync_outbox_failed(
                 updated_at=runtime.clock.now,
             )
         )
+
+    if conn is not None:
+        _apply(conn)
+    else:
+        runtime._run_write_tx(_apply)
 
 
 def on_sync_outbox_requeued(
@@ -656,7 +669,7 @@ def upsert_master_sync_link(
     lkey = sync_link_key(target, entity_type, entity_id)
     now = runtime.clock.now
     clean_rls = {str(k): str(v) for k, v in (rls_tags or {}).items() if v is not None and str(v) != ""}
-    with runtime.engine.begin() as conn:
+    def _apply_upsert(conn: Any) -> None:
         existing = conn.execute(select(links_tbl).where(links_tbl.c.link_key == lkey)).mappings().first()
         if existing is None:
             conn.execute(
@@ -688,6 +701,8 @@ def upsert_master_sync_link(
                     updated_at=now,
                 )
             )
+
+    runtime._run_write_tx(_apply_upsert)
 
 
 def query_sync_links(

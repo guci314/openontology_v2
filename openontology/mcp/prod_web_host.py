@@ -67,29 +67,78 @@ from ..runtime.migrations import (
     list_sqlite_backups,
     resolve_sqlite_file_path,
 )
-from .m0_tools import M0_APP_URI, create_m0_mcp_server
+from .m0_tools import M0_APP_URI, OpenSessionParams, create_m0_mcp_server
 
 _SESSION_COOKIE_NAME = "oo_session"
+_PUBLIC_VISITOR_COOKIE_NAME = "oo_pub_visitor"
 _SCRYPT_N = 16384
 _SCRYPT_R = 8
 _SCRYPT_P = 1
 _SCRYPT_DKLEN = 32
 
-_ADMIN_ONLY_WORLD_OPS = frozenset(
+# Strict non-admin world_ops allowlists (fail-closed: ANY unrecognised or admin/society/debug op is 403!)
+_NON_ADMIN_ALLOWED_WORLD_OPS = frozenset(
     {
-        "society_overview",
-        "create_world",
-        "delete_world",
-        "list_registry",
-        "bind_slot",
-        "unbind_slot",
-        "manage_actor",
-        "reload_session",
-        "reset_sandbox",
-        "set_handler_mode",
-        "society_counter_set_mode",
+        "ledger",
+        "clock_status",
+        "sync_wall_clock",
+        "pending_organs",
+        "list_actors",
+        "list_bindings",
+        "identity_directory",
+        "counter_list_threads",
+        "counter_reply",
+        "counter_set_mode",
+        "export_tabular",
+        "import_tabular",
+        "import_template",
+        "upload_attachment",
+        "get_attachment",
+        "render_print_doc",
     }
 )
+_MAILBOX_ALLOWED_WORLD_OPS = frozenset(
+    {
+        "clock_status",
+        "upload_attachment",
+        "get_attachment",
+    }
+)
+_PUBLIC_ALLOWED_WORLD_OPS = frozenset(
+    {
+        "counter_open_thread",
+        "counter_send_message",
+        "counter_list_threads",
+    }
+)
+_PUBLIC_ALLOWED_TOOLS = frozenset(
+    {
+        "get_role_handbook",
+        "call_readonly_service",
+        "dry_run_action",
+        "invoke_action",
+        "world_ops",
+    }
+)
+_SENSITIVE_PATH_KEYS = frozenset({"db_url", "db_path", "runtime_module", "sandbox_source_db", "sandbox_target_db", "adapter_state_dir"})
+
+
+def _strip_sensitive_paths(obj: Any) -> bool:
+    """Recursively remove server filesystem paths from non-admin RPC payloads (returns True if modified)."""
+    changed = False
+    if isinstance(obj, dict):
+        for k in list(obj.keys()):
+            if k in _SENSITIVE_PATH_KEYS:
+                obj.pop(k, None)
+                changed = True
+            else:
+                if _strip_sensitive_paths(obj[k]):
+                    changed = True
+    elif isinstance(obj, list):
+        for item in obj:
+            if _strip_sensitive_paths(item):
+                changed = True
+    return changed
 
 
 class AuthError(Exception):
@@ -228,7 +277,7 @@ class UserAuthStore:
                 cur = dbapi_conn.cursor()
                 try:
                     cur.execute("PRAGMA journal_mode=WAL")
-                    cur.execute("PRAGMA busy_timeout=5000")
+                    cur.execute("PRAGMA busy_timeout=10000")
                 finally:
                     cur.close()
 
@@ -266,6 +315,7 @@ class UserAuthStore:
             self._meta,
             Column("m0_session_id", String(128), primary_key=True),
             Column("token_hash", String(128), nullable=False),
+            Column("username", String(128), nullable=False, default=""),
             Column("node_id", String(128), nullable=False),
             Column("created_at", String(64), nullable=False),
             Index("ix_oo_web_workers_tok", "token_hash"),
@@ -294,6 +344,18 @@ class UserAuthStore:
     def _init_db(self) -> None:
         with self._lock:
             self._meta.create_all(self._engine)
+            # Backfill username column on pre-existing users_auth DBs (safe additive migration)
+            try:
+                from sqlalchemy import inspect as _sa_insp
+
+                w_cols = {c["name"] for c in _sa_insp(self._engine).get_columns("oo_web_session_workers")}
+                if "username" not in w_cols:
+                    with self._engine.begin() as conn:
+                        conn.execute(
+                            text("ALTER TABLE oo_web_session_workers ADD COLUMN username VARCHAR(128) NOT NULL DEFAULT ''")
+                        )
+            except Exception:
+                pass
             if self.db_path is not None and self.db_path.is_file():
                 try:
                     os.chmod(self.db_path, 0o600)
@@ -555,11 +617,25 @@ class UserAuthStore:
             assert auth_fail is not None
             raise auth_fail
 
-    def bind_m0_session(self, raw_token: str, m0_session_id: str, *, node_id: str = "default") -> None:
+    def bind_m0_session(
+        self,
+        raw_token: str,
+        m0_session_id: str,
+        *,
+        node_id: str = "default",
+        username: str = "",
+    ) -> None:
         th = _token_digest(raw_token)
         sid = str(m0_session_id)
         now = datetime.now(timezone.utc).isoformat()
         with self._lock, self._engine.begin() as conn:
+            eff_user = str(username or "").strip()
+            if not eff_user:
+                u_row = conn.execute(
+                    select(self._sessions_tbl.c.username).where(self._sessions_tbl.c.token_hash == th)
+                ).first()
+                if u_row is not None:
+                    eff_user = str(u_row[0] or "")
             conn.execute(
                 update(self._sessions_tbl).where(self._sessions_tbl.c.token_hash == th).values(m0_session_id=sid)
             )
@@ -571,26 +647,61 @@ class UserAuthStore:
                     self._workers_tbl.insert().values(
                         m0_session_id=sid,
                         token_hash=th,
+                        username=eff_user,
                         node_id=str(node_id),
                         created_at=now,
                     )
                 )
+            else:
+                conn.execute(
+                    update(self._workers_tbl)
+                    .where(self._workers_tbl.c.m0_session_id == sid)
+                    .values(token_hash=th, username=eff_user, node_id=str(node_id))
+                )
 
-    def owns_m0_session(self, token_hash: str, m0_session_id: str) -> bool:
-        """Check whether ``m0_session_id`` was issued to this authenticated session (on this OR a peer replica)."""
+    def owns_m0_session(
+        self,
+        token_hash: str,
+        m0_session_id: str,
+        *,
+        username: str | None = None,
+    ) -> bool:
+        """Check whether ``m0_session_id`` belongs to this authenticated user (strictly blocks cross-user hijack)."""
         sid = str(m0_session_id or "").strip()
         if not sid:
             return False
+        want_user = str(username or "").strip()
         with self._engine.connect() as conn:
             row = conn.execute(
-                select(self._workers_tbl.c.token_hash).where(self._workers_tbl.c.m0_session_id == sid)
+                select(self._workers_tbl.c.token_hash, self._workers_tbl.c.username).where(
+                    self._workers_tbl.c.m0_session_id == sid
+                )
             ).first()
             if row is not None:
-                return hmac.compare_digest(str(row[0]), str(token_hash))
+                if hmac.compare_digest(str(row[0]), str(token_hash)):
+                    return True
+                if want_user:
+                    w_user = str(row[1] or "").strip()
+                    if w_user and hmac.compare_digest(w_user, want_user):
+                        return True
+                    # Back-compat fallback for pre-migration rows without username populated
+                    if not w_user:
+                        owner_row = conn.execute(
+                            select(self._sessions_tbl.c.username).where(self._sessions_tbl.c.token_hash == str(row[0]))
+                        ).first()
+                        if owner_row is not None and hmac.compare_digest(str(owner_row[0]), want_user):
+                            return True
             srow = conn.execute(
-                select(self._sessions_tbl.c.token_hash).where(self._sessions_tbl.c.m0_session_id == sid)
+                select(self._sessions_tbl.c.token_hash, self._sessions_tbl.c.username).where(
+                    self._sessions_tbl.c.m0_session_id == sid
+                )
             ).first()
-            return bool(srow is not None and hmac.compare_digest(str(srow[0]), str(token_hash)))
+            if srow is not None:
+                if hmac.compare_digest(str(srow[0]), str(token_hash)):
+                    return True
+                if want_user and hmac.compare_digest(str(srow[1]), want_user):
+                    return True
+            return False
 
     def verify_session(self, raw_token: str | None) -> AuthenticatedSession | None:
         if not raw_token:
@@ -913,6 +1024,97 @@ PROD_WORKBENCH_HOST_HTML = """<!doctype html>
 </html>
 """
 
+PUBLIC_PORTAL_HOST_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>对外客户自助服务台 · __SITE_TITLE__</title>
+<style>
+  html, body { margin:0; padding:0; height:100%; background:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; }
+  .shell { display:flex; flex-direction:column; height:100vh; height:100dvh; }
+  .topbar {
+    display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between;
+    padding:8px 14px; background:#0f172a; color:#f8fafc; min-height:46px;
+  }
+  .brand { font-weight:700; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .badge { font-size:12px; padding:3px 10px; border-radius:999px; background:#1e293b; border:1px solid #334155; color:#cbd5e1; }
+  .stage { flex:1; min-height:0; }
+  iframe { width:100%; height:100%; border:0; display:block; background:#fff; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <span class="brand">__SITE_TITLE__ · 客户自助服务台</span>
+    <span class="badge">独立访客会话</span>
+  </header>
+  <div class="stage"><iframe id="appFrame" src="/public/app.html"></iframe></div>
+</div>
+<script>
+  const PUB_CTX = __PUB_CTX_JSON__;
+  const frame = document.getElementById("appFrame");
+  async function rpc(method, params) {
+    const r = await fetch("/api/public/rpc", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-OO-CSRF-Token": PUB_CTX.csrf_token,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: Math.floor(Math.random() * 1e9), method, params }),
+    });
+    return await r.json();
+  }
+  function postToApp(msg) {
+    if (frame.contentWindow) frame.contentWindow.postMessage(msg, window.location.origin);
+  }
+  async function loadPublicPortal() {
+    const resp = await rpc("tools/call", {
+      name: "get_role_handbook",
+      arguments: { session_id: PUB_CTX.session_id, emit_cards: true },
+    });
+    if (resp && resp.result) {
+      postToApp({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: resp.result });
+    }
+  }
+  window.addEventListener("message", async (ev) => {
+    if (ev.source !== frame.contentWindow) return;
+    const msg = ev.data;
+    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+    const { id, method, params } = msg;
+    if (method === "ui/initialize") {
+      postToApp({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion: "2026-01-26",
+          hostInfo: { name: "openontology-prod-public", version: "4.1.0" },
+          hostCapabilities: { serverTools: {} },
+          hostContext: { theme: "light", displayMode: "inline", hideSessionBar: true },
+        },
+      });
+      return;
+    }
+    if (method === "ui/notifications/initialized") {
+      await loadPublicPortal();
+      return;
+    }
+    if (method === "tools/call") {
+      const resp = await rpc("tools/call", params || {});
+      if (resp && resp.error !== undefined) {
+        postToApp({ jsonrpc: "2.0", id, error: resp.error });
+      } else {
+        postToApp({ jsonrpc: "2.0", id, result: resp ? resp.result : {} });
+      }
+      return;
+    }
+    if (id !== undefined) postToApp({ jsonrpc: "2.0", id, result: {} });
+  });
+</script>
+</body>
+</html>
+"""
+
 
 def _safe_script_json(obj: Any) -> str:
     return (
@@ -945,6 +1147,7 @@ def create_production_web_server(
     auto_backup: bool = True,
     backup_keep_last: int = 14,
     max_live_workers: int = 32,
+    outbox_sweep_interval: float = 5.0,
     extra_routes: Mapping[str, Callable[..., bool]] | None = None,
 ) -> tuple[ThreadingHTTPServer, Any, UserAuthStore]:
     """Create a production multi-user authenticated concurrent HTTP server for an ontology runtime.
@@ -1005,6 +1208,8 @@ def create_production_web_server(
     auth_store = UserAuthStore(eff_auth_url, db_url=eff_auth_url)
     srv = create_m0_mcp_server(
         allow_admin=True,
+        switcher_mode="production",
+        allow_multi_user_sessions=True,
         session_store_path=eff_work / f"sessions_{eff_node_id}.json",
         society_dir=eff_work / "society",
         max_live_workers=max(8, int(max_live_workers)),
@@ -1019,8 +1224,26 @@ def create_production_web_server(
     app_cache_lock = threading.Lock()
     node_m0_map: dict[str, str] = {}
     node_m0_lock = threading.RLock()
+    pub_visitor_sessions: dict[str, dict[str, str]] = {}
+    pub_visitor_lock = threading.RLock()
     safe_title = html.escape(site_title, quote=True)
     login_html_bytes = LOGIN_PAGE_HTML.replace("__SITE_TITLE__", safe_title).encode("utf-8")
+
+    # Background Outbox Sweeper (flushes PENDING / FAILED / expired-lease outbox rows after contention or crash)
+    sweeper_stop = threading.Event()
+
+    def _outbox_sweeper_loop() -> None:
+        interval = max(0.25, float(outbox_sweep_interval or 5.0))
+        while not sweeper_stop.wait(interval):
+            try:
+                srv.session_manager.dispatch_pending_outbox(limit=200)
+            except Exception:
+                pass
+
+    sweeper_thread: threading.Thread | None = None
+    if outbox_sweep_interval and float(outbox_sweep_interval) > 0:
+        sweeper_thread = threading.Thread(target=_outbox_sweeper_loop, name=f"oo-outbox-sweeper-{eff_node_id}", daemon=True)
+        sweeper_thread.start()
 
     def _check_business_db_ready() -> bool:
         if eff_sqlite_file is not None:
@@ -1063,13 +1286,55 @@ def create_production_web_server(
                 open_args["db_url"] = eff_db_url
             if user.rls_tags:
                 open_args["rls_tags"] = dict(user.rls_tags)
-            res = srv.call_tool("open_session", open_args)
-            if not res.get("ok"):
-                raise AuthError("SESSION_INIT_FAILED", str(res.get("message") or "无法初始化岗位会话"), status_code=500)
-            sid = str(res["data"]["session_id"])
+            try:
+                opened = srv.session_manager.open_session(
+                    OpenSessionParams.model_validate(open_args),
+                    worker_allow_admin=bool(user.is_admin),
+                )
+            except Exception as exc:
+                raise AuthError("SESSION_INIT_FAILED", str(exc) or "无法初始化岗位会话", status_code=500) from exc
+            sid = str(opened["session_id"])
             node_m0_map[auth_sess.token_hash] = sid
-            auth_store.bind_m0_session(raw_token, sid, node_id=eff_node_id)
+            auth_store.bind_m0_session(raw_token, sid, node_id=eff_node_id, username=user.username)
             return sid
+
+    def _ensure_public_visitor_session(raw_visitor_tok: str) -> dict[str, str]:
+        vhash = _token_digest(raw_visitor_tok)
+        visitor_actor_id = f"ext:visitor:{vhash[:12]}"
+        with pub_visitor_lock:
+            existing_sids = {s["session_id"] for s in srv.session_manager.list_sessions()}
+            rec = pub_visitor_sessions.get(vhash)
+            if rec is not None and rec["session_id"] in existing_sids:
+                return rec
+            open_args: dict[str, Any] = {
+                "runtime_module": runtime_module,
+                "role": "__public__",
+                "actor_id": visitor_actor_id,
+                "actor_display_name": "外部访客",
+                "surface": "public",
+                "mode": "live",
+                "emit_cards": True,
+                "unmasked": False,
+                "ui_initiated": True,
+            }
+            if eff_sqlite_file is not None:
+                open_args["db_path"] = str(eff_sqlite_file)
+            else:
+                open_args["db_url"] = eff_db_url
+            opened = srv.session_manager.open_session(
+                OpenSessionParams.model_validate(open_args),
+                worker_allow_admin=False,
+            )
+            csrf_tok = rec["csrf_token"] if rec is not None else secrets.token_urlsafe(24)
+            out_rec = {
+                "session_id": str(opened["session_id"]),
+                "csrf_token": csrf_tok,
+                "actor_id": visitor_actor_id,
+            }
+            pub_visitor_sessions[vhash] = out_rec
+            if len(pub_visitor_sessions) > 512:
+                pub_visitor_sessions.pop(next(iter(pub_visitor_sessions)))
+            return out_rec
 
     class ProdHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *a: Any) -> None:
@@ -1113,7 +1378,7 @@ def create_production_web_server(
             actual_port = self.server.server_address[1]
             return parsed.hostname in ("127.0.0.1", "localhost") and parsed.port == actual_port
 
-        def _read_cookie_token(self) -> str | None:
+        def _read_cookie_named(self, name: str) -> str | None:
             raw_cookie = self.headers.get("Cookie")
             if not raw_cookie:
                 return None
@@ -1122,8 +1387,23 @@ def create_production_web_server(
                 c.load(raw_cookie)
             except Exception:
                 return None
-            morsel = c.get(_SESSION_COOKIE_NAME)
+            morsel = c.get(name)
             return str(morsel.value) if morsel and morsel.value else None
+
+        def _read_cookie_token(self) -> str | None:
+            return self._read_cookie_named(_SESSION_COOKIE_NAME)
+
+        def _set_public_visitor_cookie_header(self, raw_token: str) -> str:
+            parts = [
+                f"{_PUBLIC_VISITOR_COOKIE_NAME}={raw_token}",
+                "Path=/",
+                "HttpOnly",
+                "SameSite=Lax",
+                f"Max-Age={auth_store.session_ttl_seconds}",
+            ]
+            if self._is_https():
+                parts.append("Secure")
+            return "; ".join(parts)
 
         def _require_auth(self, *, require_csrf: bool = False) -> tuple[AuthenticatedSession, str] | None:
             raw_tok = self._read_cookie_token()
@@ -1233,6 +1513,36 @@ def create_production_web_server(
                 return
             if path == "/login":
                 self._send(200, login_html_bytes, "text/html; charset=utf-8")
+                return
+            if path in ("/public", "/public/"):
+                raw_vtok = self._read_cookie_named(_PUBLIC_VISITOR_COOKIE_NAME)
+                new_cookie_hdr: dict[str, str] | None = None
+                if not raw_vtok:
+                    raw_vtok = secrets.token_urlsafe(24)
+                    new_cookie_hdr = {"Set-Cookie": self._set_public_visitor_cookie_header(raw_vtok)}
+                try:
+                    vctx = _ensure_public_visitor_session(raw_vtok)
+                except Exception as exc:
+                    self._send_json(404, {"ok": False, "error": "NO_PUBLIC_SURFACE", "message": str(exc)})
+                    return
+                pub_payload = {
+                    "session_id": vctx["session_id"],
+                    "csrf_token": vctx["csrf_token"],
+                }
+                page = (
+                    PUBLIC_PORTAL_HOST_HTML.replace("__SITE_TITLE__", safe_title)
+                    .replace("__PUB_CTX_JSON__", _safe_script_json(pub_payload))
+                    .encode("utf-8")
+                )
+                self._send(200, page, "text/html; charset=utf-8", extra_headers=new_cookie_hdr)
+                return
+            if path == "/public/app.html":
+                with app_cache_lock:
+                    if "html" not in app_html_cache:
+                        res = srv.read_resource(M0_APP_URI)
+                        app_html_cache["html"] = res["contents"][0]["text"].encode("utf-8")
+                    body = app_html_cache["html"]
+                self._send(200, body, "text/html; charset=utf-8")
                 return
             if path == "/api/auth/me":
                 auth = self._require_auth(require_csrf=False)
@@ -1539,6 +1849,80 @@ def create_production_web_server(
                 self._send_json(200 if res.get("ok") else 400, res)
                 return
 
+            if path == "/api/public/rpc":
+                ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if ctype != "application/json":
+                    self._send_json(415, {"error": {"code": -32600, "message": "Content-Type must be application/json"}})
+                    return
+                origin = str(self.headers.get("Origin") or "").strip()
+                if origin and not self._is_same_origin(origin):
+                    self._send_json(403, {"error": {"code": -32003, "message": "禁止跨站请求"}})
+                    return
+                raw_vtok = self._read_cookie_named(_PUBLIC_VISITOR_COOKIE_NAME)
+                if not raw_vtok:
+                    self._send_json(401, {"error": {"code": -32001, "message": "访客会话未初始化，请先打开 /public"}})
+                    return
+                try:
+                    vctx = _ensure_public_visitor_session(raw_vtok)
+                except Exception as exc:
+                    self._send_json(404, {"error": {"code": -32004, "message": str(exc)}})
+                    return
+                supplied_csrf = str(self.headers.get("X-OO-CSRF-Token") or "")
+                if not supplied_csrf or not hmac.compare_digest(supplied_csrf, vctx["csrf_token"]):
+                    self._send_json(403, {"error": {"code": -32003, "data": {"code": "CSRF_INVALID"}, "message": "CSRF 校验失败，请刷新页面重试"}})
+                    return
+                req = self._read_json_body()
+                if req is None:
+                    return
+                if req.get("method") != "tools/call" or not isinstance(req.get("params"), dict):
+                    self._send_json(403, {"error": {"code": -32003, "message": "对外服务台仅支持公开业务调用"}})
+                    return
+                tname = str(req["params"].get("name") or "")
+                targs = req["params"].get("arguments")
+                if not isinstance(targs, dict):
+                    targs = {}
+                    req["params"]["arguments"] = targs
+                if tname not in _PUBLIC_ALLOWED_TOOLS:
+                    self._send_json(
+                        403,
+                        {
+                            "error": {
+                                "code": -32003,
+                                "data": {"code": "PUBLIC_SURFACE_FORBIDDEN"},
+                                "message": f"对外服务台禁止调用内部工具：{tname}",
+                            }
+                        },
+                    )
+                    return
+                if tname == "world_ops":
+                    wop = str(targs.get("op") or "").strip().lower()
+                    if wop not in _PUBLIC_ALLOWED_WORLD_OPS:
+                        self._send_json(
+                            403,
+                            {
+                                "error": {
+                                    "code": -32003,
+                                    "data": {"code": "PUBLIC_SURFACE_FORBIDDEN"},
+                                    "message": f"对外服务台禁止执行操作：{wop}",
+                                }
+                            },
+                        )
+                        return
+                    # Strictly pin caller identity to this visitor's isolated cookie identity (zero cross-visitor bleed!)
+                    targs["caller_world_uri"] = vctx["actor_id"]
+                    targs.pop("world_uri", None)
+                    targs.pop("instance_id", None)
+                targs["session_id"] = vctx["session_id"]
+                targs["ui_initiated"] = True
+                resp = srv.handle_rpc(req) or {}
+                if isinstance(resp.get("result"), dict):
+                    sc = resp["result"].get("structuredContent")
+                    if isinstance(sc, dict) and _strip_sensitive_paths(sc):
+                        if isinstance(resp["result"].get("content"), list) and resp["result"]["content"]:
+                            resp["result"]["content"][0]["text"] = json.dumps(sc, ensure_ascii=False, default=str)
+                self._send_json(200, resp)
+                return
+
             if path == "/rpc":
                 ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                 if ctype != "application/json":
@@ -1574,16 +1958,33 @@ def create_production_web_server(
                                 },
                             )
                             return
+                        if sess.user.surface == "mailbox" and tname in ("list_sessions", "list_active_sessions"):
+                            self._send_json(
+                                403,
+                                {
+                                    "error": {
+                                        "code": -32003,
+                                        "data": {"code": "PRIVILEGE_ESCALATION_FORBIDDEN"},
+                                        "message": "外勤终端无权列举平台会话列表",
+                                    }
+                                },
+                            )
+                            return
                         if tname == "world_ops":
                             wop = str(targs.get("op") or "").strip().lower()
-                            if wop in _ADMIN_ONLY_WORLD_OPS:
+                            allowed_ops = (
+                                _MAILBOX_ALLOWED_WORLD_OPS
+                                if sess.user.surface == "mailbox"
+                                else _NON_ADMIN_ALLOWED_WORLD_OPS
+                            )
+                            if wop not in allowed_ops:
                                 self._send_json(
                                     403,
                                     {
                                         "error": {
                                             "code": -32003,
                                             "data": {"code": "PRIVILEGE_ESCALATION_FORBIDDEN"},
-                                            "message": f"当前账号无权执行管理操作：{wop}",
+                                            "message": f"当前账号无权执行管理或越权操作：{wop}",
                                         }
                                     },
                                 )
@@ -1591,9 +1992,9 @@ def create_production_web_server(
 
                     req_sid = str(targs.get("session_id") or "").strip()
                     if req_sid and req_sid != bound_sid:
-                        if auth_store.owns_m0_session(sess.token_hash, req_sid):
-                            # Seamless sticky-less multi-node failover: session_id belonged to THIS SAME
-                            # authenticated user on a peer replica -> rewrite transparently to this node's worker!
+                        if auth_store.owns_m0_session(sess.token_hash, req_sid, username=sess.user.username):
+                            # Seamless sticky-less multi-node failover & post-restart stale-tab continuity:
+                            # session_id belonged to THIS SAME authenticated user -> rewrite to active worker!
                             targs["session_id"] = bound_sid
                         elif not sess.user.is_admin:
                             self._send_json(
@@ -1607,7 +2008,7 @@ def create_production_web_server(
                                 },
                             )
                             return
-                    if tname not in ("open_session", "list_sessions", "open_m0_workbench") and not req_sid:
+                    if tname not in ("open_session", "list_sessions", "list_active_sessions", "open_m0_workbench") and not req_sid:
                         targs["session_id"] = bound_sid
                     if tname == "open_m0_workbench" and not sess.user.is_admin:
                         targs["session_id"] = bound_sid
@@ -1625,28 +2026,29 @@ def create_production_web_server(
                 # NO global lock here! Concurrent requests across users execute in parallel via per-session rec.io_lock!
                 resp = srv.handle_rpc(req) or {}
 
-                # Filter session lists so non-admin users NEVER see peer employees' session_ids or rosters
+                # Filter session lists & strip server filesystem paths so non-admin users NEVER see peer sessions or host paths
                 if (
                     not sess.user.is_admin
                     and req.get("method") == "tools/call"
                     and isinstance(req.get("params"), dict)
-                    and req["params"].get("name") in ("list_sessions", "open_m0_workbench", "world_ops")
                     and isinstance(resp.get("result"), dict)
                 ):
                     sc = resp["result"].get("structuredContent")
                     if isinstance(sc, dict) and isinstance(sc.get("data"), dict):
-                        changed = False
-                        if isinstance(sc["data"].get("sessions"), list):
-                            sc["data"]["sessions"] = [
-                                s for s in sc["data"]["sessions"] if isinstance(s, dict) and s.get("session_id") == bound_sid
-                            ]
-                            changed = True
-                        if isinstance(sc["data"].get("linked_identities"), list):
-                            sc["data"]["linked_identities"] = []
-                            changed = True
-                        if "roster" in sc["data"]:
-                            sc["data"]["roster"] = None
-                            changed = True
+                        changed = _strip_sensitive_paths(sc)
+                        call_tname = req["params"].get("name")
+                        if call_tname in ("list_sessions", "list_active_sessions", "open_m0_workbench", "world_ops"):
+                            if isinstance(sc["data"].get("sessions"), list):
+                                sc["data"]["sessions"] = [
+                                    s for s in sc["data"]["sessions"] if isinstance(s, dict) and s.get("session_id") == bound_sid
+                                ]
+                                changed = True
+                            if isinstance(sc["data"].get("linked_identities"), list):
+                                sc["data"]["linked_identities"] = []
+                                changed = True
+                            if "roster" in sc["data"]:
+                                sc["data"]["roster"] = None
+                                changed = True
                         if changed and isinstance(resp["result"].get("content"), list) and resp["result"]["content"]:
                             resp["result"]["content"][0]["text"] = json.dumps(sc, ensure_ascii=False, default=str)
 
@@ -1663,11 +2065,18 @@ def create_production_web_server(
     class _ProdThreadingHTTPServer(ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = True
+        request_queue_size = 128
+
+        def server_close(self) -> None:
+            sweeper_stop.set()
+            super().server_close()
 
     httpd = _ProdThreadingHTTPServer((host, port), ProdHandler)
     httpd.auth_store = auth_store  # type: ignore[attr-defined]
     httpd.mcp_server = srv  # type: ignore[attr-defined]
     httpd.db_path = eff_db  # type: ignore[attr-defined]
+    httpd._outbox_sweeper_stop = sweeper_stop  # type: ignore[attr-defined]
+    httpd._outbox_sweeper_thread = sweeper_thread  # type: ignore[attr-defined]
     return httpd, srv, auth_store
 
 

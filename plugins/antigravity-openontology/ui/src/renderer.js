@@ -230,16 +230,21 @@ export function createM0CardController({ root, doc, bridge }) {
       state.writeGeneration = (state.writeGeneration || 0) + 1;
     }
     const prev = state.currentCard;
+    // Always exit CounterChat / StaffReception overlay when navigating to a new card or switching session
+    if (state._counterChat) state._counterChat.open = false;
+    if (state._staffQueue) state._staffQueue.open = false;
     if (prev && prev.session_id && card.session_id && prev.session_id !== card.session_id) {
       // Cross-session switch always closes switcher/bindings drawers & isolates cross-world state
       state._switcherOpen = false;
       state._bindingsOpen = false;
       state._bindingsData = null;
       state._bindingsError = null;
+      state._lastSubmittedFormDraft = null;
       state.linkedIdentities = [];
       state.history = [];
     } else if (card.card_type === "role" || card.card_type === "mailbox") {
       // Role workbench & Mailbox home are root screens — always reset navigation stack
+      state._lastSubmittedFormDraft = null;
       state.history = [];
     } else if (!replaceTop && prev && prev.card_id !== card.card_id) {
       const sameEntityDetail =
@@ -359,6 +364,13 @@ export function createM0CardController({ root, doc, bridge }) {
 
   async function executeWriteAction({ sessionId, action, params, niceLabel, directCommit = true }) {
     const sid = sessionId || state.activeSessionId;
+    // Retain locally typed draft values in memory ONLY across validation failure so masked fields
+    // are not wiped to blank when server redacts params to '***'; cleared immediately on commit!
+    state._lastSubmittedFormDraft = {
+      sessionId: sid,
+      action: String(action || ""),
+      params: params && typeof params === "object" ? { ...params } : {},
+    };
     if (!directCommit) {
       return invokeServerTool(
         "dry_run_action",
@@ -411,6 +423,7 @@ export function createM0CardController({ root, doc, bridge }) {
       return commitParsed;
     }
     state.writeGeneration = (state.writeGeneration || 0) + 1;
+    state._lastSubmittedFormDraft = null;
     const committedCard = commitParsed.card;
     if (committedCard && committedCard.payload && committedCard.payload.phase === "committed") {
       state.lastCommittedCard = committedCard;
@@ -551,6 +564,37 @@ export function createM0CardController({ root, doc, bridge }) {
             const box = el("div", "oo-field");
             const lbl = String(rs?.description || rs?.title || formatFieldLabel(rk));
             box.appendChild(el("label", "oo-label", lbl + (rReq.has(rk) ? " *" : "")));
+            const isAttachmentField = Boolean(
+              rs &&
+                (rs["x-oo-attachment"] ||
+                  rs.format === "oo-attachment" ||
+                  (Array.isArray(rs.anyOf) &&
+                    rs.anyOf.some((s) => s && (s["x-oo-attachment"] || s.format === "oo-attachment"))))
+            );
+            if (isAttachmentField) {
+              box.className = "oo-field oo-field-wide";
+              const attCtrl = createAttachmentInputWithCtx(
+                { documentRef, root, state, el, bridge, setBanner },
+                {
+                  fname: rk,
+                  fieldTitle: lbl,
+                  initialValue: isAttachmentRefObj(rs?.default) ? rs.default : null,
+                  disabled: false,
+                  sessionId: execParams.session_id || state.activeSessionId,
+                }
+              );
+              attCtrl.node.setAttribute("data-oo-result-field", rk);
+              box.appendChild(attCtrl.node);
+              rGrid.appendChild(box);
+              structCtrls.set(rk, {
+                ctrl: attCtrl.node,
+                getAttachment: attCtrl.getValue,
+                rtype: "attachment",
+                required: rReq.has(rk),
+                label: lbl,
+              });
+              continue;
+            }
             const rtype = resolvePropType(rs);
             let c;
             if (rtype === "boolean") {
@@ -675,7 +719,15 @@ export function createM0CardController({ root, doc, bridge }) {
           if (structCtrls.size > 0) {
             const rp = {};
             for (const [rk, rm] of structCtrls.entries()) {
-              if (rm.rtype === "boolean") {
+              if (rm.rtype === "attachment") {
+                const attVal = typeof rm.getAttachment === "function" ? rm.getAttachment() : null;
+                if (!attVal && rm.required) {
+                  errLine.textContent = `请上传必填附件：${rm.label}`;
+                  errLine.style.display = "";
+                  return;
+                }
+                if (attVal) rp[rk] = attVal;
+              } else if (rm.rtype === "boolean") {
                 const bVal = typeof rm.getBool === "function" ? rm.getBool() : Boolean(rm.ctrl.checked);
                 if (bVal === null && rm.required) {
                   errLine.textContent = `请选择必填项：${rm.label}`;
@@ -1080,9 +1132,19 @@ export function createM0CardController({ root, doc, bridge }) {
       if (!payloadObj || typeof payloadObj !== "object") return;
       const entries = Object.entries(payloadObj).filter(([, v]) => v !== "" && v !== null && v !== undefined);
       if (entries.length === 0) return;
-      const kv = el("div", "oo-kv");
+      const kv = el("div", "oo-kv oo-kv-badges");
+      const mbSid = card.session_id || state.activeSessionId;
       for (const [k, v] of entries) {
         const lbl = formatFieldLabel(k, (extraLabels && extraLabels[k]) || "", fieldLabels);
+        if (isAttachmentRefObj(v)) {
+          const wrap = el("span", "oo-badge");
+          wrap.appendChild(el("span", "", `${lbl}：`));
+          wrap.appendChild(
+            renderAttachmentChipWithCtx({ documentRef, root, state, el, bridge, setBanner }, v, mbSid)
+          );
+          kv.appendChild(wrap);
+          continue;
+        }
         const valStr =
           ENUM_VALUE_FIELDS.has(k) && typeof v === "string"
             ? formatStatus(v)
@@ -1227,7 +1289,16 @@ export function createM0CardController({ root, doc, bridge }) {
         const rKv = el("div", "oo-kv oo-kv-badges");
         if (Array.isArray(latest.fields) && latest.fields.length > 0) {
           for (const rf of latest.fields) {
-            rKv.appendChild(el("span", "oo-badge", `${formatFieldLabel(rf.key, rf.label)}：${formatValue(rf.value, rf.key)}`));
+            if (isAttachmentRefObj(rf.value)) {
+              const wrap = el("span", "oo-badge");
+              wrap.appendChild(el("span", "", `${formatFieldLabel(rf.key, rf.label)}：`));
+              wrap.appendChild(
+                renderAttachmentChipWithCtx({ documentRef, root, state, el, bridge, setBanner }, rf.value, sid)
+              );
+              rKv.appendChild(wrap);
+            } else {
+              rKv.appendChild(el("span", "oo-badge", `${formatFieldLabel(rf.key, rf.label)}：${formatValue(rf.value, rf.key)}`));
+            }
           }
         } else if (latest.resolution) {
           rKv.textContent = latest.resolution;
@@ -1976,6 +2047,7 @@ export function createM0CardController({ root, doc, bridge }) {
             invokeServerTool,
             executeWriteAction,
             render,
+            onToggleStaffQueue: () => counterChatCbs.toggleStaffQueue(),
             renderInboxSection: (hostEl, c) => renderRoleInboxSection(el, hostEl, c, { renderWorkItemAction, showEmpty: true }),
             renderRepliesSection: (hostEl, c) => renderRoleRepliesSection(el, hostEl, c, state, { renderWorkItemAction, render }),
           })
@@ -2072,7 +2144,6 @@ export function createM0CardController({ root, doc, bridge }) {
           },
         })
       );
-      if (counterChatCbs.ensureQueue().open) shell.appendChild(renderStaffReceptionDrawer(el, state, counterChatCbs));
       if (state._bindingsOpen) {
         shell.appendChild(
           renderBindingsPanel(el, state, {
@@ -2084,6 +2155,9 @@ export function createM0CardController({ root, doc, bridge }) {
           })
         );
       }
+    }
+    if (counterChatCbs.ensureQueue().open && state.currentCard && !isPublicActive) {
+      shell.appendChild(renderStaffReceptionDrawer(el, state, counterChatCbs));
     }
     if (state._sopDrawerOpen && state.currentCard && !isPublicActive) {
       shell.appendChild(renderSopDrawer(el, state, { onClose: () => { state._sopDrawerOpen = false; render(); } }));

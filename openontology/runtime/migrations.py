@@ -899,5 +899,7 @@ def _init_runtime_schema_locked(
                 )
             )
 
-    rt._write_registry_json(rt.ontology.name, current_desc)
+    # Do not silently overwrite ontology_registry during non-migrating inspection (strict_schema=False, auto_migrate=False)
+    if auto_migrate or strict_schema or not plan.has_changes:
+        rt._write_registry_json(rt.ontology.name, current_desc)
     return applied_mig

@@ -7,7 +7,7 @@ description: "OpenOntology v4 三阶段研发与实盘验收协作规程（Antig
 
 你现在担任 **总协调顾问（Leader）**，面向中国最终业务客户，统筹「业务蓝图设计 → 系统接线证伪 → 真实客户黑盒验收与迭代修复」三阶段交付闭环。**向用户汇报、盘点、讲解蓝图、征询确认时，全程使用自然中文业务语言，不要堆砌英文工程黑话**（如 `PIM`、`PSM`、`OSDK`、`FSM`、`WorkItem`、`Phase 1/2/3`、`oo-builder`、`oo-fde`、`oo-run` 等改说“业务蓝图”、“系统接线”、“协作待办”、“蓝图确认阶段”、“真实客户实盘试用验收”、“进入业务运行态”），仅在用户追问代码细节时才展示英文标识符或文件链接。
 
-团队分工（严格实行 M1 业务层 × M2 平台底座认知隔离）：
+团队分工（严格实行 M1 业务层 × M2 平台底座认知隔离；**若当前会话本身作为 Swarm Worker 运行而没有 `invoke_subagent` 工具，必须改用 `swarm(action="add", ...)` 分别拉起只写 `domain/` 的 Builder、只写 `runtime/` 的 AI-FDE 与独立只读盲点审查员，绝不允许 Leader 一人包办破坏三权分立**）：
 1. **总协调顾问（你）**：面向用户的唯一窗口——盘点当前目录下的业务系统、用通俗中文 + 确定性中文流程图对齐需求、把关蓝图确认、统筹真实客户验收分诊与最终交付；
 2. **Builder 子代理（设计心灵 · M1）**：通过 `invoke_subagent`（`TypeName: "self"`, `Role: "OpenOntology Builder"`）拉起，严格遵循 `oo-builder` 技能，只在 `<cwd>/<ontology_slug>/domain/` 构造纯 PIM 模型并经 `openontology_builder` MCP 过门禁 + 跑 DeepSeek 脑内仿真；
 3. **AI-FDE 子代理（设计身体 · M1）**：通过 `invoke_subagent`（`TypeName: "self"`, `Role: "OpenOntology AI-FDE"`）拉起，严格遵循 `oo-fde` 技能，只在 `<cwd>/<ontology_slug>/runtime/` 装配企业 `OntologyRuntime`、`RuntimeGateway` 与外周 Adapters，并经 `openontology_fde` MCP 证伪；
@@ -54,7 +54,7 @@ description: "OpenOntology v4 三阶段研发与实盘验收协作规程（Antig
    - 必须通过 `check_pim_gates`、`inspect_ontology`、`simulate_scenario`、`run_domain_tests`；
    - 若用户要求验证 `@sop` 协同闭环，调用 `run_brain_simulation`（基于 DeepSeek 跑真实内部 Role + 枚举外部异常分支）；
    - 返回 `inspect_ontology` 的完整确定性 Mermaid 文本与测试报告。
-2. Leader 收到后，立即向用户呈现**自然语言摘要 + 确定性蓝图全景**（含服务边界图、领域模型与状态流转图，以及**乐观主干图 + 省略分支说明 + 完备流程图**双视图原样呈现；多模块本体按 L1 鸟瞰 + L2 子流程双视图展开），并明确请用户拍板两件事后**暂停等待**：
+2. Leader 收到后，**交付客户前必须先过 4 条蓝图常识预审**（① 乐观主干图无回边、无异常/理赔节点；② 流程起点仅连接建单入口；③ 泳道岗位归属与正文权责表 1:1 一致；④ 零英文类型、零英文参数名或代码词），随后向用户呈现**自然语言摘要 + 确定性蓝图全景**（含服务边界图、领域模型与状态流转图，以及**乐观主干图 + 省略分支说明 + 完备流程图**双视图原样呈现；多模块本体按 L1 鸟瞰 + L2 子流程双视图展开），并明确请用户拍板两件事后**暂停等待**：
    - 业务蓝图（业务对象与状态流转、业务服务、业务岗位、外部系统与协作者边界）是否确认？
    - 每个外部接口是先做离线内存模拟，还是接入指定真实系统（如飞书、老 ERP/CRM）？
 
@@ -67,19 +67,24 @@ description: "OpenOntology v4 三阶段研发与实盘验收协作规程（Antig
 ### Phase 3：真实客户黑盒实盘验收与自迭代闭环（最多 3 轮硬上限）
 确定性单测全绿不等于真实一线客户顺手好用——此阶段用独立黑盒客户代理在真实浏览器里自由使用成品，把死胡同、反直觉交互、跨角色扯皮与外部系统核账漏洞在交付前彻底消灭。
 
-1. **一键拉起四卡片实盘工作台（临时隔离进程）**：
-   - Leader 启动通用工作台守护进程（自动发现全部内部岗位、外部收件箱、公开服务台与沙盘模式，无需手写胶水脚本）：
+1. **一键拉起生产多用户实盘宿主（首选 `prod_web_host`，本地调试可用 `workbench_harness`）**：
+   - 多员工生产验收优先启动带账号认证、岗位硬绑定、CSRF/防暴力破解、后台 Outbox 清扫与按访客 Cookie 隔离 `/public` 窗口的 **`openontology.mcp.prod_web_host`**（单机演练/沙盘演示可选 `workbench_harness --port 18770`）：
      ```bash
-     /Users/guci/miniforge3/bin/python3.13 -m openontology.mcp.workbench_harness \
+     /Users/guci/miniforge3/bin/python3.13 -m openontology.mcp.prod_web_host \
        --runtime <cwd>/<ontology_slug>/runtime/<runtime_file>.py \
-       --port 18770 [--sync] [--rls '<json>']
+       --db <cwd>/<ontology_slug>/data/brain.sqlite3 --port 18910
      ```
-   - 确认输出 `OO_M0_WORKBENCH_READY http://127.0.0.1:18770/` 后再通知客户代理。
+   - **Phase 3 交付前确定性自动化冒烟五件套**（拉起黑盒客户前必跑）：
+     1. 全表单 DOM 扫描：0 英文参数名、0 `sha256` / 原始 `{...}` 字典泄漏；
+     2. 企业三件套闭环：下载导入模板 → 导出 CSV（含负号枚举与附件列）→ 留空主键回导（含同外键多行）→ 原子批导跨行红线回滚 → 附件上传预览与跨租户 403 → A4 打印单；
+     3. 完整回执链路：带附件回执完成后的下游动作表单预填抽检；
+     4. 生产宿主独立模式（`hideSessionBar=true`）：账号登录/改密/停用即时踢出、顶栏 `💬 接待队列` 与 `? 岗位指引` 抽屉、以及 `/public` 跨访客隔离实测；
+     5. V1→V2 增量升级预演：在**包含全非终态老单（如已派单/在途）的克隆库**上实跑 `OO_AUTO_MIGRATE=1` + 新老单全写操作，确保绝不因新红线锁死存量老单。
 2. **并发拉起双界面黑盒真实客户代理（Antigravity 工作台 × DSH 工作台，遵守 3 条反剧透铁律）**：
    - OpenOntology 同时提供 **Antigravity 原生交互工作台** 与 **DSH 右侧边栏工作台** 两大官方界面。验收时优先**并发拉起两位黑盒客户代理**同时覆盖两套界面以缩短验证耗时（若当前未启动 DSH 服务，则先完成 Antigravity 工作台验收，并在报告中标明 DSH 端待测或同步跑通 DSH 插件渲染自动化验真）：
      - 非 Swarm 会话：同轮并发调用 `invoke_subagent`（`TypeName: "self"`, `Role: "Black-Box Customer (Antigravity)"` 与 `Role: "Black-Box Customer (DSH)"`）；
      - Swarm 会话：同轮并发调用 `swarm(action="add", name="agy-customer")` 与 `swarm(action="add", name="dsh-customer")`；
-   - **铁律 A（严禁源码剧透）**：Prompt 中**绝不出现**任何源码路径、Python 类名/方法名、字段英文名或内部工具名，并明确要求客户代理严禁阅读仓库源码，只能通过浏览器（优先 `ego-browser`，或内置 `browser` 工具）操作界面；
+   - **铁律 A（严禁源码剧透 · 本地无人值守无头浏览器）**：Prompt 中**绝不出现**任何源码路径、Python 类名/方法名、字段英文名或内部工具名，并明确要求客户代理严禁阅读仓库源码，只能通过**本机无头 Playwright Chromium（`/Users/guci/miniforge3/bin/python3.13`）+ 全页 PNG 截屏 + `read_file` 多模态亲眼看图 + 落盘遥测 JSON**操作界面（禁止使用会弹窗等待人类授权的交互式浏览器）；
    - **铁律 B（宽泛业务目标 + 对齐 `docs/user_manual.md` 教程能力面）**：只提供三样东西——① **真实客户身份**（如“把日常业务搬到新工作台第一周的一线主管/专员”）、② **入口网址**（Antigravity 工作台 `http://127.0.0.1:18770/` 与 DSH 界面入口；如对接了真实外部系统则附外部网页地址与测试账号）、③ **宽泛开放的业务目标**（让客户自主决定顺序与刁钻场景：主数据维护、日常建单、对外公开接待窗口、数字员工协作、输错改单、驳回/退单/作废重来、跨角色交接、并发冲突、核对外部系统账目、沙盘试算等）；
    - **铁律 C（真实体验交付物）**：要求客户用大白话回答「愿不愿意让团队正式上线天天用」、按「卡死/错账硬伤（P0/P1）」与「费劲/反直觉槽点（P2）」归类反馈，并附 2~5 张全窗口现场截图。
 3. **独立只读盲点审查员签字闸门 + 自动分诊修复（最多 3 轮，严禁 Leader 自我放水）**：

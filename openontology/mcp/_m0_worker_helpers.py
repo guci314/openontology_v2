@@ -381,8 +381,10 @@ def friendly_error(
         return ("IAM_ADMIN_REQUIRED", "当前岗位仅支持查看，无权直接变更系统级绑定或人员名录，请通过业务流程按钮操作或联系系统管理员。")
     if raw_code == "REVOCATION_UNAUTHORIZED":
         return ("REVOCATION_UNAUTHORIZED", "仅绑定双方主体有权发起解绑，第三方无权代为撤权。")
-    if "unique constraint failed" in low or "integrityerror" in low:
+    if "unique constraint failed" in low or "integrityerror" in low or "gkpj" in low:
         return ("DUPLICATE_KEY", "编号或唯一字段已存在，无法重复创建（请更换编号，或留空由系统自动生成）。")
+    if "database is locked" in low or "database table is locked" in low or "e3q8" in low or "sqlite_busy" in low:
+        return ("DB_LOCK_CONFLICT", "系统当前并发写入繁忙，请稍后重试。")
     if "not null constraint failed" in low:
         return ("MISSING_REQUIRED_FIELD", "缺少必填字段，请补全后重试。")
     m_nf = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):([^\s]+)\s+not found$", raw_msg.strip())
@@ -976,21 +978,20 @@ def available_entity_actions(
         latest_ok_receipt = next((r for r in work_item_receipts if r.get("status") == "COMPLETED"), None)
         if latest_ok_receipt and aspec.entity_cls is ecls:
             raw_rp = latest_ok_receipt.get("raw_result_payload") or {}
-            r_fields = latest_ok_receipt.get("fields") or []
             schema_props = (enriched_schema or {}).get("properties") or {}
             for pname in schema_props:
-                if pname in prefill_map:
+                if pname in prefill_map or pname in suggested_params:
                     continue
                 if pname in raw_rp and raw_rp[pname] not in (None, ""):
-                    val_str = str(raw_rp[pname]).strip()
-                    extra_parts = [
-                        f"{rf['label']}：{rf['value']}"
-                        for rf in r_fields
-                        if rf["key"] != pname and rf["key"] not in schema_props and rf["value"] not in (None, "")
-                    ]
-                    if extra_parts and isinstance(raw_rp[pname], str):
-                        val_str = f"{val_str}（{'；'.join(extra_parts)}）"
-                    suggested_params[pname] = val_str
+                    raw_val = raw_rp[pname]
+                    if isinstance(raw_val, Mapping):
+                        suggested_params[pname] = dict(raw_val)
+                    elif isinstance(raw_val, (bool, int, float)):
+                        suggested_params[pname] = raw_val
+                    elif isinstance(raw_val, str):
+                        clean_s = raw_val.strip()
+                        if clean_s:
+                            suggested_params[pname] = clean_s
         action_entry: dict[str, Any] = {
             "action": aspec.name,
             "description": desc,
