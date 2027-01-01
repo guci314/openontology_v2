@@ -2203,8 +2203,12 @@ class M0SessionManager:
                 ui_initiated=ui_initiated,
             )
         )
-        opened["sessions"] = self.list_sessions()
-        opened["society"] = self.society.overview(include_paths=False)
+        if eff_surface == "public":
+            opened["sessions"] = [s for s in self.list_sessions() if s.get("session_id") == opened.get("session_id")]
+            opened["society"] = None
+        else:
+            opened["sessions"] = self.list_sessions()
+            opened["society"] = self.society.overview(include_paths=False)
         return opened
 
     def handle_society_counter_op(
@@ -2586,14 +2590,29 @@ def create_m0_mcp_server(
             if session_id:
                 try:
                     _caller_surf = str(mgr._get_session(session_id).init_cfg.get("surface") or "role")
-                except Exception:
-                    _caller_surf = "role"
+                except Exception as exc:
+                    raise PermissionDeniedError(
+                        f"world_ops op={op!r} denied for invalid or inaccessible session_id",
+                        code="SURFACE_PRIVILEGE_FORBIDDEN",
+                    ) from exc
                 if _caller_surf in ("public", "mailbox"):
-                    if op in ("society_overview", "instantiate_world", "list_ontology_registry", "delete_society_world") or (op == "open_society_world" and surface != "public"):
-                        raise PermissionDeniedError(
-                            f"world_ops op={op!r} is forbidden from surface={_caller_surf!r}",
-                            code="SURFACE_PRIVILEGE_FORBIDDEN",
-                        )
+                    raise PermissionDeniedError(
+                        f"world_ops op={op!r} is forbidden from surface={_caller_surf!r}",
+                        code="SURFACE_PRIVILEGE_FORBIDDEN",
+                    )
+        if op == "counter_set_mode" and session_id:
+            try:
+                _cs_surf = str(mgr._get_session(session_id).init_cfg.get("surface") or "role")
+            except Exception as exc:
+                raise PermissionDeniedError(
+                    f"world_ops op={op!r} denied for invalid or inaccessible session_id",
+                    code="SURFACE_PRIVILEGE_FORBIDDEN",
+                ) from exc
+            if _cs_surf in ("public", "mailbox"):
+                raise PermissionDeniedError(
+                    f"world_ops op={op!r} is forbidden from surface={_cs_surf!r}",
+                    code="COUNTER_STAFF_FORBIDDEN",
+                )
         if op == "society_overview":
             return mgr.society_overview()
         if op == "list_ontology_registry":

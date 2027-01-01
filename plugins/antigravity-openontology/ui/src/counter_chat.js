@@ -152,6 +152,7 @@ export function createCounterChatCallbacks({ state, bridge, extractToolPayload, 
   const sendCounterMessage = async (rawText) => {
     if (!bridge || typeof bridge.callServerTool !== "function") return;
     const chat = ensureChat();
+    if (chat.sending || chat.loading) return;
     const text = String(rawText !== undefined ? rawText : chat.draft || "").trim();
     if (!text) return;
     if (!chat.thread || !chat.thread.thread_id) {
@@ -278,6 +279,8 @@ export function createCounterChatCallbacks({ state, bridge, extractToolPayload, 
   const setHandlerMode = async (publicRole, handlerMode) => {
     if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function") return;
     const q = ensureQueue();
+    if (q.togglingMode) return;
+    q.togglingMode = true;
     q.error = "";
     q.loading = true;
     render();
@@ -294,6 +297,7 @@ export function createCounterChatCallbacks({ state, bridge, extractToolPayload, 
           },
         })
       );
+      q.togglingMode = false;
       if (res.error) {
         q.loading = false;
         q.error = res.error.message || "切换接待模式未通过";
@@ -302,6 +306,7 @@ export function createCounterChatCallbacks({ state, bridge, extractToolPayload, 
       }
       await loadStaffQueue();
     } catch (err) {
+      q.togglingMode = false;
       q.loading = false;
       q.error = (err && err.message) || "切换接待模式未通过";
       render();
@@ -311,6 +316,7 @@ export function createCounterChatCallbacks({ state, bridge, extractToolPayload, 
   const replyAsStaff = async (threadId, rawText) => {
     if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function") return;
     const q = ensureQueue();
+    if (q.sending) return;
     const text = String(rawText !== undefined ? rawText : q.replyDrafts[threadId] || "").trim();
     if (!text) return;
     q.sending = true;
@@ -349,6 +355,7 @@ export function createCounterChatCallbacks({ state, bridge, extractToolPayload, 
   const toggleCounterChatMode = async () => {
     if (!bridge || typeof bridge.callServerTool !== "function") return;
     const chat = ensureChat();
+    if (chat.togglingMode || chat.loading) return;
     const th = chat.thread || {};
     const pr = chat.publicRole || th.public_role || "";
     if (!pr) return;
@@ -567,7 +574,7 @@ export function renderCounterChatPanel(el, state, cbs) {
   const stKey = String(th.status || "").toUpperCase();
   const stInfo = stKey ? THREAD_STATUS_ZH[stKey] || { text: th.status, cls: "oo-pill" } : null;
   const isStandalonePublicVisitor = Boolean(
-    state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__" && !chat.worldUri && !chat.instanceId
+    state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__"
   );
   const canToggleMode = Boolean(
     state.switcherMode !== "production" &&
@@ -654,8 +661,11 @@ export function renderCounterChatPanel(el, state, cbs) {
     chat.draft = inp.value;
   });
   inp.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.shiftKey) {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && !ev.repeat) {
       ev.preventDefault();
+      if (chat.sending || chat.loading) return;
+      sendBtn.disabled = true;
+      inp.disabled = true;
       cbs.sendCounterMessage(inp.value);
     }
   });
@@ -663,7 +673,12 @@ export function renderCounterChatPanel(el, state, cbs) {
   sendBtn.type = "button";
   sendBtn.disabled = Boolean(chat.loading || chat.sending || th.status === "CLOSED");
   sendBtn.setAttribute("data-oo-counter-send", "1");
-  sendBtn.addEventListener("click", () => cbs.sendCounterMessage(inp.value));
+  sendBtn.addEventListener("click", () => {
+    if (chat.sending || chat.loading) return;
+    sendBtn.disabled = true;
+    inp.disabled = true;
+    cbs.sendCounterMessage(inp.value);
+  });
   compose.append(inp, sendBtn);
   body.appendChild(compose);
   wrap.appendChild(body);
@@ -764,8 +779,11 @@ export function renderStaffReceptionDrawer(el, state, cbs) {
           q.replyDrafts[th.thread_id] = rInp.value;
         });
         rInp.addEventListener("keydown", (ev) => {
-          if (ev.key === "Enter" && !ev.shiftKey) {
+          if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && !ev.repeat) {
             ev.preventDefault();
+            if (q.sending) return;
+            rBtn.disabled = true;
+            rInp.disabled = true;
             cbs.replyAsStaff(th.thread_id, rInp.value);
           }
         });
@@ -773,7 +791,12 @@ export function renderStaffReceptionDrawer(el, state, cbs) {
         rBtn.type = "button";
         rBtn.disabled = Boolean(q.sending);
         rBtn.setAttribute("data-oo-staff-reply-send", th.thread_id || "");
-        rBtn.addEventListener("click", () => cbs.replyAsStaff(th.thread_id, rInp.value));
+        rBtn.addEventListener("click", () => {
+          if (q.sending) return;
+          rBtn.disabled = true;
+          rInp.disabled = true;
+          cbs.replyAsStaff(th.thread_id, rInp.value);
+        });
         comp.append(rInp, rBtn);
         card.appendChild(comp);
       }

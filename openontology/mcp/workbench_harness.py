@@ -106,7 +106,16 @@ const IS_DEBUG = /[?&]debug=1(?:&|$)/.test(window.location.search);
 let currentTheme = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
 let currentScenarioKey = Object.keys(SCENARIOS)[0];
 let inSocietyHome = Boolean(IS_SOCIETY_ONLY);
+let activeFrameSessionId = "";
 let appInitialized = false;
+const SOCIETY_OR_ADMIN_OPS = new Set([
+  "society_overview",
+  "list_ontology_registry",
+  "instantiate_world",
+  "open_society_world",
+  "delete_society_world",
+  "counter_set_mode",
+]);
 const frame = document.getElementById("mcp-app-frame");
 const tabsEl = document.getElementById("scenario-tabs");
 const chatBox = document.getElementById("chat-log-box");
@@ -194,6 +203,9 @@ async function loadSocietyHome() {
   );
   // Explicitly omit session_id so the outer demo shell bypasses any sealed mailbox/public sub-session
   const res = await rpcCallTool("world_ops", { op: "society_overview" });
+  if (res && res.structuredContent && res.structuredContent.ok) {
+    activeFrameSessionId = "";
+  }
   frame.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: res }, TARGET_ORIGIN);
 }
 
@@ -205,13 +217,17 @@ async function loadScenario(key) {
   if (!appInitialized) return;
   const sc = key ? SCENARIOS[key] : null;
   const openArgs = sc && sc.session_id ? { session_id: sc.session_id } : {};
+  activeFrameSessionId = openArgs.session_id ? String(openArgs.session_id) : "";
   frame.contentWindow.postMessage(
     { jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: openArgs } }, TARGET_ORIGIN
   );
   const res = await rpcCallTool("open_m0_workbench", openArgs);
+  const nextSid = res && res.structuredContent && res.structuredContent.data && res.structuredContent.data.active_session_id;
+  if (nextSid) activeFrameSessionId = String(nextSid);
   if (IS_SOCIETY_ONLY) {
     const hasCard = Boolean(res && res.structuredContent && res.structuredContent.data && res.structuredContent.data.card);
     inSocietyHome = !hasCard;
+    if (!hasCard) activeFrameSessionId = "";
     renderTabs();
   }
   frame.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: res }, TARGET_ORIGIN);
@@ -269,7 +285,15 @@ window.addEventListener("message", async (ev) => {
     }, TARGET_ORIGIN);
     return;
   }
-  if (msg.method === "ui/notifications/initialized") { appInitialized = true; await loadScenario(currentScenarioKey); return; }
+  if (msg.method === "ui/notifications/initialized") {
+    appInitialized = true;
+    if (IS_SOCIETY_ONLY) {
+      await loadSocietyHome();
+    } else {
+      await loadScenario(currentScenarioKey);
+    }
+    return;
+  }
   if (msg.method === "ui/notifications/size-changed") {
     const h = msg.params && Number(msg.params.height);
     if (h && h > 200) frame.style.height = Math.min(Math.max(h + 24, 520), 6000) + "px";
@@ -277,7 +301,15 @@ window.addEventListener("message", async (ev) => {
   }
   if (msg.method === "tools/call") {
     try {
-      const toolArgs = msg.params.arguments || {};
+      const toolArgs = { ...(msg.params.arguments || {}) };
+      if (
+        msg.params.name === "world_ops" &&
+        SOCIETY_OR_ADMIN_OPS.has(String(toolArgs.op || "")) &&
+        !toolArgs.session_id &&
+        activeFrameSessionId
+      ) {
+        toolArgs.session_id = activeFrameSessionId;
+      }
       if (toolArgs.session_id) {
         const matched = Object.values(SCENARIOS).find((sc) => sc.session_id === toolArgs.session_id);
         if (matched && matched.key !== currentScenarioKey) { currentScenarioKey = matched.key; renderTabs(); resetChatLog(); }
@@ -289,12 +321,15 @@ window.addEventListener("message", async (ev) => {
         if (newSid) {
           const matchedNew = Object.values(SCENARIOS).find((sc) => sc.session_id === newSid);
           currentScenarioKey = matchedNew ? matchedNew.key : "";
+          activeFrameSessionId = String(newSid);
           inSocietyHome = false;
           renderTabs();
           resetChatLog();
         }
       } else if (msg.params.name === "world_ops" && toolArgs.op === "open_society_world") {
         if (result && result.structuredContent && result.structuredContent.ok) {
+          const openedSid = result.structuredContent.data && result.structuredContent.data.session_id;
+          if (openedSid) activeFrameSessionId = String(openedSid);
           inSocietyHome = false;
           renderTabs();
           resetChatLog();

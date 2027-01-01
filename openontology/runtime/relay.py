@@ -98,26 +98,67 @@ def _strip_markdown_preview(text: str | None, max_len: int = 120) -> str:
     return joined
 
 
-def _parse_clearing_envelope(raw_payload_json: str | None) -> tuple[Decimal | None, str]:
-    """Extract positive finite Decimal ``amount`` and normalized ``flow_direction`` ('push'|'pull'|'') from relay payload."""
+_PULL_OP_TOKENS = frozenset({"pull", "debit", "collect"})
+_PUSH_OP_TOKENS = frozenset({"push", "credit", "refund", "payroll"})
+
+
+def _parse_positive_decimal(raw: Any) -> Decimal | None:
+    if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, float, Decimal, str)):
+        return None
+    try:
+        val = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError):
+        return None
+    if not val.is_finite() or val <= Decimal("0"):
+        return None
+    return val
+
+
+def _parse_clearing_envelope(
+    raw_payload_json: str | None,
+    *,
+    raw_response_json: str | None = None,
+    operation: str = "",
+) -> tuple[Decimal | None, str]:
+    """Extract positive finite Decimal ``amount`` and normalized ``flow_direction`` ('push'|'pull'|'') from relay metadata."""
     try:
         parsed = json.loads(raw_payload_json or "{}")
     except Exception:
         return None, ""
     if not isinstance(parsed, Mapping) or "amount" not in parsed:
         return None, ""
-    raw = parsed.get("amount")
-    if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, float, Decimal, str)):
-        return None, ""
-    try:
-        val = Decimal(str(raw).strip())
-    except (InvalidOperation, ValueError):
-        return None, ""
-    if not val.is_finite() or val <= Decimal("0"):
+    val = _parse_positive_decimal(parsed.get("amount"))
+    if val is None:
         return None, ""
     raw_dir = str(parsed.get("flow_direction") or "").strip().lower()
-    norm_dir = "pull" if raw_dir in ("pull", "inbound") else "push"
-    return val, norm_dir
+    if raw_dir in ("pull", "inbound", "debit"):
+        return val, "pull"
+    if raw_dir in ("push", "outbound", "credit"):
+        return val, "push"
+    if raw_response_json:
+        try:
+            resp = json.loads(raw_response_json)
+        except Exception:
+            resp = None
+        if isinstance(resp, Mapping):
+            resp_dir = str(resp.get("flow_direction") or "").strip().lower()
+            if resp_dir in ("pull", "inbound", "debit"):
+                return val, "pull"
+            if resp_dir in ("push", "outbound", "credit"):
+                return val, "push"
+            has_debit = _parse_positive_decimal(resp.get("debited")) is not None
+            has_credit = (
+                _parse_positive_decimal(resp.get("credited")) is not None
+                or _parse_positive_decimal(resp.get("refunded")) is not None
+            )
+            if has_debit and not has_credit:
+                return val, "pull"
+            if has_credit and not has_debit:
+                return val, "push"
+    op_tokens = {tok for tok in re.split(r"[^a-z0-9]+", str(operation or "").lower()) if tok}
+    if (op_tokens & _PULL_OP_TOKENS) and not (op_tokens & _PUSH_OP_TOKENS):
+        return val, "pull"
+    return val, "push"
 
 
 def _canonical(payload: Mapping[str, Any]) -> str:
@@ -812,7 +853,7 @@ class SQLiteFederationRelay:
             rows = conn.execute(
                 """
                 SELECT message_id, from_world_uri, to_world_uri, interface_name, operation,
-                       payload_json, status, created_at, updated_at
+                       payload_json, response_json, status, created_at, updated_at
                 FROM relay_messages
                 ORDER BY updated_at DESC, rowid DESC
                 """
@@ -821,7 +862,11 @@ class SQLiteFederationRelay:
         for r in rows:
             total_messages += 1
             st = str(r["status"] or "")
-            amt, flow_dir = _parse_clearing_envelope(r["payload_json"])
+            amt, flow_dir = _parse_clearing_envelope(
+                r["payload_json"],
+                raw_response_json=r["response_json"],
+                operation=str(r["operation"] or ""),
+            )
             if st == "delivered":
                 delivered_count += 1
                 if amt is not None:

@@ -41,6 +41,7 @@ SubjectCategory = Literal["individual", "enterprise", "institution", "general"]
 
 SOCIETY_DIR_ENV = "OO_SOCIETY_DIR"
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_EXPLICIT_INSTANCE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
 _INDIVIDUAL_TAGS = frozenset({"individual", "household", "person", "sovereign_person", "party_pool"})
 _INSTITUTION_TAGS = frozenset(
     {
@@ -639,8 +640,15 @@ class WorldSociety:
         if not clean_ids:
             raise GovernanceViolationError("请至少选择 1 个本体论再实例化世界模型", code="EMPTY_ONTOLOGY_SELECTION")
 
+        raw_inst_id = str(instance_id or "").strip()
+        if raw_inst_id and not _EXPLICIT_INSTANCE_ID_RE.match(raw_inst_id):
+            raise GovernanceViolationError(
+                f"实例编号「{raw_inst_id}」格式不合法：仅允许英文字母、数字、下划线或连字符，且须以字母或数字开头（1–48 位），禁止包含路径分隔符、空格或特殊字符",
+                code="INVALID_INSTANCE_ID",
+            )
+
         # Validate & compose first (rejects incompatible multi-ontology selections BEFORE creating files!)
-        tentative_slug = _sanitize_slug(instance_id or display_name or clean_ids[0].split(":")[-1])
+        tentative_slug = raw_inst_id.lower() if raw_inst_id else _sanitize_slug(display_name or clean_ids[0].split(":")[-1])
         composed_onto, selected_entries = reg.compose_selected(
             name=tentative_slug,
             ontology_ids=clean_ids,
@@ -649,9 +657,9 @@ class WorldSociety:
 
         mf = self._load_manifest()
         worlds_map: dict[str, Any] = dict(mf.get("worlds") or {})
-        eff_inst_id = _sanitize_slug(instance_id) if instance_id else tentative_slug
+        eff_inst_id = raw_inst_id.lower() if raw_inst_id else tentative_slug
         if eff_inst_id in worlds_map:
-            if instance_id:
+            if raw_inst_id:
                 raise GovernanceViolationError(
                     f"虚拟社会中已存在编号为「{eff_inst_id}」的世界实例，请更换实例编号",
                     code="WORLD_INSTANCE_ALREADY_EXISTS",

@@ -138,7 +138,13 @@ export function renderIdentitySwitcher(
         mode === "ai" ? "🤖 AI 接待" : "👤 人工接管"
       )
     );
-    if (switcherMode === "directory" && typeof onToggleSociety === "function") {
+    const isRestrictedCaller = Boolean(
+      (active && (active.surface === "public" || active.surface === "mailbox")) ||
+        (state.currentCard &&
+          (state.currentCard.card_type === "mailbox" ||
+            (state.currentCard.actor && state.currentCard.actor.role === "__public__")))
+    );
+    if (switcherMode === "directory" && !isRestrictedCaller && Boolean(state.societyOverview) && typeof onToggleSociety === "function") {
       const socBtn = el("button", "oo-btn oo-switcher-society-btn", "🌐 虚拟社会");
       socBtn.type = "button";
       socBtn.setAttribute("data-oo-society-toggle", "1");
@@ -278,21 +284,8 @@ export function renderIdentitySwitcher(
   }
 
   // P0 Security Boundary: External Public Service Portal & External Organ Mailbox MUST NEVER expose
-  // internal staff identity switcher ("切换身份 ▾") or slot bindings!
-  // Only allow "🌐 虚拟社会" on public portal when explicitly entered from a live Virtual Society workspace.
+  // internal staff identity switcher ("切换身份 ▾"), slot bindings, or Virtual Society console escape button!
   if (activeSurface === "public" || activeSurface === "mailbox") {
-    if (
-      activeSurface === "public" &&
-      switcherMode === "directory" &&
-      Boolean(state.societyOverview) &&
-      typeof onToggleSociety === "function"
-    ) {
-      const socBtn = el("button", "oo-btn oo-switcher-society-btn", state._societyOpen ? "返回服务台" : "🌐 虚拟社会");
-      socBtn.type = "button";
-      socBtn.setAttribute("data-oo-society-toggle", "1");
-      socBtn.addEventListener("click", () => onToggleSociety());
-      bar.appendChild(socBtn);
-    }
     host.appendChild(bar);
     return host;
   }

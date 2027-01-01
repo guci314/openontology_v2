@@ -4498,13 +4498,13 @@ test("RFC-0012: Virtual Society private chat vs enterprise counter chat, self-se
   await root.querySelector('[data-oo-counter-send="1"]').dispatch("click");
   assert.match(root.textContent, /你好！我是张三本人/);
 
-  // 3. Close private chat -> click 🧾 自助服务 opens surface='public' with portal counter link AND 🌐 虚拟社会 exit button (zero dead end!)
+  // 3. Close private chat -> click 🧾 自助服务 opens surface='public' with portal counter link AND NO 🌐 虚拟社会 escape button (DEF-009)
   await root.querySelector('[data-oo-counter-close="1"]').dispatch("click");
   await root.querySelector('[data-oo-public-world="store_01"]').dispatch("click");
   const openPubCall = calls.find((c) => c.name === "world_ops" && c.arguments.op === "open_society_world");
   assert.equal(openPubCall.arguments.surface, "public");
   assert.ok(root.querySelector('[data-oo-portal-chat="CounterDeskRole"]'), "Public portal card must expose counter chat button");
-  assert.ok(root.querySelector('[data-oo-society-toggle="1"]'), "Public portal opened from Virtual Society must retain 🌐 虚拟社会 button");
+  assert.equal(root.querySelector('[data-oo-society-toggle="1"]'), null, "Public portal opened from Virtual Society MUST NOT expose 🌐 虚拟社会 escape button (DEF-009)");
 
   // 4. Internal Role workbench (even in production mode!) shows 💬 接待队列 (1), toggles AI -> Human, and replies
   ctrl.applyToolResult(
@@ -4774,7 +4774,41 @@ test("M2 Peer-Dispatch R1 ratchets: hide public SOP, auto-refresh role counts af
   assert.equal(root.querySelector(".oo-sop-banner"), null, "Public self-service page must hide internal SOP banner");
   assert.doesNotMatch(root.textContent, /内部员工接单细则/);
 
-  // 2. P1 #3 & P2 #4: Opening private chat from public session replaces top bar with real chat target & renders XSS-safe Markdown table + bold
+  // 2. P0 (DEF-009): surface='public' MUST NOT expose 🌐 虚拟社会 escape toggle even when caller payload carried society metadata
+  assert.equal(root.querySelector('[data-oo-society-toggle="1"]'), null, "Public portal MUST NOT expose 🌐 虚拟社会 escape button (DEF-009)");
+
+  // 2b. P1 #3 & P2 #4: Opening private chat from an internal role's Virtual Society view replaces top bar with real chat target & renders XSS-safe Markdown table + bold
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [
+        { session_id: "s_mgr", ontology: "demo_corp", role: "ManagerRole", role_label: "店长", surface: "role", actor_id: "human:mgr", display_name: "林经理", mode: "live", world_id: "live" },
+      ],
+      society: {
+        name: "默认虚拟社会",
+        individual_hosts: [],
+        individuals: [{ instance_id: "P-ZHANG", world_uri: "world://std_natural_person/P-ZHANG", display_name: "张三", status: "active", public_roles: [{ name: "PersonalReceptionRole", label: "个人私聊与洽谈" }] }],
+        enterprises: [],
+        institutions: [],
+        bindings: [],
+        revocations: [],
+        counts: { individuals: 1, individual_hosts: 0, enterprises: 0, institutions: 0, active_bindings: 0 },
+      },
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "card_mgr_soc",
+        ontology: "demo_corp",
+        session_id: "s_mgr",
+        mode: "live",
+        clock_now: "2026-12-29T12:00:00Z",
+        actor: { actor_id: "human:mgr", display_name: "林经理", role: "ManagerRole", rls_tags: {} },
+        title: "星海门店 · 店长",
+        payload: { role: { name: "ManagerRole", sops: [] }, inbox: { items: [] }, shortcuts: { entities: [], write_ops: [], readonly_ops: [] } },
+        interactions: [],
+      },
+    })
+  );
   await root.querySelector('[data-oo-society-toggle="1"]').dispatch("click");
   await root.querySelector('[data-oo-chat-person="P-ZHANG"]').dispatch("click");
   const topbar = root.querySelector('[data-oo-chat-topbar="1"]');
@@ -7803,4 +7837,244 @@ test("RFC-0014 enterprise dual-memory drawer: 3 tabs, stale badge, read_memory_d
   await root.querySelector('[data-oo-mem-tab="cases"]').dispatch("click");
   assert.ok(toolCalls.some((c) => c.name === "world_ops" && c.arguments.op === "search_episode_cases"));
   assert.ok(root.textContent.includes("修改既有断言必须书面申报"));
+});
+
+test("DEF-006/DEF-008: sync double-submit locks, mutually exclusive banners, tab banner cleanup, explicit instance_id validation & search race guard", async () => {
+  const { doc, root } = createFakeDoc();
+  const deferreds = [];
+  const calls = [];
+  const bridge = {
+    callServerTool: (req) => {
+      calls.push(req);
+      const op = req.arguments && req.arguments.op;
+      if (op === "list_ontology_registry") {
+        return new Promise((resolve) => {
+          deferreds.push({ query: req.arguments.query || "", resolve });
+        });
+      }
+      if (op === "instantiate_world") {
+        return new Promise((resolve) => {
+          deferreds.push({ op, resolve });
+        });
+      }
+      if (op === "delete_society_world") {
+        return new Promise((resolve) => {
+          deferreds.push({ op, resolve });
+        });
+      }
+      if (op === "society_overview") {
+        return Promise.resolve(
+          wrapToolResult({
+            society: {
+              society_id: "default",
+              name: "测试虚拟社会",
+              individual_hosts: [],
+              individuals: [],
+              enterprises: [
+                { instance_id: "dup_world", display_name: "待删除门店", ontology_name: "demo", world_uri: "world://demo/dup_world" },
+              ],
+              institutions: [],
+              bindings: [],
+              revocations: [],
+              counts: { individuals: 0, individual_hosts: 0, enterprises: 1, institutions: 0, active_bindings: 0 },
+            },
+          })
+        );
+      }
+      return Promise.resolve(wrapToolResult({ ok: true }));
+    },
+    canSendMessage: () => false,
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [],
+      society: {
+        society_id: "default",
+        name: "测试虚拟社会",
+        individual_hosts: [],
+        individuals: [],
+        enterprises: [
+          { instance_id: "dup_world", display_name: "待删除门店", ontology_name: "demo", world_uri: "world://demo/dup_world" },
+        ],
+        institutions: [],
+        bindings: [],
+        revocations: [],
+        counts: { individuals: 0, individual_hosts: 0, enterprises: 1, institutions: 0, active_bindings: 0 },
+      },
+    })
+  );
+
+  // 1. Delete double/triple-click lock: only 1 delete_society_world RPC fires & button disables synchronously
+  await root.querySelector('[data-oo-delete-world="dup_world"]').dispatch("click");
+  const okDelBtn = root.querySelector('[data-oo-delete-confirm="dup_world"]');
+  const pDel1 = okDelBtn.dispatch("click");
+  assert.equal(okDelBtn.disabled, true, "Delete confirm button MUST disable synchronously on first click");
+  const pDel2 = okDelBtn.dispatch("click");
+  const delCalls = calls.filter((c) => c.arguments && c.arguments.op === "delete_society_world");
+  assert.equal(delCalls.length, 1, "Rapid double-click on confirm delete MUST send only 1 RPC");
+  deferreds.shift().resolve(
+    wrapToolResult({
+      deleted: { instance_id: "dup_world", display_name: "待删除门店", revoked_count: 0 },
+      society: {
+        society_id: "default",
+        name: "测试虚拟社会",
+        individual_hosts: [],
+        individuals: [],
+        enterprises: [],
+        institutions: [],
+        bindings: [],
+        revocations: [],
+        counts: { individuals: 0, individual_hosts: 0, enterprises: 0, institutions: 0, active_bindings: 0 },
+      },
+    })
+  );
+  await Promise.all([pDel1, pDel2]);
+  assert.match(root.textContent, /已永久删除「待删除门店」/);
+
+  // 2. Switching tab MUST clear historical green delete banner
+  const tabInst = root.querySelector('[data-oo-society-tab="instantiate"]');
+  const pTab = tabInst.dispatch("click");
+  assert.doesNotMatch(root.textContent, /已永久删除「待删除门店」/, "Historical delete notice MUST clear on tab switch");
+
+  // 3. DEF-008 async registry search race: stale slow '<script>' returning 0 MUST NOT overwrite newer fast '园区设施报修' returning 1!
+  deferreds.shift().resolve(
+    wrapToolResult({
+      entries: [{ ontology_id: "workspace:facility", name: "facility", label: "园区设施报修", source: "workspace", category: "enterprise" }],
+    })
+  );
+  await pTab;
+  const searchInp = root.querySelector('[data-oo-registry-search="1"]');
+  const searchBtn = root.querySelectorAll("button").find((b) => b.textContent === "搜索");
+  searchInp.value = "<script>alert(1)</script>";
+  await searchInp.dispatch("input");
+  const pRaceSlow = searchBtn.dispatch("click");
+  searchInp.value = "园区设施报修";
+  await searchInp.dispatch("input");
+  const pRaceFast = searchBtn.dispatch("click");
+  const slowDef = deferreds.find((d) => d.query === "<script>alert(1)</script>");
+  const fastDef = deferreds.find((d) => d.query === "园区设施报修");
+  fastDef.resolve(
+    wrapToolResult({
+      entries: [{ ontology_id: "workspace:facility", name: "facility", label: "园区设施报修", source: "workspace", category: "enterprise" }],
+    })
+  );
+  await pRaceFast;
+  slowDef.resolve(wrapToolResult({ entries: [] }));
+  await pRaceSlow;
+  assert.match(root.textContent, /共找到 1 个/);
+  assert.doesNotMatch(root.textContent, /共找到 0 个/);
+
+  // 4. DEF-008 explicit instance_id client-side rejection (zero RPC sent)
+  const cb = root.querySelector('[data-oo-registry-item="workspace:facility"]').querySelector("input");
+  cb.checked = true;
+  await cb.dispatch("change");
+  const idInp = root.querySelector('[data-oo-inst-id="1"]');
+  idInp.value = "../bad id!";
+  await idInp.dispatch("input");
+  await root.querySelector('[data-oo-inst-submit="1"]').dispatch("click");
+  assert.equal(calls.filter((c) => c.arguments && c.arguments.op === "instantiate_world").length, 0, "Invalid instance_id MUST be rejected before RPC");
+  assert.match(root.textContent, /格式不合法/);
+
+  // 5. DEF-006 instantiate double-click lock & mutually exclusive red/green banners
+  idInp.value = "good_id_1";
+  await idInp.dispatch("input");
+  const subBtn = root.querySelector('[data-oo-inst-submit="1"]');
+  const pInst1 = subBtn.dispatch("click");
+  assert.equal(subBtn.disabled, true, "Instantiate button MUST disable synchronously on first click");
+  const pInst2 = subBtn.dispatch("click");
+  assert.equal(calls.filter((c) => c.arguments && c.arguments.op === "instantiate_world").length, 1, "Rapid double-click on instantiate MUST send only 1 RPC");
+  const instDef = deferreds.find((d) => d.op === "instantiate_world");
+  instDef.resolve({
+    isError: true,
+    structuredContent: { ok: false, error: "WORLD_INSTANCE_ALREADY_EXISTS", message: "虚拟社会中已存在编号为「good_id_1」的世界实例" },
+    content: [],
+  });
+  await Promise.all([pInst1, pInst2]);
+  assert.equal(root.querySelectorAll(".oo-status-err").length, 1);
+  assert.equal(root.querySelectorAll(".oo-status-ok").length, 0, "Error and success banners MUST NEVER coexist");
+});
+
+test("DEF-006 & DEF-009: counter chat disables send synchronously against triple-click & hides society/mode controls for public visitor", async () => {
+  const { doc, root } = createFakeDoc();
+  let sendCalls = 0;
+  let releaseSend = null;
+  const bridge = {
+    callServerTool: (req) => {
+      const op = req.arguments && req.arguments.op;
+      if (op === "counter_open_thread") {
+        return Promise.resolve(
+          wrapToolResult({
+            target_display_name: "测试门店",
+            thread: { thread_id: "CHAT-1", public_role: "DeskRole", public_role_label: "接待柜台", handler_mode: "ai", status: "OPEN" },
+            turns: [],
+          })
+        );
+      }
+      if (op === "counter_send_message") {
+        sendCalls += 1;
+        return new Promise((resolve) => {
+          releaseSend = resolve;
+        });
+      }
+      return Promise.resolve(wrapToolResult({ ok: true }));
+    },
+    canSendMessage: () => false,
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      switcher_mode: "directory",
+      sessions: [{ session_id: "s_pub", ontology: "demo", role: "__public__", surface: "public", actor_id: "guest:1", display_name: "公众访客", mode: "live" }],
+      society: { society_id: "default", name: "默认虚拟社会", individual_hosts: [], individuals: [], enterprises: [], institutions: [], bindings: [], revocations: [] },
+      card: {
+        schema: "oo.card/v1",
+        card_type: "role",
+        card_id: "c_pub",
+        ontology: "demo",
+        session_id: "s_pub",
+        mode: "live",
+        actor: { actor_id: "guest:1", role: "__public__", display_name: "公众访客" },
+        payload: {
+          role: {
+            name: "公开服务台",
+            public: true,
+            world_display_name: "测试门店",
+            public_roles: [{ name: "DeskRole", label: "接待柜台", handler_mode: "ai" }],
+          },
+          inbox: { items: [] },
+          shortcuts: { entities: [], write_ops: [], readonly_ops: [] },
+        },
+        interactions: [],
+      },
+    })
+  );
+  assert.equal(ctrl.state.societyOverview, null, "Applying public card MUST clear cached societyOverview (DEF-009)");
+  assert.equal(root.querySelector('[data-oo-society-toggle="1"]'), null);
+
+  await root.querySelector('[data-oo-portal-chat="DeskRole"]').dispatch("click");
+  assert.equal(root.querySelector('[data-oo-society-toggle="1"]'), null, "Counter chat opened from public portal MUST NOT expose 🌐 虚拟社会 (DEF-009)");
+  assert.equal(root.querySelector('[data-oo-counter-mode-toggle]'), null, "Public visitor MUST NOT see AI/human mode toggle");
+
+  const inp = root.querySelector('[data-oo-counter-input="1"]');
+  const sendBtn = root.querySelector('[data-oo-counter-send="1"]');
+  inp.value = "一杯美式";
+  await inp.dispatch("input");
+  const p1 = sendBtn.dispatch("click");
+  assert.equal(sendBtn.disabled, true, "Send button MUST disable synchronously on first click");
+  assert.equal(inp.disabled, true, "Chat input MUST disable synchronously on first click");
+  const p2 = sendBtn.dispatch("click");
+  const p3 = sendBtn.dispatch("click");
+  assert.equal(sendCalls, 1, "Triple-clicking Send MUST dispatch only 1 counter_send_message RPC");
+  releaseSend(
+    wrapToolResult({
+      thread: { thread_id: "CHAT-1", public_role: "DeskRole", public_role_label: "接待柜台", handler_mode: "ai", status: "OPEN" },
+      turns: [{ turn_id: "T1", sender_side: "caller", sender_display_name: "访客", text: "一杯美式", receipts: [] }],
+    })
+  );
+  await Promise.all([p1, p2, p3]);
+  assert.equal(sendCalls, 1);
 });

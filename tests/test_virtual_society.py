@@ -1017,3 +1017,177 @@ def test_society_overview_enriches_binding_and_revocation_labels(tmp_path: Path)
     # Relay-only enterprise world also retains Chinese role label instead of falling back to raw role name
     ent = next(e for e in ov["enterprises"] if e["instance_id"] == "site_alpha")
     assert ent["roles"] == [{"name": "DeskClerkRole", "label": "前台接待岗"}]
+
+
+def test_clearing_flow_direction_inferred_from_response_and_op_def011(tmp_path: Path) -> None:
+    """DEF-011 ratchet: pull-debit clearing flows missing payload flow_direction infer payer->payee cleanly without leaking response/payload secrets."""
+    from openontology.runtime.society import WorldSociety
+    from openontology.world import WorldRef
+
+    soc = WorldSociety(tmp_path / "soc_def011", workspace_root=REPO_ROOT)
+    relay = soc.relay
+    relay.register_world(
+        WorldRef(world_uri="world://corp_demo/shop_01", display_name="示例门店", kind="ontology"),
+        provides={"category": "enterprise", "instance_id": "shop_01"},
+    )
+    relay.register_world(
+        WorldRef(world_uri="world://person_demo/p_buyer", display_name="买家张三", kind="ontology"),
+        provides={"public_profile": {"person_id": "P-BUYER", "full_name": "买家张三", "status": "active"}},
+    )
+
+    # 1) Legacy delivered pull-debit missing flow_direction in payload, carrying `debited` in response
+    relay.send_service_message(
+        idempotency_key="def011-debited-legacy",
+        from_world_uri="world://corp_demo/shop_01",
+        to_world_uri="world://person_demo/p_buyer",
+        interface_name="WalletPort",
+        operation="collect_customer_payment",
+        payload={"amount": "68.00", "payment_auth_code": "SECRET-PAYAUTH-01"},
+        handler=lambda _p: {"ok": True, "debited": "68.00", "deposit_balance": "232.00", "secret_bal_note": "PRIVATE-BAL"},
+    )
+    # 2) Pending pull-debit missing both flow_direction and response
+    relay.send_service_message(
+        idempotency_key="def011-collect-pending",
+        from_world_uri="world://corp_demo/shop_01",
+        to_world_uri="world://person_demo/p_buyer",
+        interface_name="WalletPort",
+        operation="collect_customer_payment",
+        payload={"amount": "15.00"},
+    )
+    # 3) Legacy delivered payroll credit missing flow_direction in payload, carrying `credited` in response
+    relay.send_service_message(
+        idempotency_key="def011-credit-legacy",
+        from_world_uri="world://corp_demo/shop_01",
+        to_world_uri="world://person_demo/p_buyer",
+        interface_name="WalletPort",
+        operation="receive_payroll_credit",
+        payload={"amount": "100.00"},
+        handler=lambda _p: {"ok": True, "credited": "100.00"},
+    )
+    # 4) Explicit custom op with no debit/credit keyword but response `debited`
+    relay.send_service_message(
+        idempotency_key="def011-resp-only",
+        from_world_uri="world://corp_demo/shop_01",
+        to_world_uri="world://person_demo/p_buyer",
+        interface_name="ClearingPort",
+        operation="settle_order",
+        payload={"amount": "22.50"},
+        handler=lambda _p: {"ok": True, "debited": "22.50"},
+    )
+
+    ov = soc.overview(include_paths=False)
+    dumped = json.dumps(ov, ensure_ascii=False)
+    for secret in ("SECRET-PAYAUTH-01", "PRIVATE-BAL", "232.00"):
+        assert secret not in dumped, f"Secret leaked into overview: {secret!r}"
+
+    flows = {f["amount"]: f for f in ov["clearing_flows"]}
+    assert flows["68.00"]["flow_direction"] == "pull"
+    assert flows["68.00"]["payer_display_name"] == "买家张三"
+    assert flows["68.00"]["payee_display_name"] == "示例门店"
+
+    assert flows["15.00"]["flow_direction"] == "pull"
+    assert flows["15.00"]["payer_display_name"] == "买家张三"
+    assert flows["15.00"]["payee_display_name"] == "示例门店"
+
+    assert flows["100.00"]["flow_direction"] == "push"
+    assert flows["100.00"]["payer_display_name"] == "示例门店"
+    assert flows["100.00"]["payee_display_name"] == "买家张三"
+
+    assert flows["22.50"]["flow_direction"] == "pull"
+    assert flows["22.50"]["payer_display_name"] == "买家张三"
+    assert flows["22.50"]["payee_display_name"] == "示例门店"
+
+
+def test_explicit_instance_id_rejects_traversal_and_special_chars_def008(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DEF-008 ratchet: explicit instance_id containing path traversal, spaces, or special chars MUST fail with INVALID_INSTANCE_ID instead of silent sanitization."""
+    monkeypatch.delenv("OO_FEDERATION_RELAY_DB", raising=False)
+    monkeypatch.delenv("OO_FEDERATION_RELAY_MODE", raising=False)
+    soc_dir = tmp_path / "soc_id_val"
+    srv = create_m0_mcp_server(allow_admin=True, society_dir=soc_dir, workspace_root=REPO_ROOT)
+    try:
+        for bad_id in ("../bad id!", "foo/bar", "bad id", "-lead", "_lead", "a.b", "<script>", "a" * 49):
+            res = srv.call_tool(
+                "world_ops",
+                {
+                    "op": "instantiate_world",
+                    "ontology_ids": ["workspace:person_clockin_demo"],
+                    "instance_id": bad_id,
+                    "display_name": "非法编号测试",
+                },
+            )
+            assert not res["ok"] and res.get("error") == "INVALID_INSTANCE_ID", (bad_id, res)
+        assert not (soc_dir / "worlds" / "bad_id").exists()
+        ov = srv.call_tool("world_ops", {"op": "society_overview"})
+        assert ov["ok"] and ov["data"]["society"]["counts"]["enterprises"] == 0
+
+        # Valid explicit ID (mixed case allowed, normalized to lowercase slug) and empty auto-generated ID both succeed
+        ok_explicit = srv.call_tool(
+            "world_ops",
+            {
+                "op": "instantiate_world",
+                "ontology_ids": ["workspace:person_clockin_demo"],
+                "instance_id": "Shop_01",
+                "display_name": "合法编号门店",
+            },
+        )
+        assert ok_explicit["ok"] and ok_explicit["data"]["world"]["instance_id"] == "shop_01", ok_explicit
+
+        ok_auto = srv.call_tool(
+            "world_ops",
+            {
+                "op": "instantiate_world",
+                "ontology_ids": ["workspace:person_clockin_demo"],
+                "instance_id": "",
+                "display_name": "AutoGen Shop!",
+            },
+        )
+        assert ok_auto["ok"] and ok_auto["data"]["world"]["instance_id"] == "autogen_shop", ok_auto
+    finally:
+        srv.session_manager.close_all()
+
+
+def test_public_portal_isolation_and_fail_closed_session_guard_def009(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DEF-009 ratchet: open_society_world(surface='public') strips society/other sessions, blocks cross-world hops & counter_set_mode, and invalid session_id fails closed."""
+    monkeypatch.delenv("OO_FEDERATION_RELAY_DB", raising=False)
+    monkeypatch.delenv("OO_FEDERATION_RELAY_MODE", raising=False)
+    soc_dir = tmp_path / "soc_def009"
+    srv = create_m0_mcp_server(allow_admin=True, society_dir=soc_dir, workspace_root=REPO_ROOT)
+    try:
+        w1 = srv.call_tool(
+            "world_ops",
+            {"op": "instantiate_world", "ontology_ids": ["workspace:person_clockin_demo"], "instance_id": "shop_pub_1", "display_name": "公开隔离测试店"},
+        )
+        assert w1["ok"], w1
+        staff = srv.call_tool("world_ops", {"op": "open_society_world", "instance_id": "shop_pub_1"})
+        assert staff["ok"], staff
+        staff_sid = staff["data"]["session_id"]
+
+        pub = srv.call_tool("world_ops", {"op": "open_society_world", "instance_id": "shop_pub_1", "surface": "public"})
+        assert pub["ok"], pub
+        pub_sid = pub["data"]["session_id"]
+        assert pub["data"]["society"] is None, "Public portal open response MUST NOT include society overview"
+        assert [s["session_id"] for s in pub["data"]["sessions"]] == [pub_sid], "Public portal MUST NOT leak internal staff sessions"
+        assert staff_sid != pub_sid
+
+        # Public session blocked from hopping to another world even with surface='public', and from counter_set_mode
+        for blocked_args, expected_code in (
+            ({"session_id": pub_sid, "op": "society_overview"}, "SURFACE_PRIVILEGE_FORBIDDEN"),
+            ({"session_id": pub_sid, "op": "open_society_world", "instance_id": "shop_pub_1", "surface": "public"}, "SURFACE_PRIVILEGE_FORBIDDEN"),
+            ({"session_id": pub_sid, "op": "open_society_world", "instance_id": "shop_pub_1", "surface": "role"}, "SURFACE_PRIVILEGE_FORBIDDEN"),
+            ({"session_id": pub_sid, "op": "delete_society_world", "instance_id": "shop_pub_1"}, "SURFACE_PRIVILEGE_FORBIDDEN"),
+            ({"session_id": pub_sid, "op": "instantiate_world", "ontology_ids": ["workspace:person_clockin_demo"]}, "SURFACE_PRIVILEGE_FORBIDDEN"),
+            ({"session_id": pub_sid, "op": "counter_set_mode", "public_role": "CounterDeskRole", "handler_mode": "human"}, "COUNTER_STAFF_FORBIDDEN"),
+        ):
+            r = srv.call_tool("world_ops", blocked_args)
+            assert not r["ok"] and r.get("error") == expected_code, (blocked_args, r)
+
+        # Invalid/unknown session_id fails closed with SURFACE_PRIVILEGE_FORBIDDEN (never defaults to role)
+        for bad_op in ("society_overview", "list_ontology_registry", "instantiate_world", "open_society_world", "delete_society_world", "counter_set_mode"):
+            r = srv.call_tool("world_ops", {"session_id": "m0_nonexistent_bad", "op": bad_op})
+            assert not r["ok"] and r.get("error") == "SURFACE_PRIVILEGE_FORBIDDEN", (bad_op, r)
+    finally:
+        srv.session_manager.close_all()

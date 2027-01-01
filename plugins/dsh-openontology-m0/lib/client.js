@@ -523,7 +523,8 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
     const ctxLabel = chat.isPrivateChat ? `\uD83D\uDCAC ${targetName} · 个人私聊` : `\uD83D\uDCAC ${targetName} · ${chat.publicRoleLabel || "对外柜台"}`;
     ctxBar.appendChild(el("span", "oo-switcher-current", ctxLabel));
     ctxBar.appendChild(el("span", mode === "ai" ? "oo-badge oo-badge-role" : "oo-badge oo-badge-sandbox", mode === "ai" ? "\uD83E\uDD16 AI 接待" : "\uD83D\uDC64 人工接管"));
-    if (switcherMode === "directory" && typeof onToggleSociety === "function") {
+    const isRestrictedCaller = Boolean(active && (active.surface === "public" || active.surface === "mailbox") || state.currentCard && (state.currentCard.card_type === "mailbox" || state.currentCard.actor && state.currentCard.actor.role === "__public__"));
+    if (switcherMode === "directory" && !isRestrictedCaller && Boolean(state.societyOverview) && typeof onToggleSociety === "function") {
       const socBtn = el("button", "oo-btn oo-switcher-society-btn", "\uD83C\uDF10 虚拟社会");
       socBtn.type = "button";
       socBtn.setAttribute("data-oo-society-toggle", "1");
@@ -610,13 +611,6 @@ function renderIdentitySwitcher(el, clearNode, state, { formatActorRole, onSwitc
     bar.appendChild(refTopBtn);
   }
   if (activeSurface === "public" || activeSurface === "mailbox") {
-    if (activeSurface === "public" && switcherMode === "directory" && Boolean(state.societyOverview) && typeof onToggleSociety === "function") {
-      const socBtn = el("button", "oo-btn oo-switcher-society-btn", state._societyOpen ? "返回服务台" : "\uD83C\uDF10 虚拟社会");
-      socBtn.type = "button";
-      socBtn.setAttribute("data-oo-society-toggle", "1");
-      socBtn.addEventListener("click", () => onToggleSociety());
-      bar.appendChild(socBtn);
-    }
     host.appendChild(bar);
     return host;
   }
@@ -2066,6 +2060,8 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
   const loadSociety = async () => {
     if (!bridge || typeof bridge.callServerTool !== "function")
       return;
+    const mySeq = (state._societyLoadReqSeq || 0) + 1;
+    state._societyLoadReqSeq = mySeq;
     state._societyLoading = true;
     state._societyError = "";
     render();
@@ -2074,9 +2070,12 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
         name: "world_ops",
         arguments: { op: "society_overview", ui_initiated: true }
       }));
+      if (mySeq !== state._societyLoadReqSeq)
+        return;
       state._societyLoading = false;
       if (res.error) {
         state._societyError = res.error.message || "无法加载虚拟社会总览";
+        state._societyNotice = "";
       } else {
         const d = res.data || {};
         if (d.society)
@@ -2085,8 +2084,11 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
           state.sessions = d.sessions;
       }
     } catch (err) {
+      if (mySeq !== state._societyLoadReqSeq)
+        return;
       state._societyLoading = false;
       state._societyError = err && err.message || "无法加载虚拟社会总览";
+      state._societyNotice = "";
     }
     render();
   };
@@ -2094,6 +2096,8 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
     if (!bridge || typeof bridge.callServerTool !== "function")
       return;
     const ui = ensureUi();
+    const mySeq = (state._societyRegReqSeq || 0) + 1;
+    state._societyRegReqSeq = mySeq;
     state._societyRegLoading = true;
     state._societyError = "";
     render();
@@ -2104,9 +2108,12 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
       if (ui.category)
         args.category = ui.category;
       const res = extractToolPayload(await bridge.callServerTool({ name: "world_ops", arguments: args }));
+      if (mySeq !== state._societyRegReqSeq)
+        return;
       state._societyRegLoading = false;
       if (res.error) {
         state._societyError = res.error.message || "无法加载本体论注册表";
+        state._societyNotice = "";
       } else {
         const list = Array.isArray(res.data && res.data.entries) ? res.data.entries : [];
         state._societyRegistry = list;
@@ -2119,22 +2126,38 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
         }
       }
     } catch (err) {
+      if (mySeq !== state._societyRegReqSeq)
+        return;
       state._societyRegLoading = false;
       state._societyError = err && err.message || "无法加载本体论注册表";
+      state._societyNotice = "";
     }
     render();
   };
   const instantiateWorld = async () => {
     if (!bridge || typeof bridge.callServerTool !== "function")
       return;
+    if (state._societySubmitting)
+      return;
     const ui = ensureUi();
     if (!Array.isArray(ui.selectedIds) || ui.selectedIds.length === 0) {
       state._societyError = "请至少勾选 1 个本体论蓝图后再实例化";
+      state._societyNotice = "";
+      ui.lastCreated = null;
+      render();
+      return;
+    }
+    const rawInstId = String(ui.instanceId || "").trim();
+    if (rawInstId && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(rawInstId)) {
+      state._societyError = `实例编号「${rawInstId}」格式不合法：仅允许英文字母、数字、下划线或连字符，且须以字母或数字开头（1–48 位），禁止包含路径分隔符、空格或特殊字符`;
+      state._societyNotice = "";
+      ui.lastCreated = null;
       render();
       return;
     }
     state._societySubmitting = true;
     state._societyError = "";
+    state._societyNotice = "";
     ui.lastCreated = null;
     render();
     try {
@@ -2145,20 +2168,24 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
       };
       if (ui.displayName && ui.displayName.trim())
         args.display_name = ui.displayName.trim();
-      if (ui.instanceId && ui.instanceId.trim())
-        args.instance_id = ui.instanceId.trim();
+      if (rawInstId)
+        args.instance_id = rawInstId;
       if (ui.targetCategory)
         args.category = ui.targetCategory;
       const res = extractToolPayload(await bridge.callServerTool({ name: "world_ops", arguments: args }));
       state._societySubmitting = false;
       if (res.error) {
         state._societyError = res.error.message || "实例化世界模型失败";
+        state._societyNotice = "";
+        ui.lastCreated = null;
       } else {
         const d = res.data || {};
         if (d.society)
           state.societyOverview = d.society;
         if (Array.isArray(d.sessions))
           state.sessions = d.sessions;
+        state._societyError = "";
+        state._societyNotice = "";
         ui.lastCreated = d.world || null;
         ui.displayName = "";
         ui.instanceId = "";
@@ -2169,14 +2196,22 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
     } catch (err) {
       state._societySubmitting = false;
       state._societyError = err && err.message || "实例化世界模型失败";
+      state._societyNotice = "";
+      ui.lastCreated = null;
     }
     render();
   };
   const openWorld = async ({ instance_id = "", world_uri = "", role = "", actor_id = "", surface = "" } = {}) => {
     if (!bridge || typeof bridge.callServerTool !== "function")
       return;
+    if (state._societyOpening)
+      return;
+    const ui = ensureUi();
+    state._societyOpening = true;
     state._societyLoading = true;
     state._societyError = "";
+    state._societyNotice = "";
+    ui.lastCreated = null;
     render();
     try {
       const args = { op: "open_society_world", ui_initiated: true };
@@ -2192,9 +2227,11 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
         args.surface = surface;
       const rawRes = await bridge.callServerTool({ name: "world_ops", arguments: args });
       const parsed = extractToolPayload(rawRes);
+      state._societyOpening = false;
       state._societyLoading = false;
       if (parsed.error) {
         state._societyError = parsed.error.message || "无法进入该世界工作台";
+        state._societyNotice = "";
         render();
         return;
       }
@@ -2207,8 +2244,10 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
       state.history = [];
       applyToolResult(rawRes);
     } catch (err) {
+      state._societyOpening = false;
       state._societyLoading = false;
       state._societyError = err && err.message || "无法进入该世界工作台";
+      state._societyNotice = "";
       render();
     }
   };
@@ -2216,9 +2255,12 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
     if (!bridge || typeof bridge.callServerTool !== "function" || !w || !w.instance_id)
       return;
     const ui = ensureUi();
+    if (ui.deletingId)
+      return;
     ui.deletingId = w.instance_id;
     state._societyError = "";
     state._societyNotice = "";
+    ui.lastCreated = null;
     render();
     try {
       const res = extractToolPayload(await bridge.callServerTool({
@@ -2233,6 +2275,8 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
       ui.deletingId = "";
       if (res.error) {
         state._societyError = res.error.message || "删除世界实例失败";
+        state._societyNotice = "";
+        ui.lastCreated = null;
       } else {
         const d = res.data || {};
         ui.confirmDeleteId = "";
@@ -2249,11 +2293,15 @@ function createSocietyCallbacks({ state, bridge, extractToolPayload, applyToolRe
         const delInfo = d.deleted || {};
         const revCnt = Number(delInfo.revoked_count || 0);
         const revNote = revCnt > 0 ? `，已自动吊销 ${revCnt} 条跨世界绑定` : "";
+        state._societyError = "";
+        ui.lastCreated = null;
         state._societyNotice = `✓ 已永久删除「${delInfo.display_name || w.display_name || w.instance_id}」（编号：${w.instance_id}${revNote}）`;
       }
     } catch (err) {
       ui.deletingId = "";
       state._societyError = err && err.message || "删除世界实例失败";
+      state._societyNotice = "";
+      ui.lastCreated = null;
     }
     render();
   };
@@ -2345,7 +2393,12 @@ function renderWorldCard(el, w, { icon, openLabel, onOpen, onOpenPublic, onOpenC
     okBtn.type = "button";
     okBtn.setAttribute("data-oo-delete-confirm", w.instance_id);
     okBtn.disabled = Boolean(isDeleting);
-    okBtn.addEventListener("click", () => onConfirmDelete && onConfirmDelete(w));
+    okBtn.addEventListener("click", () => {
+      okBtn.disabled = true;
+      cancelBtn.disabled = true;
+      if (onConfirmDelete)
+        onConfirmDelete(w);
+    });
     cActs.append(cancelBtn, okBtn);
     cBox.appendChild(cActs);
     card.appendChild(cBox);
@@ -2373,6 +2426,8 @@ function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
   const refBtn = el("button", "oo-btn", "↻ 刷新");
   refBtn.type = "button";
   refBtn.addEventListener("click", () => {
+    state._societyError = "";
+    state._societyNotice = "";
     cbs.loadSociety();
     if (ui.tab === "instantiate")
       cbs.loadRegistry();
@@ -2419,7 +2474,10 @@ function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
     tBtn.setAttribute("data-oo-society-tab", t.key);
     tBtn.addEventListener("click", () => {
       ui.tab = t.key;
+      ui.confirmDeleteId = "";
+      ui.lastCreated = null;
       state._societyError = "";
+      state._societyNotice = "";
       if (t.key === "instantiate" && !Array.isArray(state._societyRegistry)) {
         return cbs.loadRegistry();
       }
@@ -2434,8 +2492,7 @@ function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
   }
   if (state._societyError) {
     body.appendChild(el("div", "oo-status-banner oo-status-err", `⚠ ${state._societyError}`));
-  }
-  if (state._societyNotice) {
+  } else if (state._societyNotice) {
     body.appendChild(el("div", "oo-status-banner oo-status-ok", state._societyNotice));
   }
   const deleteCardProps = (w) => ({
@@ -2600,7 +2657,7 @@ function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
       body.appendChild(renderClearingFlowsSection(el, soc.clearing_flows));
     }
   } else if (ui.tab === "instantiate") {
-    if (ui.lastCreated) {
+    if (!state._societyError && !state._societyNotice && ui.lastCreated) {
       const okBox = el("div", "oo-status-banner oo-status-ok");
       okBox.appendChild(el("span", "", `✓ 已在虚拟社会中成功实例化「${ui.lastCreated.display_name}」（编号：${ui.lastCreated.instance_id}）`));
       const goBtn = el("button", "oo-btn oo-btn-primary", "立即进入该世界工作台 →");
@@ -2767,7 +2824,12 @@ function renderSocietyPanel(el, state, cbs, { onClose } = {}) {
       subBtn.type = "button";
       subBtn.disabled = Boolean(state._societySubmitting) || ui.selectedIds.length === 0;
       subBtn.setAttribute("data-oo-inst-submit", "1");
-      subBtn.addEventListener("click", () => cbs.instantiateWorld());
+      subBtn.addEventListener("click", () => {
+        if (state._societySubmitting)
+          return;
+        subBtn.disabled = true;
+        cbs.instantiateWorld();
+      });
       submitBar.appendChild(subBtn);
       body.appendChild(submitBar);
     }
@@ -3010,6 +3072,8 @@ function createCounterChatCallbacks({ state, bridge, extractToolPayload, render 
     if (!bridge || typeof bridge.callServerTool !== "function")
       return;
     const chat = ensureChat();
+    if (chat.sending || chat.loading)
+      return;
     const text = String(rawText !== undefined ? rawText : chat.draft || "").trim();
     if (!text)
       return;
@@ -3133,6 +3197,9 @@ function createCounterChatCallbacks({ state, bridge, extractToolPayload, render 
     if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function")
       return;
     const q = ensureQueue();
+    if (q.togglingMode)
+      return;
+    q.togglingMode = true;
     q.error = "";
     q.loading = true;
     render();
@@ -3147,6 +3214,7 @@ function createCounterChatCallbacks({ state, bridge, extractToolPayload, render 
           ui_initiated: true
         }
       }));
+      q.togglingMode = false;
       if (res.error) {
         q.loading = false;
         q.error = res.error.message || "切换接待模式未通过";
@@ -3155,6 +3223,7 @@ function createCounterChatCallbacks({ state, bridge, extractToolPayload, render 
       }
       await loadStaffQueue();
     } catch (err) {
+      q.togglingMode = false;
       q.loading = false;
       q.error = err && err.message || "切换接待模式未通过";
       render();
@@ -3164,6 +3233,8 @@ function createCounterChatCallbacks({ state, bridge, extractToolPayload, render 
     if (!state.activeSessionId || !bridge || typeof bridge.callServerTool !== "function")
       return;
     const q = ensureQueue();
+    if (q.sending)
+      return;
     const text = String(rawText !== undefined ? rawText : q.replyDrafts[threadId] || "").trim();
     if (!text)
       return;
@@ -3201,6 +3272,8 @@ function createCounterChatCallbacks({ state, bridge, extractToolPayload, render 
     if (!bridge || typeof bridge.callServerTool !== "function")
       return;
     const chat = ensureChat();
+    if (chat.togglingMode || chat.loading)
+      return;
     const th = chat.thread || {};
     const pr = chat.publicRole || th.public_role || "";
     if (!pr)
@@ -3407,7 +3480,7 @@ function renderCounterChatPanel(el, state, cbs) {
   const mInfo = MODE_META[mode] || MODE_META.human;
   const stKey = String(th.status || "").toUpperCase();
   const stInfo = stKey ? THREAD_STATUS_ZH[stKey] || { text: th.status, cls: "oo-pill" } : null;
-  const isStandalonePublicVisitor = Boolean(state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__" && !chat.worldUri && !chat.instanceId);
+  const isStandalonePublicVisitor = Boolean(state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__");
   const canToggleMode = Boolean(state.switcherMode !== "production" && !isStandalonePublicVisitor && (chat.publicRole || th.public_role) && typeof cbs.toggleCounterChatMode === "function");
   const wrap = el("div", "oo-card-wrap oo-chat-wrap");
   wrap.setAttribute("data-oo-counter-chat", "1");
@@ -3466,8 +3539,12 @@ function renderCounterChatPanel(el, state, cbs) {
     chat.draft = inp.value;
   });
   inp.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.shiftKey) {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && !ev.repeat) {
       ev.preventDefault();
+      if (chat.sending || chat.loading)
+        return;
+      sendBtn.disabled = true;
+      inp.disabled = true;
       cbs.sendCounterMessage(inp.value);
     }
   });
@@ -3475,7 +3552,13 @@ function renderCounterChatPanel(el, state, cbs) {
   sendBtn.type = "button";
   sendBtn.disabled = Boolean(chat.loading || chat.sending || th.status === "CLOSED");
   sendBtn.setAttribute("data-oo-counter-send", "1");
-  sendBtn.addEventListener("click", () => cbs.sendCounterMessage(inp.value));
+  sendBtn.addEventListener("click", () => {
+    if (chat.sending || chat.loading)
+      return;
+    sendBtn.disabled = true;
+    inp.disabled = true;
+    cbs.sendCounterMessage(inp.value);
+  });
   compose.append(inp, sendBtn);
   body.appendChild(compose);
   wrap.appendChild(body);
@@ -3569,8 +3652,12 @@ function renderStaffReceptionDrawer(el, state, cbs) {
           q.replyDrafts[th.thread_id] = rInp.value;
         });
         rInp.addEventListener("keydown", (ev) => {
-          if (ev.key === "Enter" && !ev.shiftKey) {
+          if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && !ev.repeat) {
             ev.preventDefault();
+            if (q.sending)
+              return;
+            rBtn.disabled = true;
+            rInp.disabled = true;
             cbs.replyAsStaff(th.thread_id, rInp.value);
           }
         });
@@ -3578,7 +3665,13 @@ function renderStaffReceptionDrawer(el, state, cbs) {
         rBtn.type = "button";
         rBtn.disabled = Boolean(q.sending);
         rBtn.setAttribute("data-oo-staff-reply-send", th.thread_id || "");
-        rBtn.addEventListener("click", () => cbs.replyAsStaff(th.thread_id, rInp.value));
+        rBtn.addEventListener("click", () => {
+          if (q.sending)
+            return;
+          rBtn.disabled = true;
+          rInp.disabled = true;
+          cbs.replyAsStaff(th.thread_id, rInp.value);
+        });
         comp.append(rInp, rBtn);
         card.appendChild(comp);
       }
@@ -8735,8 +8828,7 @@ function createM0CardController({ root, doc, bridge }) {
     const shell = el("div", "oo-shell");
     const isPublicActive = Boolean(state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__");
     const { activeSid: activeSidForDash, entry: activeDashEntry } = syncDashboardCache(state, isPublicActive);
-    const allowPublicSwitcher = state.switcherMode !== "production" && Boolean(state.societyOverview);
-    if (state.sessions.length > 0 && state.currentCard && (!isPublicActive || allowPublicSwitcher) && !state.hideSessionBar) {
+    if (state.sessions.length > 0 && state.currentCard && !isPublicActive && !state.hideSessionBar) {
       const swCbs = createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render });
       const bindCbs = createBindingsCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render });
       shell.appendChild(renderIdentitySwitcher(el, clearNode, state, {
@@ -8868,6 +8960,11 @@ function createM0CardController({ root, doc, bridge }) {
       state.societyOverview = parsed.data.society;
     ingestRoleDashboardMeta(state, parsed);
     if (parsed.card) {
+      const cardIsPublic = Boolean(parsed.card.actor && parsed.card.actor.role === "__public__");
+      const cardIsMailbox = parsed.card.card_type === "mailbox";
+      if (cardIsPublic || cardIsMailbox) {
+        state.societyOverview = null;
+      }
       state._societyOpen = false;
       state.rawFallback = null;
       if (parsed.card.session_id) {

@@ -345,3 +345,34 @@ def test_society_only_harness_escapes_mailbox_without_breaking_card_seal(
         httpd.shutdown()
         httpd.server_close()
         srv.session_manager.close_all()
+
+
+def test_society_only_harness_lands_on_society_home_and_stamps_iframe_session_def010_def009(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DEF-010 & DEF-009 harness ratchet:
+    1) On ui/notifications/initialized, IS_SOCIETY_ONLY=true MUST call loadSocietyHome() instead of loadScenario();
+    2) Parent postMessage relay tracks activeFrameSessionId and stamps it on iframe-originated society/admin world_ops omitting session_id.
+    """
+    monkeypatch.delenv("OO_FEDERATION_RELAY_DB", raising=False)
+    monkeypatch.delenv("OO_FEDERATION_RELAY_MODE", raising=False)
+    httpd, srv, _scenarios, _db_path, _sync = build_workbench_server(
+        None,
+        port=0,
+        society_dir=tmp_path / "soc_def010",
+    )
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = httpd.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        code, body = _get(f"{base}/")
+        assert code == 200
+        assert "if (IS_SOCIETY_ONLY) {\n      await loadSocietyHome();\n    } else {\n      await loadScenario(currentScenarioKey);\n    }" in body
+        assert "const SOCIETY_OR_ADMIN_OPS = new Set([" in body
+        assert "toolArgs.session_id = activeFrameSessionId;" in body
+        assert "activeFrameSessionId = \"\";" in body
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        srv.session_manager.close_all()

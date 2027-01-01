@@ -2121,8 +2121,7 @@ export function createM0CardController({ root, doc, bridge }) {
       state.currentCard && state.currentCard.actor && state.currentCard.actor.role === "__public__"
     );
     const { activeSid: activeSidForDash, entry: activeDashEntry } = syncDashboardCache(state, isPublicActive);
-    const allowPublicSwitcher = state.switcherMode !== "production" && Boolean(state.societyOverview);
-    if (state.sessions.length > 0 && state.currentCard && (!isPublicActive || allowPublicSwitcher) && !state.hideSessionBar) {
+    if (state.sessions.length > 0 && state.currentCard && !isPublicActive && !state.hideSessionBar) {
       const swCbs = createSwitcherCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render });
       const bindCbs = createBindingsCallbacks({ state, bridge, extractToolPayload, invokeServerTool, render });
       shell.appendChild(
@@ -2246,6 +2245,11 @@ export function createM0CardController({ root, doc, bridge }) {
     if (parsed.data && parsed.data.society !== undefined) state.societyOverview = parsed.data.society;
     ingestRoleDashboardMeta(state, parsed);
     if (parsed.card) {
+      const cardIsPublic = Boolean(parsed.card.actor && parsed.card.actor.role === "__public__");
+      const cardIsMailbox = parsed.card.card_type === "mailbox";
+      if (cardIsPublic || cardIsMailbox) {
+        state.societyOverview = null;
+      }
       state._societyOpen = false;
       state.rawFallback = null;
       if (parsed.card.session_id) {
