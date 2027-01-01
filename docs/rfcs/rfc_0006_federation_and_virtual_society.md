@@ -2,10 +2,10 @@
 
 - **状态**：已落地（Phase 1 + Phase 2 + Phase 3 完整闭环：纯 PIM 原语 + 零信任进程内/HTTP 双向联邦总线 + SemVer 协议包版本注册表与破坏性变更门禁 + 四套内置标准协议包 + 真实 `retail_o2c × freight` 单调扩展联邦 + 五节点多账期竞争市场引擎 + 三条 L0 物理守恒律 + 真实 `deepseek-flash` 双层棘轮实测通过）
 - **关联文档**：
-  - [architecture.md](architecture.md)（OpenOntology v4 2×2 神经-符号核心架构）
-  - [correctness_assurance_methodology.md](correctness_assurance_methodology.md)（数学正确性 × 物理/先验外部世界证伪）
-  - [rfc_m2_pim_purity_and_scale.md](rfc_m2_pim_purity_and_scale.md)（RFC-0004：PIM 纯洁性、PSM 透明与模块化规模化）
-  - [rfc_llm_ontology_distillation.md](rfc_llm_ontology_distillation.md)（RFC-0005：三层本体谱系与离线蒸馏工厂）
+  - [architecture.md](../architecture.md)（OpenOntology v4 2×2 神经-符号核心架构）
+  - [correctness_assurance_methodology.md](../principles/correctness_assurance_methodology.md)（数学正确性 × 物理/先验外部世界证伪）
+  - [rfc_m2_pim_purity_and_scale.md](rfc_0004_pim_purity_and_scale.md)（RFC-0004：PIM 纯洁性、PSM 透明与模块化规模化）
+  - [rfc_llm_ontology_distillation.md](rfc_0005_llm_ontology_distillation.md)（RFC-0005：三层本体谱系与离线蒸馏工厂）
 
 ---
 
@@ -32,7 +32,7 @@ OpenOntology v4 已经解决了**单一自治组织**内部的可执行本体建
 
 ## 2. 跨行业最小公分母原语（Pure PIM）
 
-在 [openontology/primitives.py](../openontology/primitives.py) 提供纯 PIM 不可变 `Value` 原语（零 ORM/IO 依赖，由 `openontology` 顶层导出）：
+在 [openontology/primitives.py](../../openontology/primitives.py) 提供纯 PIM 不可变 `Value` 原语（零 ORM/IO 依赖，由 `openontology` 顶层导出）：
 
 | 原语 | 职责与不变式 |
 | :--- | :--- |
@@ -46,7 +46,7 @@ OpenOntology v4 已经解决了**单一自治组织**内部的可执行本体建
 
 ## 3. 三条零行业假设的 L0 物理守恒律（通用硬梯度底线）
 
-跨企业守恒损失 $L_{\text{conservation}}$ **严禁手写行业私有对账公式**（否则等于把协议语义提前偷渡进损失函数，且现实中存在在途时间差与争议暂扣）。联邦底座在 [openontology/federation/physics.py](../openontology/federation/physics.py) 仅锚定三条跨所有行业恒成立的 **L0 物理学定律**：
+跨企业守恒损失 $L_{\text{conservation}}$ **严禁手写行业私有对账公式**（否则等于把协议语义提前偷渡进损失函数，且现实中存在在途时间差与争议暂扣）。联邦底座在 [openontology/federation/physics.py](../../openontology/federation/physics.py) 仅锚定三条跨所有行业恒成立的 **L0 物理学定律**：
 
 1. **L0 资金守恒（`L0_CASH_CONSERVATION`）**：按币种统计全网所有虚拟企业与清算节点的期末余额总和减去期初总和与显式外生注资/销毁，差额必须恒等于 `0`；差 1 分钱即触发确定性硬梯度。
 2. **L0 实物占有权守恒（`L0_CUSTODY_CONSERVATION`）**：任一物理标的/批次 `asset_ref` 在全网各保管方名下的总数量，必须恒等于初始供应量减去显式货损/消耗核销凭证；且不可分单件标的同一时刻绝不能被两家机构同时持有（杜绝“双花/瞬移/凭空蒸发”）。
@@ -59,7 +59,7 @@ OpenOntology v4 已经解决了**单一自治组织**内部的可执行本体建
 综合损失函数：
 $$L_{\text{society}} = \lambda_1 L_{\text{conservation}} + \lambda_2 L_{\text{exploit}} + \lambda_3 L_{\text{liveness}} + \lambda_4 L_{\text{mdl}}$$
 
-为避免“多个 LLM 跑 10 个账期被 90% 的低级操作手抖噪声淹没”，梯度生成器（[openontology/federation/gradient.py](../openontology/federation/gradient.py)）严格拆分为**快慢双速梯度**，并与因果归因（Credit Assignment）绑定：
+为避免“多个 LLM 跑 10 个账期被 90% 的低级操作手抖噪声淹没”，梯度生成器（[openontology/federation/gradient.py](../../openontology/federation/gradient.py)）严格拆分为**快慢双速梯度**，并与因果归因（Credit Assignment）绑定：
 
 | 梯度层 | 执行引擎 | 成本与速度 | 核心捕获目标 |
 | :--- | :--- | :--- | :--- |

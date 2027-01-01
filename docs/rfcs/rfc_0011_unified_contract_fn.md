@@ -1,7 +1,7 @@
 # RFC-0011：统一契约 `Contract` 与统一函数声明 `@fn`
 
 - **状态**：Draft（草案，待审；本 RFC 定稿前不改任何代码）
-- **前置**：[RFC-0002](rfc_m2_v4_clean_metamodel.md)（`Service` / `Role` / 双契约元模型）、[RFC-0010](rfc_m2_fractal_world_instance.md)（分形 `WorldInstance` 三接口面）
+- **前置**：[RFC-0002](rfc_0002_v4_clean_metamodel.md)（`Service` / `Role` / 双契约元模型）、[RFC-0010](rfc_0010_fractal_world_instance.md)（分形 `WorldInstance` 三接口面）
 - **取代范围**：`ServiceInterface` 与 `AgentInterface` 两个契约概念合并为 `Contract`；`@op`、`@skill`、`@sop` 三个函数声明合并为 `@fn`。旧名保留为薄别名，**不退役**
 - **不取代**：`Entity` / `@action` / `@invariant` / `WorkItem` / `Service` / `Role` / `@webhook` / `@objective`
 - **影响范围**：`openontology/{dsl,dsl_contract(新),__init__}.py`，`openontology/runtime/{engine,bindings,adapters,osdk,gateway,_tx_context}.py`，`openontology/federation/{contracts,registry}.py`，`openontology/mcp/*`（第二阶段），`tests/test_architecture_boundaries.py`，`architecture.md`，插件 Skills 与规则

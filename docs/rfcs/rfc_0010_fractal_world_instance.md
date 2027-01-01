@@ -35,7 +35,7 @@ world://<ontology_name>/<instance_id>
 
 | 接口面 | 拓扑语义（主权边界视角） | 符号主义（确定性规则 · 强 Schema） | 联结主义（自主意图 · 神经） | 是否建立 `WorldBinding` |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. 对上（供给面 · `Provides`）** | **城墙向外暴露**：外部世界如何把**我**当作黑盒使用（零共享状态，仅暴露纯契约） | • **`ServiceInterface`**（由内部 `public Service` 实现或投影，点对点确定性表单/RPC）<br>• **`EventInterface` 发布端**（1 对 N 不可变领域事实广播） | • **`AgentInterface`**（由内部 `public Role` 实现或投影，对外多轮自然语言柜台 / 私聊 / A2A 接待，见 [RFC-0012](rfc_m2_public_role_counter_chat.md)） | 否（自身供给契约声明） |
+| **1. 对上（供给面 · `Provides`）** | **城墙向外暴露**：外部世界如何把**我**当作黑盒使用（零共享状态，仅暴露纯契约） | • **`ServiceInterface`**（由内部 `public Service` 实现或投影，点对点确定性表单/RPC）<br>• **`EventInterface` 发布端**（1 对 N 不可变领域事实广播） | • **`AgentInterface`**（由内部 `public Role` 实现或投影，对外多轮自然语言柜台 / 私聊 / A2A 接待，见 [RFC-0012](rfc_0012_public_role_counter_chat.md)） | 否（自身供给契约声明） |
 | **2. 对下（依赖面 · `Requires`）** | **城墙向外伸手**：我依赖哪些外部主权世界（零共享状态，绝不授内部 OSDK） | • **`Service Slot`**（`onto.use(ServiceInterface)` + 幂等 Outbox RPC）<br>• **`Event Slot` 订阅端**（消费外部 `EventInterface` 事实流） | • **`Agent Slot`**（`onto.use(AgentInterface, trust="counterparty")` 单向 A2A / `WorkItem` 黑盒委托） | **是**（跨主权弱耦合绑定） |
 | **3. 对内（进驻面 · `Inward`）** | **城墙向内开门**：开放受控内部工作面，接纳自治主体担任内部角色（共享本世界状态，严受 RBAC / RLS / 红线 / CRL 管制） | • 事务内纯函数策略 / 算法插件（普通本地 DI，非自治 `WorldInstance`，不建绑定） | • **`Role Slot`**（宿主反向授予本岗位受控 OSDK + `@sop` + `@objective`，严格非传递）<br>• **`Organ Slot`**（`trust="organ"`，授予内部 `WorkItem` 受信终端收件箱，不穿透全量查询） | **是**（仅限 `Role` / `Organ` 自治主体进驻，高敏强耦合） |
 

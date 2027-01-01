@@ -2,11 +2,11 @@
 
 - **文档定位**：定义 OpenOntology 跨系统与多世界模型实例集成的第一性原理、分类边界、协议分层、实体同一性机制与规模化演进边界。
 - **关联文档**：
-  - [architecture.md](architecture.md)（OpenOntology v4 2×2 神经-符号核心架构）
-  - [rfc_m2_pim_purity_and_scale.md](rfc_m2_pim_purity_and_scale.md)（RFC-0004：PIM 纯洁性、PSM 透明与遗留系统同步）
-  - [rfc_federation_and_virtual_society.md](rfc_federation_and_virtual_society.md)（RFC-0006：跨行业协议联邦、L0 物理守恒与虚拟社会）
+  - [architecture.md](../architecture.md)（OpenOntology v4 2×2 神经-符号核心架构）
+  - [rfc_m2_pim_purity_and_scale.md](../rfcs/rfc_0004_pim_purity_and_scale.md)（RFC-0004：PIM 纯洁性、PSM 透明与遗留系统同步）
+  - [rfc_federation_and_virtual_society.md](../rfcs/rfc_0006_federation_and_virtual_society.md)（RFC-0006：跨行业协议联邦、L0 物理守恒与虚拟社会）
   - [correctness_assurance_methodology.md](correctness_assurance_methodology.md)（神经-符号正确性保证与先验密度边界）
-  - [user_manual.md](user_manual.md)（最终业务用户零代码手册） · [agent_engineering_manual.md](agent_engineering_manual.md)（研发与 Agent 工程手册）
+  - [user_manual.md](../user_manual.md)（最终业务用户零代码手册） · [agent_engineering_manual.md](../agent_engineering_manual.md)（研发与 Agent 工程手册）
 
 ---
 
@@ -47,7 +47,7 @@ OpenOntology 的系统集成建立在一条**贯穿主数据与流程协作的�
 ### 2.3 必须单独划清的独立边界：传统遗留软件集成（Brownfield Legacy Integration）
 
 现实企业中，将 OpenOntology 世界模型接入公司现有的老 ERP、老 CRM、网银通道或第三方 SaaS，**不属于“多世界模型实例协作”**（对端是无自治能力的传统软件），而属于**单世界模型的身体接线层（PSM Peripheral Adaptation）**：
-- **后台镜像同步（轨道 A）**：通过 PSM 层声明式 `SyncRule`、零孪生 `BidirectionalSyncAdapter` 与 `CrosswalkTable` 静默完成双向数据同步，对 PIM 纯业务模型与一线操作员保持 **100% 透明**（详见 [RFC-0004](rfc_m2_pim_purity_and_scale.md)）。
+- **后台镜像同步（轨道 A）**：通过 PSM 层声明式 `SyncRule`、零孪生 `BidirectionalSyncAdapter` 与 `CrosswalkTable` 静默完成双向数据同步，对 PIM 纯业务模型与一线操作员保持 **100% 透明**（详见 [RFC-0004](../rfcs/rfc_0004_pim_purity_and_scale.md)）。
 - **商业外部承诺（轨道 B）**：真实动钱、开票、发运等不可逆外部承诺经由 `ServiceInterface`、`ServiceOutbox`（同事务发件箱）与 `@webhook` 幂等回调完成，并在业务预演卡片中显式接受操作员双哈希确认。
 
 ---
@@ -137,7 +137,7 @@ flowchart LR
 
 ### 4.0 理论前提：个体同一性（`party` / `asset`）vs 理念家族相似（`spec`）与满足关系
 
-在设计主数据对齐算法前，必须先区分主数据的两类本质对象（对应 [RFC-0004 §5.1.1](rfc_m2_pim_purity_and_scale.md) 的主数据语义子类 `archetype`）：
+在设计主数据对齐算法前，必须先区分主数据的两类本质对象（对应 [RFC-0004 §5.1.1](../rfcs/rfc_0004_pim_purity_and_scale.md) 的主数据语义子类 `archetype`）：
 
 1. **具体个体（`party` 制度主体 / `asset` 物理实体）——解决「同一性（$a = b$）」**：
    - 法人公司、自然人、银行账户、特定车架号车辆、特定序列号仪器具有**绝对的时空或法律唯一性**。跨企业对齐要回答的是“我账本里的 A 和你账本里的 B 是不是现实中的**同一个体**”，必须锚定权威公共标识（USCC、身份证/证件号、VIN、IMEI）或物理轨迹，严禁靠语义相近模糊合并。
@@ -275,10 +275,10 @@ sequenceDiagram
 
 | 能力模块 | 当前状态 | 代码位置 / 证据 | 后续工程补齐方向 |
 | :--- | :--- | :--- | :--- |
-| **传统遗留系统 PSM 透明集成**（`SyncRule` + 零孪生同步 + `Crosswalk` + `ServiceOutbox` + 波普尔对账） | **已完整落地** | [sync_rules.py](../openontology/runtime/sync_rules.py)、[adapters.py](../openontology/runtime/adapters.py)、[falsifier.py](../openontology/runtime/falsifier.py) | 持续通过双端黑盒验收维持零退化 |
-| **强契约 OpenAPI 3.1 / A2A Card 投影与对外接待岗（`public=True`）** | **已完整落地** | [dsl.py](../openontology/dsl.py)、[serve.py](../openontology/serve.py)、[_m0_worker.py](../openontology/mcp/_m0_worker.py) | 已附带 `Gate_Public_Ref_Reachability_Advisory` 保障目录可达 |
-| **6 套标准水平协议包 + 协议族收编 + 第 7 套对齐子协议 + 进程内/HTTP 零信任联邦 + SemVer 门禁** | **已完整落地** | [protocols.py](../openontology/protocols.py)、[contracts.py](../openontology/federation/contracts.py)、[standard_packs.py](../openontology/federation/standard_packs.py)、[bus.py](../openontology/federation/bus.py)、[http_transport.py](../openontology/federation/http_transport.py)、[registry.py](../openontology/federation/registry.py) | 5 套交易/交割/清算/劳务/财税包已标注 `family="rea_exchange"`，`proto-attestation` 与 `proto-entity-alignment` 标注 `family="general"` |
-| **L0 三条物理守恒律 + ADICO 制度宪章 + 虚拟社会引擎 + L2 中国最小社会默认包 `cn_minimal_society`** | **已完整落地** | [physics.py](../openontology/federation/physics.py)、[charter.py](../openontology/federation/charter.py)、[society.py](../openontology/federation/society.py)、[society_v2.py](../openontology_stdlib/society_v2.py)、[cn_minimal_society.py](../openontology_stdlib/cn_minimal_society.py) | 已含 GB 32100 18 位 USCC 核验、CNY 担保清算与越权扣划拦截、中国增值税与 10 年电子归档规则及只读国标码表，支持零 PIM 改动生产切真 |
-| **强类型 REA/A2A 零信任协商与语义坍缩闸门（`collapse_rea_proposal` + `CounterpartyAdapter`）** | **已完整落地** | [protocols.py](../openontology/protocols.py)、[adapters.py](../openontology/runtime/adapters.py#L1161-L1350) | 强制校验双边对偶数量、阻断内部主键/私密字段泄露与中英文提示词注入，并向下兼容旧版字典调用 |
-| **边界交互式实体接地与 4 原语双边主数据对齐子协议（向量召回 + 硬排异护栏 + 双向 Echo-Check 写 `Crosswalk`）** | **已完整落地** | [entity_alignment.py](../openontology/federation/entity_alignment.py)、[stereotypes.py](../openontology/stereotypes.py)、[test_integration_principles_impl.py](../tests/test_integration_principles_impl.py) | 已挂接 `party`/`spec`/`asset`/`policy` 主数据语义子类与 `satisfies` 满足关系元数据；默认内置零依赖 L2 归一化字符 n-gram 嵌入器并支持热插拔外部向量模型；严禁跨法人/规格/剂量误并，确认后按对端隔离写入本地 SQLite `Crosswalk` |
+| **传统遗留系统 PSM 透明集成**（`SyncRule` + 零孪生同步 + `Crosswalk` + `ServiceOutbox` + 波普尔对账） | **已完整落地** | [sync_rules.py](../../openontology/runtime/sync_rules.py)、[adapters.py](../../openontology/runtime/adapters.py)、[falsifier.py](../../openontology/runtime/falsifier.py) | 持续通过双端黑盒验收维持零退化 |
+| **强契约 OpenAPI 3.1 / A2A Card 投影与对外接待岗（`public=True`）** | **已完整落地** | [dsl.py](../../openontology/dsl.py)、[serve.py](../../openontology/serve.py)、[_m0_worker.py](../../openontology/mcp/_m0_worker.py) | 已附带 `Gate_Public_Ref_Reachability_Advisory` 保障目录可达 |
+| **6 套标准水平协议包 + 协议族收编 + 第 7 套对齐子协议 + 进程内/HTTP 零信任联邦 + SemVer 门禁** | **已完整落地** | [protocols.py](../../openontology/protocols.py)、[contracts.py](../../openontology/federation/contracts.py)、[standard_packs.py](../../openontology/federation/standard_packs.py)、[bus.py](../../openontology/federation/bus.py)、[http_transport.py](../../openontology/federation/http_transport.py)、[registry.py](../../openontology/federation/registry.py) | 5 套交易/交割/清算/劳务/财税包已标注 `family="rea_exchange"`，`proto-attestation` 与 `proto-entity-alignment` 标注 `family="general"` |
+| **L0 三条物理守恒律 + ADICO 制度宪章 + 虚拟社会引擎 + L2 中国最小社会默认包 `cn_minimal_society`** | **已完整落地** | [physics.py](../../openontology/federation/physics.py)、[charter.py](../../openontology/federation/charter.py)、[society.py](../../openontology/federation/society.py)、[society_v2.py](../../openontology_stdlib/society_v2.py)、[cn_minimal_society.py](../../openontology_stdlib/cn_minimal_society.py) | 已含 GB 32100 18 位 USCC 核验、CNY 担保清算与越权扣划拦截、中国增值税与 10 年电子归档规则及只读国标码表，支持零 PIM 改动生产切真 |
+| **强类型 REA/A2A 零信任协商与语义坍缩闸门（`collapse_rea_proposal` + `CounterpartyAdapter`）** | **已完整落地** | [protocols.py](../../openontology/protocols.py)、[adapters.py](../../openontology/runtime/adapters.py#L1161-L1350) | 强制校验双边对偶数量、阻断内部主键/私密字段泄露与中英文提示词注入，并向下兼容旧版字典调用 |
+| **边界交互式实体接地与 4 原语双边主数据对齐子协议（向量召回 + 硬排异护栏 + 双向 Echo-Check 写 `Crosswalk`）** | **已完整落地** | [entity_alignment.py](../../openontology/federation/entity_alignment.py)、[stereotypes.py](../../openontology/stereotypes.py)、[test_integration_principles_impl.py](../../tests/test_integration_principles_impl.py) | 已挂接 `party`/`spec`/`asset`/`policy` 主数据语义子类与 `satisfies` 满足关系元数据；默认内置零依赖 L2 归一化字符 n-gram 嵌入器并支持热插拔外部向量模型；严禁跨法人/规格/剂量误并，确认后按对端隔离写入本地 SQLite `Crosswalk` |
 | **千万级规模化拼图（分层发现目录、可验证信誉、托管仲裁协议、PKI/VC 离线验真）** | **架构预留（Roadmap）** | 尚无生产级实现 | 随多节点真实生产联邦推进按阶段演进，暂不阻塞单企业与小规模多企业落地 |

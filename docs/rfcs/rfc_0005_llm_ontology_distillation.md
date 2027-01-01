@@ -2,7 +2,7 @@
 
 > **状态**：设计文档（修订版 v2 · 已吸收独立同行评审意见并同步更新内核约束）  
 > **适用范围**：企业、社会与政府组织领域的通用 M1 行业母体库自动化生产与验证体系  
-> **前置文档**：[总体架构](architecture.md) · [正确性保证方法论](correctness_assurance_methodology.md) · [RFC-0002 极简元模型](rfc_m2_v4_clean_metamodel.md) · [RFC-0004 PIM 业务纯洁性与认知分治](rfc_m2_pim_purity_and_scale.md)
+> **前置文档**：[总体架构](../architecture.md) · [正确性保证方法论](../principles/correctness_assurance_methodology.md) · [RFC-0002 极简元模型](rfc_0002_v4_clean_metamodel.md) · [RFC-0004 PIM 业务纯洁性与认知分治](rfc_0004_pim_purity_and_scale.md)
 
 ---
 
@@ -24,7 +24,7 @@
 
 ### 1.3 三条认识论与架构边界
 
-基于 [正确性保证方法论](correctness_assurance_methodology.md) 的 Proxy 定理与元层级分层：
+基于 [正确性保证方法论](../principles/correctness_assurance_methodology.md) 的 Proxy 定理与元层级分层：
 
 1. **先做语境锚定再抽取**：同一宽泛行业词在 LLM 先验中混杂不同国家法规、企业规模与履约模式。必须先按正交商业坐标切分语境，防止生成边界模糊、互相矛盾的“平均化模型”。
 2. **用可执行对抗仿真暴露隐性规则**：OpenOntology v4 表达的是强弱耦合事务边界、符号与联结切分线、FSM 逆向补偿边、`@invariant` 守恒红线与安全膜（`rls_tag` / `masked`）。相比直接让模型背诵公理，让异构模型在可运行的脑内世界里扮演岗位、舞弊者与异常外部系统去撞击模型，更能暴露缺失的隐性约束。
@@ -37,7 +37,7 @@
 
 ## 2. 目标产物架构：三层谱系、M1.5 组合与覆层扩展语义
 
-遵循 [RFC-0004](rfc_m2_pim_purity_and_scale.md) 的三档规模演进指引（单本体建议控制在 40 实体以内，超大规模拆为弱耦合多本体联邦），蒸馏产物组织为可组合、可继承的三层结构：
+遵循 [RFC-0004](rfc_0004_pim_purity_and_scale.md) 的三档规模演进指引（单本体建议控制在 40 实体以内，超大规模拆为弱耦合多本体联邦），蒸馏产物组织为可组合、可继承的三层结构：
 
 ```mermaid
 flowchart TB
@@ -94,7 +94,7 @@ L0 只沉淀 6 套可执行动力学模式：
 
 ### 2.3 覆层扩展语义与内核硬约束（P0-1 落地规范）
 
-为防止下游覆层或企业定制破坏母体硬红线或引发静默丢数据，内核 [dsl.py](../openontology/dsl.py) 已固化 4 条编译期硬约束，并在覆层设计上确立统一规范：
+为防止下游覆层或企业定制破坏母体硬红线或引发静默丢数据，内核 [dsl.py](../../openontology/dsl.py) 已固化 4 条编译期硬约束，并在覆层设计上确立统一规范：
 
 1. **多覆层正交组合规范（推荐 1:1 伴生实体，禁用多具体父类继承）**：
    - 多个独立 L2 覆层（如中国专票 + 电子归档）扩展同一母体实体（如 `Invoice`）时，**必须采用 1:1 伴生实体**（`CnVatProfile(invoice_id: Ref[Invoice], tax_no, ...)`、`ArchiveProfile(invoice_id: Ref[Invoice], archive_no, ...)`）配合覆层专属 `@invariant`（例如约束 `Invoice.status == "issued"` 时必须存在合法 `CnVatProfile` 与 `ArchiveProfile`）。
@@ -185,7 +185,7 @@ flowchart LR
 
 - **增量微批补丁**：`patch_and_compress` 每轮聚焦 Top-3 P0 问题输出 2–5 条局部 Search/Replace 补丁（总改动 ≤150 行）并做 `ast.parse` 预检，彻底避免全量重写触发 8K 输出截断。
 - **MDL 压缩棘轮约束**：任何 MDL 合并或简化重构完成后，**必须重跑当前冻结的全部既有确定性回归测试与已固化红队回归轨迹**；一旦引入回归退化，自动回滚本次简化。
-- **盲审官感官保真豁免声明**：按 [正确性保证方法论](correctness_assurance_methodology.md) §3，UI 体验验证必须基于真实渲染像素；而在纯 PIM 设计阶段尚无业务前端界面，因此盲审官显式豁免 UI 像素审阅，**仅凭内核确定性投影的 Mermaid 蓝图与真实 OSDK 仿真/红队轨迹**裁决领域语义与流程闭环，严禁阅读 Python 源码。
+- **盲审官感官保真豁免声明**：按 [正确性保证方法论](../principles/correctness_assurance_methodology.md) §3，UI 体验验证必须基于真实渲染像素；而在纯 PIM 设计阶段尚无业务前端界面，因此盲审官显式豁免 UI 像素审阅，**仅凭内核确定性投影的 Mermaid 蓝图与真实 OSDK 仿真/红队轨迹**裁决领域语义与流程闭环，严禁阅读 Python 源码。
 - **收敛退出与降级出厂**：连续 2 轮（或单轮 `P0=0, P1=0` 且调优红队 0 突破）结构漂移 $\Delta=0$ 且盲审签发 `SIGN_OFF` 即进入 Stage 4；若达最大轮次上限（4 轮）仍未收敛，不阻塞等人工，而是按 Stage 4 终考结果如实签发 `release_tier="BETA_UNCONVERGED"` 试用版证书并列出全部未决项。
 - **单包成本熔断预算**：默认单包硬上限为 `max_rounds=4`、`max_tokens_budget=1_500_000`（按当前推理价格约 \$1–\$5/包）；触达熔断预算即停止 Stage 3 直接进入 Stage 4 封存终考与降级出厂。
 
@@ -207,7 +207,7 @@ flowchart LR
 
 ## 5. 性能与外部锚点风险治理
 
-1. **多层叠加 `@invariant` 性能评估与路线**：当前 [engine.py](../openontology/runtime/engine.py#L1242) 每次事务提交全量执行所有 `@invariant`，而 M1.5 组合子对目标实体执行 `ctx.query(entity)` 全表扫描。L0 + L1 + L2 + 企业四层叠加后，单次提交复杂度约为 $O(\text{invariants} \times \text{rows})$。短期要求 M1.5 组合子尽量按 `active_states` 过滤并鼓励单据级增量校验；中期列为内核前置优化项——按 `EntityDiff` 变更集路由增量 `@invariant` 求值。
+1. **多层叠加 `@invariant` 性能评估与路线**：当前 [engine.py](../../openontology/runtime/engine.py#L1242) 每次事务提交全量执行所有 `@invariant`，而 M1.5 组合子对目标实体执行 `ctx.query(entity)` 全表扫描。L0 + L1 + L2 + 企业四层叠加后，单次提交复杂度约为 $O(\text{invariants} \times \text{rows})$。短期要求 M1.5 组合子尽量按 `active_states` 过滤并鼓励单据级增量校验；中期列为内核前置优化项——按 `EntityDiff` 变更集路由增量 `@invariant` 求值。
 2. **通道 D 外部锚点合规与时效**：参考开源系统（如 Odoo LGPL、OpenMRS MPL）时仅抽取公开业务领域概念清单，绝不复制其源码；所有抓取的外部法规目录与开源对照快照必须在 `certificate.json` 记录抓取日期 `anchor_snapshot_date`，法规修订后按覆层版本重跑蒸馏。
 
 ---
@@ -228,9 +228,9 @@ flowchart LR
 
 | 规范条目 | 当前代码状态 | 对应文件 / 备注 |
 | :--- | :---: | :--- |
-| 内核多具体父类报错、子实体 FSM 禁删边、禁覆写父红线、`extend()` 冲突报错 | **已实现并验证** | [dsl.py](../openontology/dsl.py)、[test_kernel_inheritance_guards.py](../tests/test_kernel_inheritance_guards.py) |
-| M1.5 五类纯 Python `@invariant` 组合子（零 IO/ORM） | **已实现并验证** | [openontology/patterns/invariants.py](../openontology/patterns/invariants.py)（显式展开模板待 Phase 1 补齐） |
-| Stage 0–3 流水线、动态 `$step[i].id` 预检链、微批增量补丁 | **已实现并实弹验证** | [openontology/distill/](../openontology/distill/__init__.py)、[examples/public_bidding/](../examples/public_bidding) |
+| 内核多具体父类报错、子实体 FSM 禁删边、禁覆写父红线、`extend()` 冲突报错 | **已实现并验证** | [dsl.py](../../openontology/dsl.py)、[test_kernel_inheritance_guards.py](../../tests/test_kernel_inheritance_guards.py) |
+| M1.5 五类纯 Python `@invariant` 组合子（零 IO/ORM） | **已实现并验证** | [openontology/patterns/invariants.py](../../openontology/patterns/invariants.py)（显式展开模板待 Phase 1 补齐） |
+| Stage 0–3 流水线、动态 `$step[i].id` 预检链、微批增量补丁 | **已实现并实弹验证** | [openontology/distill/](../../openontology/distill/__init__.py)、[examples/public_bidding/](../../examples/public_bidding) |
 | 三段数据隔离（建模集 / 调优集 / 哈希锁定封存考卷）与隔离测试 | **本轮同步升级** | `probes.py`、`pipeline.py`、`models.py` |
 | Q0 分层判定与证据指针字段 | **本轮同步升级** | `probes.py`、`models.py` |
 | Gate 5 真实装载 `Policy` 种子并执行差异化业务剧本 | **本轮同步升级** | `extensibility.py` |

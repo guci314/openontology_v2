@@ -2,7 +2,7 @@
 
 - **状态**: Accepted（已审定落地：实现 `openontology/mcp/cards.py`、`oo-m0` 确定性附带 `"card"` 与 DSH 渲染插件 `dsh-openontology-m0`）
 - **适用范围**: **仅面向 M0 业务运行态**（`/oo-run` 替代传统 ERP/CRM 界面），由 `openontology/mcp/`（Layer 1）确定性产出，由 DSH 卡片插件（Layer 3）纯只读/表单投影渲染
-- **依赖规范**: [RFC-0002（v4 极简元模型）](rfc_m2_v4_clean_metamodel.md)、[architecture.md](../architecture.md)
+- **依赖规范**: [RFC-0002（v4 极简元模型）](rfc_0002_v4_clean_metamodel.md)、[architecture.md](../architecture.md)
 
 ---
 

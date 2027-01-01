@@ -1,7 +1,7 @@
 # 软件正确性保证方法论：数学内洽与外部世界波普尔证伪的统一框架
 
 > **摘要**：本文提出一套领域无关的 AI 时代软件正确性保证统一理论。该理论将一切软件质量命题归约为两个第一性原理范畴——**数学正确性（形式系统内洽，与外部世界无关）**与**物理/经验正确性（与外部世界对齐，只能通过波普尔证伪逼近）**——并将真实物理环境、人类通用认知与商业常识（及其在 LLM 权重中的有损压缩代理）、以及企业局部私有规则统一建模为**外部世界的三个正交切片**。在此基础上，本文厘清了**元语言设计（M2 规范）、平台内核实现（M2 引擎）与具体领域陈述（M1/M0 实例）**三层不同的正确性归属，导出**先验覆盖度边界定律**与**双层棘轮（将经验反例编译为数学护栏）**，最后以 OpenOntology v4 作为完整工程参考实例化。  
-> **关联文档**：[总体架构](architecture.md) · [使用手册](user_manual.md) · [RFC-0002 极简元模型](rfc_m2_v4_clean_metamodel.md) · [Swarm 对抗评审 SOP](../qa/swarm_sops/README.md)
+> **关联文档**：[总体架构](../architecture.md) · [使用手册](../user_manual.md) · [RFC-0002 极简元模型](../rfcs/rfc_0002_v4_clean_metamodel.md) · [Swarm 对抗评审 SOP](../../qa/swarm_sops/README.md)
 
 ---
 
@@ -128,9 +128,9 @@ OpenOntology v4 将上述通用方法论完整物化为以下可执行代码、�
 
 | 方法论要素 | OpenOntology v4 可执行资产 |
 | :--- | :--- |
-| **数学内循环与架构边界（Gate 5）** | [tdd/SKILL.md](file:///Users/guci/.gemini/config/skills/tdd/SKILL.md) · [test_architecture_boundaries.py](../tests/test_architecture_boundaries.py) · [render.test.mjs](../plugins/antigravity-openontology/ui/test/render.test.mjs) |
-| **设计时心灵推演（PIM 静态纯度 + 脑内异常矩阵）** | [builder_tools.py](../openontology/mcp/builder_tools.py)（`check_pim_gates` / `run_brain_simulation`）· [brain_sim.py](../openontology/runtime/brain_sim.py) |
-| **波普尔覆盖率 BFS + 红队越权 + 双世界同态差分 `ΔS_ext` + Outbox 门禁** | [falsifier.py](../openontology/runtime/falsifier.py)（`DifferentialFalsifier` / `SQLiteFootprintProbe` / `CallableSnapshotProbe` / `analyze_ledger_coverage`）· [fde_tools.py](../openontology/mcp/fde_tools.py)（`verify_differential_falsification` 含真实外设 `require_probe=True` 硬门禁） |
+| **数学内循环与架构边界（Gate 5）** | [tdd/SKILL.md](file:///Users/guci/.gemini/config/skills/tdd/SKILL.md) · [test_architecture_boundaries.py](../../tests/test_architecture_boundaries.py) · [render.test.mjs](../../plugins/antigravity-openontology/ui/test/render.test.mjs) |
+| **设计时心灵推演（PIM 静态纯度 + 脑内异常矩阵）** | [builder_tools.py](../../openontology/mcp/builder_tools.py)（`check_pim_gates` / `run_brain_simulation`）· [brain_sim.py](../../openontology/runtime/brain_sim.py) |
+| **波普尔覆盖率 BFS + 红队越权 + 双世界同态差分 `ΔS_ext` + Outbox 门禁** | [falsifier.py](../../openontology/runtime/falsifier.py)（`DifferentialFalsifier` / `SQLiteFootprintProbe` / `CallableSnapshotProbe` / `analyze_ledger_coverage`）· [fde_tools.py](../../openontology/mcp/fde_tools.py)（`verify_differential_falsification` 含真实外设 `require_probe=True` 硬门禁） |
 | **统一外循环通用方法论技能** | [correctness-loop/SKILL.md](file:///Users/guci/.gemini/config/skills/correctness-loop/SKILL.md) |
-| **M1/M0 业务交付轻铁三角（含蓝图闸门与独立只读盲点审查员）** | [oo-team/SKILL.md](../plugins/antigravity-openontology/skills/oo-team/SKILL.md) · [oo-fde/SKILL.md](../plugins/antigravity-openontology/skills/oo-fde/SKILL.md) · [workbench_harness.py](../openontology/mcp/workbench_harness.py) |
-| **M2 平台底座多视角压力演进与双层棘轮** | [qa/swarm_sops/README.md](../qa/swarm_sops/README.md) · [meta-auditor.md](../qa/swarm_sops/meta-auditor.md) · [qa/evaluators/run_all.py](../qa/evaluators/run_all.py) |
+| **M1/M0 业务交付轻铁三角（含蓝图闸门与独立只读盲点审查员）** | [oo-team/SKILL.md](../../plugins/antigravity-openontology/skills/oo-team/SKILL.md) · [oo-fde/SKILL.md](../../plugins/antigravity-openontology/skills/oo-fde/SKILL.md) · [workbench_harness.py](../../openontology/mcp/workbench_harness.py) |
+| **M2 平台底座多视角压力演进与双层棘轮** | [qa/swarm_sops/README.md](../../qa/swarm_sops/README.md) · [meta-auditor.md](../../qa/swarm_sops/meta-auditor.md) · [qa/evaluators/run_all.py](../../qa/evaluators/run_all.py) |

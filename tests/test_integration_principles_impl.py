@@ -1,4 +1,4 @@
-"""TDD Verification Suite for OpenOntology System Integration Principles (docs/integration_principles.md).
+"""TDD Verification Suite for OpenOntology System Integration Principles (docs/principles/integration_principles.md).
 
 Covers all 3 engineering upgrades from Section 7:
 1. Protocol family unification (``rea_exchange`` vs ``general``) + typed REA negotiation &

@@ -1,6 +1,6 @@
 # RFC-0002: OpenOntology M2 元模型收敛——`Service` 一等公民与 `public`/`implements` 边界语义（v4）
 
-- **状态**: Accepted（已审定拍板，替代 [RFC-0001](rfc_m2_v3_evolution.md)，按 Phase 1 → Phase 3 收敛重构代码、[architecture.md](../architecture.md) 与 Skills）
+- **状态**: Accepted（已审定拍板，替代 [RFC-0001](../archive/rfc_0001_m2_v3_evolution.md)，按 Phase 1 → Phase 3 收敛重构代码、[architecture.md](../architecture.md) 与 Skills）
 - **取代范围**: 修正并替代 RFC-0001 中引入的 `ProvidedPort`、`RequiredPort`、独立 `@query` 原语、`Role.allowed_queries` 及 `WorkItem.dispatch_mode`
 - **影响范围**: `openontology/dsl.py`, `openontology/__init__.py`, `openontology/runtime/{engine,osdk,adapters,runner,gateway}.py`, `openontology/mcp/{builder_tools,fde_tools,m0_tools}.py`, `architecture.md`, `skills/*/SKILL.md`
 
@@ -24,7 +24,7 @@
 
 ### 1.2 为什么必须替代 RFC-0001（v3）？
 
-回顾 [RFC-0001](rfc_m2_v3_evolution.md)，其想要解决的问题（跨本体分形对接、跨实体只读派生、减少同步外部调用样板）都是真实的，但**在元模型层引入了四个偏离本体论本质的技术杂质**：
+回顾 [RFC-0001](../archive/rfc_0001_m2_v3_evolution.md)，其想要解决的问题（跨本体分形对接、跨实体只读派生、减少同步外部调用样板）都是真实的，但**在元模型层引入了四个偏离本体论本质的技术杂质**：
 
 | RFC-0001 中的技术杂质 | 根因诊断 | RFC-0002 的本质解法 |
 | :--- | :--- | :--- |

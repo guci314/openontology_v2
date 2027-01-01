@@ -3,11 +3,11 @@
 - **编号**：RFC-0014
 - **状态**：Implemented（Phase 1–3 已落地并入基线：决议 A = `KnowledgeDoc` 与 `EpisodeCase` 为内核内置一等 `Entity`；决议 B = 默认零写权限、经 `Role.allowed_actions` 显式授权；决议 C = `review_by_at` 过期默认黄灯告警；Phase 4 可插拔 `MemoryRetrieverAdapter` 协议与 Pre-Filter 硬守卫已就绪）
 - **前置**：
-  - [architecture.md](architecture.md)（OpenOntology v4 七条架构宪法与六大架构边界门禁）
-  - [RFC-0002](rfc_m2_v4_clean_metamodel.md)（极简元模型：`Entity` / `Service` / `Role` / `ServiceInterface` / `AgentInterface` / `WorkItem`）
-  - [RFC-0010](rfc_m2_fractal_world_instance.md)（分形同构 `WorldInstance` 三接口与权威 CRL）
-  - [RFC-0012](rfc_m2_public_role_counter_chat.md)（对外柜台与自然人私聊协议）
-  - [RFC-0013](rfc_m2_neuro_symbolic_org_completeness.md)（神经-符号组织运行态完备性：多模态感知、`WorkItemGroup` 汇合栅栏与 `RoleLease` 自治主体入驻）
+  - [architecture.md](../architecture.md)（OpenOntology v4 七条架构宪法与六大架构边界门禁）
+  - [RFC-0002](rfc_0002_v4_clean_metamodel.md)（极简元模型：`Entity` / `Service` / `Role` / `ServiceInterface` / `AgentInterface` / `WorkItem`）
+  - [RFC-0010](rfc_0010_fractal_world_instance.md)（分形同构 `WorldInstance` 三接口与权威 CRL）
+  - [RFC-0012](rfc_0012_public_role_counter_chat.md)（对外柜台与自然人私聊协议）
+  - [RFC-0013](rfc_0013_neuro_symbolic_org_completeness.md)（神经-符号组织运行态完备性：多模态感知、`WorkItemGroup` 汇合栅栏与 `RoleLease` 自治主体入驻）
 - **核心命题**：**企业的本质是员工不需要记忆力。** 员工（人类或临时拉起的 AI Agent）是无状态、可替换、可并发扩容的执行单元；组织的连续性与演化能力完全由 `WorldInstance` 内部的**双态持久化记忆（结构化符号记忆 × 非结构化联结记忆）**承载。
 
 ---
@@ -44,7 +44,7 @@
 
 ### 1.3 宪法与六大架构边界门禁（不可违背前提）
 
-本 RFC 后续实现必须 100% 遵守 [architecture.md](architecture.md) 与 `tests/test_architecture_boundaries.py`：
+本 RFC 后续实现必须 100% 遵守 [architecture.md](../architecture.md) 与 `tests/test_architecture_boundaries.py`：
 1. **Gate 1（PIM 纯净度）**：内置记忆实体声明放于纯 PIM 模块（零 `sqlalchemy` / 网络 / IO 导入），所有持久化检索、FTS、预算裁剪与权限过滤下沉至 `openontology/runtime/memory_store.py`。
 2. **Gate 2（分层 DAG）**：严格保持 `errors → dsl/memory → runtime → serve/mcp`，零反向依赖或跨包私有导入。
 3. **Gate 3（零行业硬编码）**：内核记忆原语 100% 领域无关，严禁出现软件工程、金融、医疗、零售等任何具体行业术语。
@@ -270,7 +270,7 @@ class MemoryBudgetPolicy:
 
 | 阶段 | 交付模块与范围 | 验证门禁 |
 | :--- | :--- | :--- |
-| **Phase 1 · 内核数据模型与受控 OSDK/REST** | 新增纯 PIM [openontology/memory.py](../openontology/memory.py)（`KnowledgeDoc`、`EpisodeCase`、单生效版不变量）；新增 [openontology/runtime/memory_store.py](../openontology/runtime/memory_store.py)（Pre-Filter 权限膜、FTS5/词法检索、`MemoryBudgetPolicy`、发布原子替换）；扩展 `osdk.py`、`serve.py`（`/osdk/memory/*`）与 `get_role_handbook`。 | 新增 `tests/test_rfc0014_dual_memory.py`（正反向单测 + 越权/RLS/公开边界/自污染/预算截断/沙盘隔离全对抗覆盖）+ Gate 1–6 全绿。 |
+| **Phase 1 · 内核数据模型与受控 OSDK/REST** | 新增纯 PIM [openontology/memory.py](../../openontology/memory.py)（`KnowledgeDoc`、`EpisodeCase`、单生效版不变量）；新增 [openontology/runtime/memory_store.py](../../openontology/runtime/memory_store.py)（Pre-Filter 权限膜、FTS5/词法检索、`MemoryBudgetPolicy`、发布原子替换）；扩展 `osdk.py`、`serve.py`（`/osdk/memory/*`）与 `get_role_handbook`。 | 新增 `tests/test_rfc0014_dual_memory.py`（正反向单测 + 越权/RLS/公开边界/自污染/预算截断/沙盘隔离全对抗覆盖）+ Gate 1–6 全绿。 |
 | **Phase 2 · 无磁盘外部 Agent 自举验真** | 升级 `examples/multi_perspective_qa` 与 `antigravity_a2a_bridge.py`：将 `docs/architecture.md` 核心章节与典型 `ANTI_PATTERN` 判例装入世界内置 `KnowledgeDoc` / `EpisodeCase`；验证**零本地路径引用**的外部 `RoleLease` 修复 Agent 仅凭 `/osdk/handbook` + `/osdk/memory/read_doc` 即可获取完整架构边界与避坑判例。 | `examples/multi_perspective_qa/tests/` 全绿 + `check_pim_gates` + `verify_wiring` + `verify_differential_falsification`。 |
 | **Phase 3 · 双端工作台 UI 投影** | 在 `plugins/antigravity-openontology/ui/src/` 拆出独立 `memory_drawer.js` 挂载至 `? 岗位指引` 抽屉（规范阅读、历史判例、待复核黄灯、授权岗位草稿/发布），同步打包 Antigravity `m0_cards_app.html` 与 DSH `client.js`。 | 双端 JS 单测 + `scripts/verify_m2_ui_oracles.py` + 移交 `oo-team` 跑一轮黑盒多视角验收直至 `SIGN_OFF`。 |
 | **Phase 4 · 可选语义检索适配接口（按需）** | 暴露 `MemoryRetrieverAdapter` 协议，支持超大型企业接入本地/云端混合向量召回，内核强制执行 Pre-Filter 白名单集合约束。 | 侧信道对抗测试（验证未授权高相似度文档 0 召回、0 评分泄露）。 |

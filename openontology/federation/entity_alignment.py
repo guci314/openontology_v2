@@ -1,6 +1,6 @@
 """Lazy 4-Primitive Bilateral Entity Alignment & Interactive Grounding Sub-Protocol.
 
-Implements Section 4 of ``docs/integration_principles.md`` with zero external dependencies:
+Implements Section 4 of ``docs/principles/integration_principles.md`` with zero external dependencies:
 * Tier 1 (0 rounds): Authoritative public IDs (USCC, GTIN/GS1, IBAN) or persisted local
   PSM ``CrosswalkTable`` hit -> instant deterministic ``CONFIRM``.
 * Tier 2 (1..N rounds): Boundary receptionist retrieves top-K local master-data candidates

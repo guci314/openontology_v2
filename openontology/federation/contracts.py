@@ -20,7 +20,7 @@ from ..dsl import AgentInterface, Entity, Ontology, ServiceInterface, ServiceSpe
 class ProtocolPackSpec:
     """Declarative specification of a versioned horizontal cross-industry Protocol Pack.
 
-    Classified cleanly into two orthogonal families (per ``docs/integration_principles.md``):
+    Classified cleanly into two orthogonal families (per ``docs/principles/integration_principles.md``):
     * ``family="rea_exchange"`` -- Strongly-typed profiles of the REA value-exchange suite
       (commitment, physical custody event, monetary clearing event, labor, statutory fiscal).
     * ``family="general"``      -- Non-value-exchange collaborative protocols (identity/standing

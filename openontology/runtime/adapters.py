@@ -1187,7 +1187,7 @@ class CounterpartyResponse:
 class CounterpartyAdapter:
     """Binds a zero-trust ``AgentInterface(trust='counterparty')`` (external org / supplier).
 
-    Upgraded per ``docs/integration_principles.md`` with an enforceable **Semantic Collapse Gate**:
+    Upgraded per ``docs/principles/integration_principles.md`` with an enforceable **Semantic Collapse Gate**:
     * Backward compatible with plain ``rea_payload`` dict callers when ``require_semantic_collapse=False``.
     * When ``require_semantic_collapse=True``, or when a payload carries ``rea_proposal`` /
       ``REACommitmentProposal``, or via ``invoke_rea_negotiation(...)``, validates and freezes

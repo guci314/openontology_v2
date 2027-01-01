@@ -2,10 +2,10 @@
 
 - **状态**：架构设计草案（待审定后按 Phase 1–4 渐进落地）
 - **前置演进**：
-  - [rfc_federation_and_virtual_society.md](rfc_federation_and_virtual_society.md)（RFC-0006：薄腰协议联邦与 L0 物理守恒）
-  - [rfc_virtual_society_v2.md](rfc_virtual_society_v2.md)（RFC-0007：`SocietyCharter`、ADICO 法条、5 维损失与 9 节点竞争社会）
-  - [integration_principles.md](integration_principles.md)（系统集成原理与两层正交构造型 `party / spec / asset / policy`）
-  - [architecture.md](architecture.md)（OpenOntology v4 2×2 神经-符号核心架构）
+  - [rfc_federation_and_virtual_society.md](rfc_0006_federation_and_virtual_society.md)（RFC-0006：薄腰协议联邦与 L0 物理守恒）
+  - [rfc_virtual_society_v2.md](rfc_0007_virtual_society_v2.md)（RFC-0007：`SocietyCharter`、ADICO 法条、5 维损失与 9 节点竞争社会）
+  - [integration_principles.md](../principles/integration_principles.md)（系统集成原理与两层正交构造型 `party / spec / asset / policy`）
+  - [architecture.md](../architecture.md)（OpenOntology v4 2×2 神经-符号核心架构）
 
 ---
 
@@ -58,13 +58,13 @@ flowchart TB
 
 ## 2. 原子基元：`NaturalPerson` 个人世界模型与双句柄上岗
 
-在 v2（RFC-0007）中，全社会居民被合并为单一聚合节点 `household_sector`（[household_economy.py](../openontology_stdlib/l1/household_economy.py)），无法刻画贫富分化（基尼系数）、不同阶层边际消费倾向（MPC）差异、个人炒股财富效应、以及“裁员 → 失业 → 违约”的微观传染链。
+在 v2（RFC-0007）中，全社会居民被合并为单一聚合节点 `household_sector`（[household_economy.py](../../openontology_stdlib/l1/household_economy.py)），无法刻画贫富分化（基尼系数）、不同阶层边际消费倾向（MPC）差异、个人炒股财富效应、以及“裁员 → 失业 → 违约”的微观传染链。
 
 v3 将 **自然人（`NaturalPerson`）** 提升为虚拟社会的最小分形原子基元——**企业里的实名员工 `Actor` 不再是孤立字符串，而是某个自然人世界模型来该企业上岗后的跨世界绑定。**
 
 ### 2.1 个人资产负债表与禀赋模型（新增 L1 包 `openontology_stdlib/l1/natural_person.py`）
 
-严格遵循两层正交构造型（[stereotypes.py](../openontology/stereotypes.py)）：
+严格遵循两层正交构造型（[stereotypes.py](../../openontology/stereotypes.py)）：
 
 | 实体 | 构造型 | 核心字段与物理约束 |
 | :--- | :--- | :--- |

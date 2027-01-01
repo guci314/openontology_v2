@@ -2,9 +2,9 @@
 
 - **状态**：设计与第一期落地（Phase 1：一等公民 `SocietyCharter` + 5 维正交损失与 5 层因果归因 + `regulatory_audit` 去上帝化稽查制裁标准包 + 企业 CapEx 研发再投资 + 9 节点多企业竞争反事实对照引擎）
 - **关联文档**：
-  - [rfc_federation_and_virtual_society.md](rfc_federation_and_virtual_society.md)（RFC-0006：薄腰协议联邦、L0 守恒律与微观测套利快慢双速梯度）
-  - [correctness_assurance_methodology.md](correctness_assurance_methodology.md)（数学正确性 × 外部世界证伪闭环）
-  - [architecture.md](architecture.md)（OpenOntology v4 2×2 神经-符号核心架构）
+  - [rfc_federation_and_virtual_society.md](rfc_0006_federation_and_virtual_society.md)（RFC-0006：薄腰协议联邦、L0 守恒律与微观测套利快慢双速梯度）
+  - [correctness_assurance_methodology.md](../principles/correctness_assurance_methodology.md)（数学正确性 × 外部世界证伪闭环）
+  - [architecture.md](../architecture.md)（OpenOntology v4 2×2 神经-符号核心架构）
 
 ---
 
@@ -22,7 +22,7 @@ RFC-0006 验证了可执行联邦虚拟社会能够为**单组织本体（`NODE_
 
 ## 2. 制度的一等公民表达：`SocietyCharter`
 
-遵循诺斯“组织是博弈者，制度是博弈规则”的分离原则，虚拟社会 v2 彻底消除藏在仿真外层循环里的“上帝代点”，将制度显式分解为四层，并由一等公民对象 `SocietyCharter`（[openontology/federation/charter.py](../openontology/federation/charter.py)）统一声明与版本化：
+遵循诺斯“组织是博弈者，制度是博弈规则”的分离原则，虚拟社会 v2 彻底消除藏在仿真外层循环里的“上帝代点”，将制度显式分解为四层，并由一等公民对象 `SocietyCharter`（[openontology/federation/charter.py](../../openontology/federation/charter.py)）统一声明与版本化：
 
 $$\text{Institution} = \langle \underbrace{\text{L0 物理守恒律}}_{\text{不可篡改自然底线}},\ \underbrace{\text{横向协议包}}_{\text{节点交互薄腰语法}},\ \underbrace{\text{强制 L2 法域覆层}}_{\text{内嵌企业硬红线}},\ \underbrace{\text{权威机构实例 + 软法 Policy + 稽查制裁}}_{\text{立法、清分与去上帝化执法}} \rangle$$
 
@@ -41,7 +41,7 @@ $$\text{Institution} = \langle \underbrace{\text{L0 物理守恒律}}_{\text{不
 $$L_{\text{society}} = \underbrace{\lambda_1 L_{\text{conservation}} + \lambda_2 L_{\text{exploit}} + \lambda_3 L_{\text{liveness}} + \lambda_4 L_{\text{mdl}}}_{\text{微观本体与协议正确性梯度}} + \underbrace{\lambda_5 L_{\text{macro}}}_{\text{宏观制度可持续性梯度}}$$
 
 ### $L_{\text{macro}}$ 的四个中立生命体征（无意识形态预设）
-在 [openontology/federation/charter.py](../openontology/federation/charter.py) 中，宏观健康度仅评估跨一切经济体制普适的客观生命体征：
+在 [openontology/federation/charter.py](../../openontology/federation/charter.py) 中，宏观健康度仅评估跨一切经济体制普适的客观生命体征：
 1. **循环流动性可持续性（Liquidity Sustainability）**：居民或核心生产部门期末现金相对期初的耗竭幅度是否跌破安全红线（如跌幅 $> 35\%$ 触发 `EFFECTIVE_DEMAND_LIQUIDITY_DRAIN`）；
 2. **产销出清与真实产出（Clearing & Real Output）**：成品滞销率（期末库存/当期产出）与真实消费量相对基线的收缩程度（`UNSOLD_INVENTORY_GLUT` / `REAL_OUTPUT_CONTRACTION`）；
 3. **市场结构与物价稳定（Competition & Price Stability）**：同业赫芬达尔指数 HHI（超阈值触发 `MONOPOLY_HHI_CONCENTRATION`）与剧烈通胀/通缩波动（`EXTREME_PRICE_INSTABILITY`）；
@@ -58,7 +58,7 @@ $$L_{\text{society}} = \underbrace{\lambda_1 L_{\text{conservation}} + \lambda_2
 
 ## 4. 去上帝化执法闭环与 9 节点竞争社会拓扑
 
-Phase 1 补齐最后一个尚无 L1 标准实现的横向协议 `proto-attestation@1.0.0`：新增 [openontology_stdlib/l1/regulatory_audit.py](../openontology_stdlib/l1/regulatory_audit.py)，与既有标准库无缝拼装出 **9 节点竞争虚拟社会**：
+Phase 1 补齐最后一个尚无 L1 标准实现的横向协议 `proto-attestation@1.0.0`：新增 [openontology_stdlib/l1/regulatory_audit.py](../../openontology_stdlib/l1/regulatory_audit.py)，与既有标准库无缝拼装出 **9 节点竞争虚拟社会**：
 
 - **3 个公共制度权威实例**（同为受 L0 守恒约束的 `OntologyRuntime`）：
   1. `central_bank`（`clearing_bank` —— 实现 `proto-clearing` + 执法强制划扣）

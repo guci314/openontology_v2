@@ -2,7 +2,7 @@
 
 > **状态**：设计草案（待评审拍板）  
 > **适用版本**：OpenOntology v4（M2 内核、PSM 运行态、Mermaid 蓝图与 M0 四卡片协议）  
-> **前置文档**：[architecture.md](file:///Users/guci/work/openontology_v2/docs/architecture.md)、[rfc_m2_v4_clean_metamodel.md](file:///Users/guci/work/openontology_v2/docs/rfc_m2_v4_clean_metamodel.md)、[rfc_m0_dsh_card_protocol.md](file:///Users/guci/work/openontology_v2/docs/rfc_m0_dsh_card_protocol.md)、[correctness_assurance_methodology.md](file:///Users/guci/work/openontology_v2/docs/correctness_assurance_methodology.md)
+> **前置文档**：[architecture.md](file:///Users/guci/work/openontology_v2/docs/architecture.md)、[rfc_m2_v4_clean_metamodel.md](file:///Users/guci/work/openontology_v2/docs/rfcs/rfc_0002_v4_clean_metamodel.md)、[rfc_m0_dsh_card_protocol.md](file:///Users/guci/work/openontology_v2/docs/rfcs/rfc_0003_m0_card_protocol.md)、[correctness_assurance_methodology.md](file:///Users/guci/work/openontology_v2/docs/principles/correctness_assurance_methodology.md)
 
 ---
 
@@ -52,7 +52,7 @@
 ### 红线 2：拒绝「重型上位本体继承树」，采用「受控闭合语义原型（精简版 UML Profile 哲学）」
 
 - **为什么拒绝重型上位本体继承（如 `BaseEnterpriseDocument` / `BaseMasterData`）**：
-  1. **违背 M2 语言学中立性**：M2 如汉语/英语，不预设某一行业的物理陈述（[correctness_assurance_methodology.md](file:///Users/guci/work/openontology_v2/docs/correctness_assurance_methodology.md)）。把进销存的“审核/反审核/含税金额”写死进上位基类，遇到园区报修、医疗批签发、科研实验流立刻水土不服。
+  1. **违背 M2 语言学中立性**：M2 如汉语/英语，不预设某一行业的物理陈述（[correctness_assurance_methodology.md](file:///Users/guci/work/openontology_v2/docs/principles/correctness_assurance_methodology.md)）。把进销存的“审核/反审核/含税金额”写死进上位基类，遇到园区报修、医疗批签发、科研实验流立刻水土不服。
   2. **继承复杂性失控**：上位基类无法预知子本体的岗位名（`roles`）与状态机形态，还会引入 SQLAlchemy 多态映射与 `@invariant` 覆写冲突。
   3. **范畴错位**：“主数据/单据/台账”是实体语义分类，“价值流”是跨岗位跨单据的动态拓扑，不属于同一继承树。
 - **为什么借鉴 UML Profile 的“骨”而拒绝它的“皮”**：

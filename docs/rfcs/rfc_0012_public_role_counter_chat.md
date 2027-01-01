@@ -2,7 +2,7 @@
 
 - **编号**：RFC-0012
 - **状态**：Approved（已定稿实施：决议 1 = 严格分离 `public Service` 自助表单与 `public Role` 联结主义对话；决议 2 = 自然人 `PersonalReceptionRole` 默认绑定 AI 代理）
-- **前置**：[RFC-0010](rfc_m2_fractal_world_instance.md)（分形同构 `WorldInstance` 三接口与虚拟社会宿主）、[RFC-0011](rfc_m2_unified_contract_fn.md)（统一契约 `Contract` 与 `@fn` 演进草案）
+- **前置**：[RFC-0010](rfc_0010_fractal_world_instance.md)（分形同构 `WorldInstance` 三接口与虚拟社会宿主）、[RFC-0011](rfc_0011_unified_contract_fn.md)（统一契约 `Contract` 与 `@fn` 演进草案）
 - **适用范围**：所有 `WorldInstance`（企业、公共机构、池化自然人）的对外联结主义对话（人类客户 ↔ 柜台、朋友 ↔ 自然人、外部世界 Agent ↔ 目标世界 A2A 洽谈）
 
 ---
@@ -186,7 +186,7 @@ sequenceDiagram
 ## 7. 分阶段实施路线图
 
 - **Phase 1（M2 底座与协议）**：
-  - 同步纯化 [rfc_m2_fractal_world_instance.md](rfc_m2_fractal_world_instance.md) §2 表格；
+  - 同步纯化 [rfc_m2_fractal_world_instance.md](rfc_0010_fractal_world_instance.md) §2 表格；
   - 在 `openontology/runtime/counter_chat.py`（新模块，不膨胀 `engine.py` / `dsl.py`）实现 `CounterThread` / `CounterTurn` 持久化表、池化 RLS 锁定、AI `RoleRunner` 多轮驱动（含 DeepSeek 实跑）与真人接待队列；
   - 在 `openontology/mcp/m0_tools.py` 与 `_m0_worker.py` 接入 `counter_*` 操作，并收回 `_public_surface_ops` 对 `public Role.allowed_actions` 的直接裸露。
 - **Phase 2（M1 标准自然人与演示门店接入）**：

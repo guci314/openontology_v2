@@ -3,7 +3,7 @@
 > **面向读者**：领域建模 Agent（`oo-builder`）、前线部署 Agent（`oo-fde`）、M2 平台底座工程师（`oo-m2`）、人类研发工程师，以及黑盒建模/集成裁判（`eval-domain`、`eval-fde`）。  
 > **文档边界**：
 > - 给最终业务人员及黑盒业务客户裁判（`eval-ops` / `M0 Customer`）看的是**100% 零代码业务版**：[docs/user_manual.md](user_manual.md)；
-> - 平台总体架构宪法、分形 `WorldInstance` 元模型、波普尔证伪理论与双会话验收规程见：[docs/architecture.md](architecture.md) · [docs/correctness_assurance_methodology.md](correctness_assurance_methodology.md) · [docs/qa/m2_oo_team_dual_session_playbook.md](qa/m2_oo_team_dual_session_playbook.md) · [docs/qa/m2_orthogonal_acceptance_matrix.md](qa/m2_orthogonal_acceptance_matrix.md)。
+> - 平台总体架构宪法、分形 `WorldInstance` 元模型、波普尔证伪理论与双会话验收规程见：[docs/architecture.md](architecture.md) · [docs/correctness_assurance_methodology.md](principles/correctness_assurance_methodology.md) · [docs/qa/m2_oo_team_dual_session_playbook.md](qa/m2_oo_team_dual_session_playbook.md) · [docs/qa/m2_orthogonal_acceptance_matrix.md](qa/m2_orthogonal_acceptance_matrix.md)。
 
 ---
 
@@ -590,7 +590,7 @@ rt.bind_human_role(dom.DispatcherRole)
 
 ### 教程 9 · 多世界模型联邦、语义坍缩、主数据对齐与中国最小社会包
 
-完整集成原理见 [docs/integration_principles.md](integration_principles.md)。跨自治世界模型互联严格遵守**零共享库、零内部 UUID 泄露、零跨组织 2PC**与「联结侧召回协商 → 符号侧坍缩落账」公理：
+完整集成原理见 [docs/integration_principles.md](principles/integration_principles.md)。跨自治世界模型互联严格遵守**零共享库、零内部 UUID 泄露、零跨组织 2PC**与「联结侧召回协商 → 符号侧坍缩落账」公理：
 
 #### 9.1 统一协议族（L0 物理守恒 × 通用协作）
 - **REA 经济价值交换标准协议族（`family="rea_exchange"`）**：`PROTO_EXCHANGE_V1`、`PROTO_CUSTODY_V1`、`PROTO_CLEARING_V1`、`PROTO_LABOR_V1`、`PROTO_FISCAL_V1`，统一受 `check_federation_physics(...)` 校验；

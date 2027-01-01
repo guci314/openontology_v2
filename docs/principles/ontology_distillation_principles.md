@@ -2,11 +2,11 @@
 
 - **文档定位**：阐述从大语言模型（LLM）高维连续权重中自动化提取、编译、对抗证伪并沉淀为可执行纯 PIM 领域本体的第一性原理、认识论边界、三阶段架构与实战工程不变量。
 - **关联文档**：
-  - [architecture.md](architecture.md)（OpenOntology v4 2×2 神经-符号核心架构）
+  - [architecture.md](../architecture.md)（OpenOntology v4 2×2 神经-符号核心架构）
   - [enterprise_ontology_paper.md](enterprise_ontology_paper.md)（企业本体的形式化本质、三元状态空间与通用界面存在性定理）
   - [integration_principles.md](integration_principles.md)（跨系统与多世界模型实例集成架构原理）
   - [correctness_assurance_methodology.md](correctness_assurance_methodology.md)（神经-符号双循环软件正确性保证方法论）
-  - [rfc_llm_ontology_distillation.md](rfc_llm_ontology_distillation.md)（RFC-0005 离线蒸馏引擎工程设计规范）
+  - [rfc_llm_ontology_distillation.md](../rfcs/rfc_0005_llm_ontology_distillation.md)（RFC-0005 离线蒸馏引擎工程设计规范）
 
 ---
 
@@ -62,7 +62,7 @@ flowchart LR
 
 ### 2.2 Stage 0：语境坍缩与 L0 动力学模式锚定
 
-蒸馏引擎在生成任何代码前，先执行 **Stage 0 语境坍缩（Context Stratification，实现于 [probes.py](../openontology/distill/probes.py)）**：
+蒸馏引擎在生成任何代码前，先执行 **Stage 0 语境坍缩（Context Stratification，实现于 [probes.py](../../openontology/distill/probes.py)）**：
 - **锚定唯一自治原型**：锁定唯一法域、交易/经营模式、单自治域焦点边界（6–15 核心实体），将跨组织接口明确切分为**确定性机器接口（`ServiceInterface`）**与**人类/外部组织协作者终端（`AgentInterface`）**；
 - **映射 L0 跨行业动力学模式**：识别该行业由哪几类底层动力学组成——复式守恒台账（`double-entry-ledger`）、承诺履约与跨期冲正（`commitment-exchange`）、工单派发与超时升级（`ticket-dispatch-sla`）、多方程序正义裁决（`collective-decision`）、资质生命周期（`credential-lifecycle`）、版本化软法治理（`policy-governance`）。
 
@@ -80,7 +80,7 @@ flowchart LR
 
 ### 2.4 Stage 1：四通道正交探针（专攻 80% 隐性复杂度）
 
-正常快乐路径只包含约 20% 的领域知识，真正决定系统生死的 80% 规则藏在守恒冲突、舞弊套利、半程异常与法定红线中。Stage 1 并行发射**四条正交采样通道**（[probes.py](../openontology/distill/probes.py)）：
+正常快乐路径只包含约 20% 的领域知识，真正决定系统生死的 80% 规则藏在守恒冲突、舞弊套利、半程异常与法定红线中。Stage 1 并行发射**四条正交采样通道**（[probes.py](../../openontology/distill/probes.py)）：
 
 1. **守恒流通道（`conservation`）**：追踪资金、余额、库存、额度、工单料工费的守恒流——测试足额预占、部分核销释放、借贷/数量 0.00 守恒与多单勾稽；
 2. **舞弊与内鬼通道（`fraud_abuse` · 由强推理模型驱动）**：扮演最狡猾的内部员工与恶意对手——设计自制自审绕过 SoD、越权偷看脱敏字段与过滤侧信道、超容差/重复核销、向已关账期间或冻结主体过账、跳过质检/审批直接入库放行等 `must_reject=true` 攻击剧本；
@@ -91,7 +91,7 @@ flowchart LR
 
 ## 三、核心决策机理：Q0–Q3 四步三分法与防过度僵化
 
-采样得到大量原始规则候选后，如果全部写死为 Python `if` 或 `@invariant`，母体包将丧失跨企业复用能力；如果全部丢给提示词，系统将丧失确定性安全底线。Stage 2A 通过 **Q0–Q3 四步结构化分类器**（[probes.py](../openontology/distill/probes.py)）对每条规则做出精确分流：
+采样得到大量原始规则候选后，如果全部写死为 Python `if` 或 `@invariant`，母体包将丧失跨企业复用能力；如果全部丢给提示词，系统将丧失确定性安全底线。Stage 2A 通过 **Q0–Q3 四步结构化分类器**（[probes.py](../../openontology/distill/probes.py)）对每条规则做出精确分流：
 
 ```mermaid
 flowchart TD
@@ -115,7 +115,7 @@ flowchart TD
 
 ## 四、防自证双循环：三阶段工业化蒸馏与黑盒签收架构
 
-OpenOntology 将“模型如何生成（离线 Stage A）”与“软件如何在真实世界被证明正确（运行态 Stage B + 黑盒 Stage C）”统一为一条硬编排流水线（实现于 [openontology/distill/pipeline.py](../openontology/distill/pipeline.py) 与 [distill_and_accept.py](../plugins/antigravity-openontology/skills/oo-distill/scripts/distill_and_accept.py)）。
+OpenOntology 将“模型如何生成（离线 Stage A）”与“软件如何在真实世界被证明正确（运行态 Stage B + 黑盒 Stage C）”统一为一条硬编排流水线（实现于 [openontology/distill/pipeline.py](../../openontology/distill/pipeline.py) 与 [distill_and_accept.py](../../plugins/antigravity-openontology/skills/oo-distill/scripts/distill_and_accept.py)）。
 
 ### 4.1 Stage A：离线对抗蒸馏与三段物理数据隔离
 
@@ -128,7 +128,7 @@ Stage A 的目标是产出通过严格数学与架构门禁的**纯 PIM 大脑�
 | **封存终考卷 `Sealed Exam` + 终考红队** | Stage 1B 由独立考官模型并行生成并计算 `SHA-256` 哈希封存 | **仅 Stage 4 终考** | **全部编译器与补丁器物理隔离** | 签发 `certificate.json` 的最终及格裁决（严格 90% 阈值 + 红队 100% 拦截） |
 
 Stage A 内部依次过三道防线：
-1. **确定性编译自愈门禁**（[compiler.py](../openontology/distill/compiler.py)）：
+1. **确定性编译自愈门禁**（[compiler.py](../../openontology/distill/compiler.py)）：
    - 纯 PIM 零 IO/ORM/同步字段检查 + AST 反 EAV/内平台检查；
    - **空库可达性门禁**：每个非 `WorkItem` 实体必须存在 `tx.add(...)` 建档路径，确保可从空白数据库走通全链；
    - **FSM 活性与边可达性门禁**：零死胡同状态，且每个目标状态在动作代码体中必须存在真实字面量赋值；
@@ -139,10 +139,10 @@ Stage A 内部依次过三道防线：
    - 并行运行 `Dev` 脑内仿真（带 `$step[i].id` / `$Entity[0]` 动态主键预检链）与自治 OSDK 红队渗透；
    - **零源码盲审官（`BlindDomainJudge`）**：严禁读取 Python 源码，仅审阅确定性投影的 Mermaid 蓝图、概念摘要与仿真/红队轨迹，在宪法护栏保护下给出 `P0/P1` 缺陷与最小描述长度（MDL）精简建议；
    - 编译器仅以**局部 Search/Replace 原子补丁**修补并自动回滚失败改动，既消除长文件 8K 截断风险，又锁定不破坏已过门禁。
-3. **Stage 4 封存终考 + Gate 5 三风格企业继承压测**（[extensibility.py](../openontology/distill/extensibility.py)）：
+3. **Stage 4 封存终考 + Gate 5 三风格企业继承压测**（[extensibility.py](../../openontology/distill/extensibility.py)）：
    - 校验证书考卷 `SHA-256` 未被篡改后一次性执行 `Sealed Exam` 与终考红队；
    - 并行合成 3 家风格迥异的虚拟企业子本体（均通过 `Ontology(..., extends=(base,))` 继承母体，**校验母体源码 `SHA-256` 一字节未改**），真实加载 `POLICY_SEED_OVERRIDES` 并运行 `ACCEPTANCE_STEPS` 验证扩展点与差异化拦截真实生效；
-   - 汇总结算 5 项硬门禁签发 [DistillationCertificate](../openontology/distill/models.py)。
+   - 汇总结算 5 项硬门禁签发 [DistillationCertificate](../../openontology/distill/models.py)。
 
 ### 4.2 Stage B：AI-FDE 运行态装配与波普尔双世界同态验真
 
@@ -153,7 +153,7 @@ Stage A 内部依次过三道防线：
 
 ### 4.3 Stage C：物理零剧透真实浏览器黑盒验收与 Meta-Auditor `SIGN_OFF`
 
-后端确定性单测能证明接口契约，却证明不了**真实人类在渲染界面中的跨岗位串联、跨页签切换、时间与口径一致性、敏感字段脱敏视觉表现以及业务常识合理性**。Stage C 用 Python 代码硬锁了外循环验收的全部认识论边界（[distill_and_accept.py](../plugins/antigravity-openontology/skills/oo-distill/scripts/distill_and_accept.py)）：
+后端确定性单测能证明接口契约，却证明不了**真实人类在渲染界面中的跨岗位串联、跨页签切换、时间与口径一致性、敏感字段脱敏视觉表现以及业务常识合理性**。Stage C 用 Python 代码硬锁了外循环验收的全部认识论边界（[distill_and_accept.py](../../plugins/antigravity-openontology/skills/oo-distill/scripts/distill_and_accept.py)）：
 
 1. **物理零剧透隔离**：黑盒业务客户子 Agent 仅收到本地工作台 URL、纯中文业务目标与截图输出目录——**零源码路径、零 Python 标识符、零 Git Diff**；必须在真实浏览器中从零空库通过肉眼可见按钮与表单跑通黄金主链、法定红线负向拦截、外部收件箱跨人 0 待办隔离、对外公开服务台脱敏（含展开「原始数据」面板留证）与深色沙盘零污染，并亲自用 `read_file` 目视检查每张截图；
 2. **先停机刷盘再账本 X 光**：黑盒客户完成后，流水线**立刻优雅关闭工作台进程**刷新 SQLite WAL 与释放文件句柄，随后对真实落盘数据库运行持久化 X 光对账（校验动作覆盖、外发 0 死信、双世界对账 0 差额）；
@@ -200,8 +200,8 @@ flowchart TB
 
 以下六条机制并非纸面设想，而是我们在实盘蒸馏招投标、财政专项资金、四大中国公共权力机构（工商、税务、清结算、仲裁）与五包 SAP 级 ERP 集群过程中真实撞出故障并永久固化进代码与单测的工程铁律：
 
-1. **防跨行业模板污染铁律**：早期编译器系统提示词中混入了招投标样板示例，导致蒸馏财务/采购/制造时模型照抄无关的投标实体。现已将提示词彻底行业去耦，并在 [compiler.py](../openontology/distill/compiler.py) 固化确定性门禁 `Gate_Distill_Domain_Template_Contamination` 与单测棘轮。
-2. **全局信号量防嵌套并发雪崩**：Stage 1/3/4 的内外层线程池在多行业并行扇出时容易产生 $4 \times 8 = 32$ 路并发放大，撞穿上游模型 429 限流。现由 [llm.py](../openontology/distill/llm.py) 的 `BoundedSemaphore` 封顶单进程在途请求、[pipeline.py](../openontology/distill/pipeline.py) 拆分嵌套线程预算，且 [distill_and_accept.py](../plugins/antigravity-openontology/skills/oo-distill/scripts/distill_and_accept.py) 按多行业数量自动均分单行业并发度。
+1. **防跨行业模板污染铁律**：早期编译器系统提示词中混入了招投标样板示例，导致蒸馏财务/采购/制造时模型照抄无关的投标实体。现已将提示词彻底行业去耦，并在 [compiler.py](../../openontology/distill/compiler.py) 固化确定性门禁 `Gate_Distill_Domain_Template_Contamination` 与单测棘轮。
+2. **全局信号量防嵌套并发雪崩**：Stage 1/3/4 的内外层线程池在多行业并行扇出时容易产生 $4 \times 8 = 32$ 路并发放大，撞穿上游模型 429 限流。现由 [llm.py](../../openontology/distill/llm.py) 的 `BoundedSemaphore` 封顶单进程在途请求、[pipeline.py](../../openontology/distill/pipeline.py) 拆分嵌套线程预算，且 [distill_and_accept.py](../../plugins/antigravity-openontology/skills/oo-distill/scripts/distill_and_accept.py) 按多行业数量自动均分单行业并发度。
 3. **多行业并发浏览器物理隔离**：桌面共享浏览器（`ego-browser`）为单窗口实例，多行业并发必然抢焦点串截图。现由 `_resolve_browser_execution` 硬规则保证：`ego-browser` 强制串行（并发 `1`），多行业并行自动切换为每行业独立无头 Playwright Chromium（`1440×900` 独立上下文）。
 4. **先停机刷盘再快照 + 真实文件树 SHA-256 验真**：在工作台未关闭时直接拷贝 SQLite 库会引发 WAL 撕裂；轻信 Fixer 自报的 `files_modified` 会漏跑确定性门禁。现强制先优雅关闭工作台再执行 X-Ray 与快照拷贝，并以 `domain/runtime/tests` 真实目录树 SHA-256 比对裁决零代码改动。
 5. **`uat_profile="release" | "fast"` 双档位守住抓虫深度**：实证表明最值钱的真实缺陷（如税务跨零点 UTC 与北京时间 UTC+8 导致三要素验真失败、多进程时钟倒流、公开台混出 B2B 接口、R1 修复引发 R2 界面死锁）往往出现在多岗位串联与跨页签深度实操中。因此正式母体签收默认使用 `release` 强推理模型深度验收，同时提供 `fast` 档位供开发期快筛。
@@ -216,7 +216,7 @@ flowchart TB
 1. **低先验私有规则边界不变**：蒸馏解决的是“把行业 80% 通用骨架与法定守恒定律零手工成本地压进可运行母体”，无法取代具体企业最后 20% 私有特化规则的业务访谈与专家签字（这部分仍需 `oo-team` 专家协同模式承接）。
 2. **跨模块总装桥接尚未全自动蒸馏**：目前单自治子域已实现全自动 Stage A→B→C 工业化生产，但像 `erp_s4_unified` 这样跨越 4 个子域的 OBYC/VKOA 自动过账桥接层与四库聚合探针，仍由架构师编写总装层后交由自动化 Stage C 闭环验真；后续可进一步探索“协议驱动的跨包联账自动合成”。
 3. **重型总装的深度黑盒耗时与算力成本**：`release` 档位下，单行业全链蒸馏与多轮浏览器验收约需 30–60 分钟，57 实体四模块总装单轮全链浏览器实操约需 25–35 分钟；如何在不损失真抓虫力的前提下进一步压缩交互步数与模型成本仍是工程优化重点。
-4. **标准库证书晋升仍在进行中**：[openontology_stdlib/registry.py](../openontology_stdlib/registry.py) 中 22 个既有标准包目前除根包 `party_catalog` 为 `root` 外，其余 21 个尚未批量补齐 `oo-distill` 证书晋升为 `certified`；而已完成 `SIGN_OFF` 的 11 个标杆案例包目前存放于 `examples/` 目录，后续可按稳定度分级晋升入标准母体库。
+4. **标准库证书晋升仍在进行中**：[openontology_stdlib/registry.py](../../openontology_stdlib/registry.py) 中 22 个既有标准包目前除根包 `party_catalog` 为 `root` 外，其余 21 个尚未批量补齐 `oo-distill` 证书晋升为 `certified`；而已完成 `SIGN_OFF` 的 11 个标杆案例包目前存放于 `examples/` 目录，后续可按稳定度分级晋升入标准母体库。
 
 ---
 
@@ -224,11 +224,11 @@ flowchart TB
 
 | 维度 | 核心路径 | 说明 |
 |---|---|---|
-| **离线蒸馏引擎（Stage A）** | [openontology/distill/pipeline.py](../openontology/distill/pipeline.py) | Stage 0–4 全流程编排、三段隔离、并发预算拆分与证书签发 |
-| **探针与三分法分类器** | [openontology/distill/probes.py](../openontology/distill/probes.py) | 语境坍缩、四通道正交探针、独立封存考卷与 Q0–Q3 分类器 |
-| **纯 PIM 编译与门禁群** | [openontology/distill/compiler.py](../openontology/distill/compiler.py) | 反 EAV、空库可达性、FSM 活性、M0 就绪度、反模板污染与增量补丁 |
-| **对抗仿真与盲审** | [openontology/distill/adversarial.py](../openontology/distill/adversarial.py) | 动态主键链预检、脑内仿真、自治 OSDK 红队与零源码盲审官 |
-| **扩展性压测（Gate 5）** | [openontology/distill/extensibility.py](../openontology/distill/extensibility.py) | 三风格企业继承、母体零篡改校验与真实策略种子压测 |
-| **全链硬编排工作流** | [plugins/antigravity-openontology/skills/oo-distill/scripts/distill_and_accept.py](../plugins/antigravity-openontology/skills/oo-distill/scripts/distill_and_accept.py) | Stage A→B→C 硬编排、Playwright 物理隔离、停机 X-Ray、SHA-256 守卫与 Meta-Auditor 签字门 |
+| **离线蒸馏引擎（Stage A）** | [openontology/distill/pipeline.py](../../openontology/distill/pipeline.py) | Stage 0–4 全流程编排、三段隔离、并发预算拆分与证书签发 |
+| **探针与三分法分类器** | [openontology/distill/probes.py](../../openontology/distill/probes.py) | 语境坍缩、四通道正交探针、独立封存考卷与 Q0–Q3 分类器 |
+| **纯 PIM 编译与门禁群** | [openontology/distill/compiler.py](../../openontology/distill/compiler.py) | 反 EAV、空库可达性、FSM 活性、M0 就绪度、反模板污染与增量补丁 |
+| **对抗仿真与盲审** | [openontology/distill/adversarial.py](../../openontology/distill/adversarial.py) | 动态主键链预检、脑内仿真、自治 OSDK 红队与零源码盲审官 |
+| **扩展性压测（Gate 5）** | [openontology/distill/extensibility.py](../../openontology/distill/extensibility.py) | 三风格企业继承、母体零篡改校验与真实策略种子压测 |
+| **全链硬编排工作流** | [plugins/antigravity-openontology/skills/oo-distill/scripts/distill_and_accept.py](../../plugins/antigravity-openontology/skills/oo-distill/scripts/distill_and_accept.py) | Stage A→B→C 硬编排、Playwright 物理隔离、停机 X-Ray、SHA-256 守卫与 Meta-Auditor 签字门 |
 | **政务与公共权力实证（6 包）** | `examples/{public_bidding,fiscal_grant,cn_aic_samr,cn_tax_authority,cn_clearing_settlement,cn_arbitration}` | 覆盖招投标、财政专项资金、市场监管、税务发票、资金清算、商事仲裁，全部 `SIGN_OFF` |
 | **SAP S/4HANA 级 ERP 实证（5 包）** | `examples/{erp_fi_co,erp_mm,erp_sd,erp_pp_qm,erp_s4_unified}` | 4 大核心子域并行蒸馏 + 四模块菱形安全总装与 4 外部账本库统一对账，全部 `SIGN_OFF` |
