@@ -19,7 +19,7 @@ import inspect
 import textwrap
 from typing import Any, Literal, Mapping, Sequence
 
-from ..dsl import WorkItem
+from ..dsl import BUILTIN_KERNEL_ENTITIES, WorkItem
 from ..runtime.security import json_safe as _json_safe
 from ._m0_worker_helpers import (
     infer_action_target_states as _infer_action_target_states,
@@ -250,7 +250,7 @@ def _analyze_created_entities(ontology: Any, aspec: Any) -> tuple[set[str], str 
         pass
     try:
         domain_entities = {
-            k: v for k, v in ontology.entities.items() if k not in ("WorkItem", "WorkItemGroup") and not issubclass(v, WorkItem)
+            k: v for k, v in ontology.entities.items() if k not in BUILTIN_KERNEL_ENTITIES and not issubclass(v, WorkItem)
         }
         if hasattr(ontology, "_extract_action_semantics"):
             sem = ontology._extract_action_semantics(aspec, domain_entities)
@@ -714,7 +714,7 @@ def _extract_ledger_kpis(
         if int(entity_counts.get(ename) or 0) <= 0:
             continue
         ecls = onto.entities.get(ename)
-        if ecls is None or issubclass(ecls, WorkItem):
+        if ecls is None or issubclass(ecls, WorkItem) or ename in BUILTIN_KERNEL_ENTITIES:
             continue
         try:
             proxies = worker.sdk.objects(ecls).limit(5).all()
@@ -902,7 +902,7 @@ def build_role_dashboard(
     non_wi_entities = [
         ename
         for ename in role_entities
-        if (ec := onto.entities.get(ename)) is not None and not issubclass(ec, WorkItem)
+        if ename not in BUILTIN_KERNEL_ENTITIES and (ec := onto.entities.get(ename)) is not None and not issubclass(ec, WorkItem)
     ]
 
     # 1. Active live queues: document FSM rows + actionable pending-approval master/ledger FSM rows

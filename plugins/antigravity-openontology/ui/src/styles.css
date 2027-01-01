@@ -1766,6 +1766,65 @@ select.oo-input {
   flex: 0 0 auto;
 }
 
+.oo-mem-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px 0;
+}
+
+.oo-mem-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.oo-mem-search {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.oo-mem-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.oo-mem-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.oo-mem-textarea {
+  resize: vertical;
+  font-family: inherit;
+}
+
+.oo-mem-md {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-secondary, rgba(128, 128, 128, 0.25));
+  background: var(--color-background-secondary, rgba(128, 128, 128, 0.06));
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.oo-mem-caution {
+  border-left: 3px solid var(--color-danger, #cf222e);
+}
+
+.oo-mem-err {
+  color: var(--color-danger, #cf222e);
+  margin-bottom: 6px;
+}
+
 .oo-chat-wrap,
 .oo-staff-queue-wrap {
   width: 100%;

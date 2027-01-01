@@ -2549,6 +2549,8 @@ class WorkItemGroup(Entity):
 
 
 BUILTIN_COORDINATION_ENTITIES: frozenset[str] = frozenset({"WorkItem", "WorkItemGroup"})
+BUILTIN_MEMORY_ENTITIES: frozenset[str] = frozenset({"KnowledgeDoc", "EpisodeCase"})
+BUILTIN_KERNEL_ENTITIES: frozenset[str] = BUILTIN_COORDINATION_ENTITIES | BUILTIN_MEMORY_ENTITIES
 
 
 # ---------------------------------------------------------------------------
@@ -2712,6 +2714,17 @@ class Ontology:
 
         self.entity(WorkItem)
         self.entity(WorkItemGroup)
+        from .memory import (
+            EpisodeCase,
+            KnowledgeDoc,
+            create_episode_case_draft,
+            create_knowledge_doc_draft,
+        )
+
+        self.entity(KnowledgeDoc)
+        self.entity(EpisodeCase)
+        self.action(create_knowledge_doc_draft, name="KnowledgeDoc.create_draft", roles=(), description="起草企业规范文档")
+        self.action(create_episode_case_draft, name="EpisodeCase.create_draft", roles=(), description="提报情景判例复盘草稿")
         for parent in extends:
             self.extend(parent)
 

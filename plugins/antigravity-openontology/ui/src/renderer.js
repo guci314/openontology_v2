@@ -34,6 +34,7 @@ import {
   resolveOutboxStatusPill,
   syncDashboardCache,
 } from "./workbench_dashboard.js";
+import { createMemoryCallbacks, renderMemorySopDrawer } from "./memory_drawer.js";
 import {
   CARD_SCHEMA,
   CARD_TYPE_LABELS,
@@ -2170,8 +2171,14 @@ export function createM0CardController({ root, doc, bridge }) {
     if (counterChatCbs.ensureQueue().open && state.currentCard && !isPublicActive) {
       shell.appendChild(renderStaffReceptionDrawer(el, state, counterChatCbs));
     }
-    if (state._sopDrawerOpen && state.currentCard && !isPublicActive) {
-      shell.appendChild(renderSopDrawer(el, state, { onClose: () => { state._sopDrawerOpen = false; render(); } }));
+    if (state._sopDrawerOpen && state.currentCard) {
+      const memCbs = createMemoryCallbacks({ state, bridge, extractToolPayload, render });
+      shell.appendChild(
+        renderMemorySopDrawer(el, state, memCbs, {
+          onClose: () => { state._sopDrawerOpen = false; render(); },
+          isPublic: isPublicActive,
+        })
+      );
     }
 
     dirtyGuardHost = el("div", "oo-dirty-guard-host");

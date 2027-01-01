@@ -318,6 +318,10 @@ class WorldOpsParams(BaseModel):
         "upload_attachment",
         "get_attachment",
         "render_print_doc",
+        "list_memory_docs",
+        "read_memory_doc",
+        "search_episode_cases",
+        "read_episode_case",
         "reset_sandbox",
         "reload",
         "close",
@@ -376,6 +380,15 @@ class WorldOpsParams(BaseModel):
     column_map: dict[str, str] | None = Field(default=None, description="Optional header-to-parameter mapping for import_tabular")
     attachment_id: str | None = Field(default=None, description="Target Attachment ID for get_attachment")
     pk: Any | None = Field(default=None, description="Target Entity primary key value for render_print_doc")
+    doc_id_or_slug: str | None = Field(default=None, description="Target KnowledgeDoc ID or slug for op='read_memory_doc'")
+    doc_kind: str | None = Field(default=None, description="Optional KnowledgeDoc kind filter for op='list_memory_docs'")
+    case_id: str | None = Field(default=None, description="Target EpisodeCase ID for op='read_episode_case'")
+    outcome_kind: str | None = Field(default=None, description="Optional outcome_kind filter for op='search_episode_cases'")
+    anchor_entity: str | None = Field(default=None, description="Optional anchor_entity filter for op='search_episode_cases'")
+    tag: str | None = Field(default=None, description="Optional tag filter for op='search_episode_cases'")
+    include_drafts: bool = Field(default=False, description="Include visible drafts for memory list/search ops")
+    include_superseded: bool = Field(default=False, description="Include superseded docs for op='list_memory_docs'")
+    offset: int = Field(default=0, ge=0, description="Character offset for paginated op='read_memory_doc'")
     ui_initiated: bool = Field(default=False, description="Internal UI origin flag")
 
 
@@ -418,6 +431,9 @@ def _extract_role_dashboard_meta(card: Mapping[str, Any] | None) -> dict[str, An
         "dashboard": dict(p["dashboard"]),
         "sops": list(role_obj.get("sops") or []),
         "managed_public_roles": list(role_obj.get("managed_public_roles") or []),
+        "institutional_memory": dict(role_obj["institutional_memory"])
+        if isinstance(role_obj.get("institutional_memory"), Mapping)
+        else None,
     }
 
 
@@ -2550,6 +2566,15 @@ def create_m0_mcp_server(
         column_map: dict[str, str] | None = None,
         attachment_id: str | None = None,
         pk: Any | None = None,
+        doc_id_or_slug: str | None = None,
+        doc_kind: str | None = None,
+        case_id: str | None = None,
+        outcome_kind: str | None = None,
+        anchor_entity: str | None = None,
+        tag: str | None = None,
+        include_drafts: bool = False,
+        include_superseded: bool = False,
+        offset: int = 0,
         ui_initiated: bool = False,
     ) -> dict[str, Any]:
         if op in ("society_overview", "list_ontology_registry", "instantiate_world", "open_society_world", "delete_society_world"):
@@ -2679,9 +2704,20 @@ def create_m0_mcp_server(
             ("column_map", column_map),
             ("attachment_id", attachment_id),
             ("pk", pk),
+            ("query", query),
+            ("doc_id_or_slug", doc_id_or_slug),
+            ("doc_kind", doc_kind),
+            ("case_id", case_id),
+            ("outcome_kind", outcome_kind),
+            ("anchor_entity", anchor_entity),
+            ("tag", tag),
         ):
             if v is not None:
                 payload[k] = v
+        if op in ("list_memory_docs", "read_memory_doc", "search_episode_cases", "read_episode_case"):
+            payload["include_drafts"] = bool(include_drafts)
+            payload["include_superseded"] = bool(include_superseded)
+            payload["offset"] = int(offset or 0)
         if op == "import_tabular":
             payload["dry_run"] = bool(dry_run)
             payload["atomic"] = bool(atomic)

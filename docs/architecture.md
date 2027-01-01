@@ -2,7 +2,7 @@
 
 > **定位**：第一性原理驱动的**神经-符号双核世界模型（Neuro-Symbolic World Model）**平台内核、分形多世界运行态与虚拟社会基础设施。  
 > **单一事实源声明**：本文档为 OpenOntology v4 唯一权威总体架构总览（根目录 [architecture.md](../architecture.md) 仅作索引跳转）；细部协议与实现规程见第 6 节各 RFC 与手册。  
-> **演进基线**：已整合 RFC-0002（极简元模型）、RFC-0003（四卡片协议）、RFC-0004（PIM 纯洁性与 PSM 透明）、RFC-0005（自动化蒸馏）、RFC-0006–0008（联邦协议、制度章程与自然人宏观实验室）、RFC-0010（分形 `WorldInstance` 三接口与虚拟社会宿主）、RFC-0012（对外柜台与自然人私聊协议）及 RFC-0013（神经-符号组织运行态完备性：多模态感知、`WorkItemGroup` 持久化并发栅栏与 A2A+MCP/REST `RoleLease` 自治主体入驻）。RFC-0011（统一 `Contract`/`@fn`）与 RFC-0014（企业双态记忆内核）目前处于 Draft 草案状态，未并入现行基线。
+> **演进基线**：已整合 RFC-0002（极简元模型）、RFC-0003（四卡片协议）、RFC-0004（PIM 纯洁性与 PSM 透明）、RFC-0005（自动化蒸馏）、RFC-0006–0008（联邦协议、制度章程与自然人宏观实验室）、RFC-0010（分形 `WorldInstance` 三接口与虚拟社会宿主）、RFC-0012（对外柜台与自然人私聊协议）、RFC-0013（神经-符号组织运行态完备性：多模态感知、`WorkItemGroup` 持久化并发栅栏与 A2A+MCP/REST `RoleLease` 自治主体入驻）及 RFC-0014（企业双态记忆内核：内置 `KnowledgeDoc` 活态规范库、`EpisodeCase` 情景判例库、Pre-Filter 权限膜与零磁盘 OSDK/工作台渐进投喂）。RFC-0011（统一 `Contract`/`@fn`）目前处于 Draft 草案状态，未并入现行基线。
 
 ---
 
@@ -196,13 +196,13 @@ flowchart TB
 openontology_v2/
 ├── openontology/                        # M2 平台底座（100% 领域无关）
 │   ├── dsl.py / dsl_mermaid*.py         # 纯 PIM DSL、门禁与确定性 Mermaid 投影
-│   ├── world.py / objectives.py         # 分形 WorldRef / WorldBinding 与 @objective 意志律
+│   ├── world.py / objectives.py / memory.py # 分形 WorldRef / @objective 意志律 / 内置双态记忆原语（RFC-0014）
 │   ├── primitives.py / stereotypes.py / protocols.py # L0 原语、实体/理念原型与水平协议
 │   ├── errors.py / serve.py / patterns/ # 受控异常、零依赖 HTTP/OpenAPI/A2A 网关与模式库
 │   ├── runtime/                         # 身心一体化内核（engine / osdk / query / orm_compiler / security /
 │   │                                    #   bindings / relay / society / counter_chat / inter_world_chat / directory /
 │   │                                    #   gateway / adapters / sync_rules / clock / runner / openai_agents / brain_sim / falsifier /
-│   │                                    #   work_barriers / multimodal / role_leases / attachments / migrations）
+│   │                                    #   work_barriers / multimodal / role_leases / memory_store / attachments / migrations）
 │   ├── mcp/                             # 三套无头 MCP（builder_tools / fde_tools / m0_tools / _m0_worker* /
 │   │                                    #   _workbench_dashboard / cards / workbench_harness / assets/m0_cards_app.html）
 │   ├── federation/                      # 跨组织联邦总线、HTTP 传输、制度章程、实体对齐与梯度评估
@@ -221,5 +221,5 @@ openontology_v2/
 | 类别 | 文档 |
 | :--- | :--- |
 | **使用与工程手册** | [业务用户手册](user_manual.md) · [Agent 工程手册](agent_engineering_manual.md) · [系统集成原理](integration_principles.md) · [神经-符号正确性保证方法论](correctness_assurance_methodology.md) · [M2 × oo-team 双会话协作规程](qa/m2_oo_team_dual_session_playbook.md) · [正交多场景验收矩阵](qa/m2_orthogonal_acceptance_matrix.md) |
-| **M2 元模型与交互协议** | [RFC-0002 极简元模型](rfc_m2_v4_clean_metamodel.md) · [RFC-0003 卡片协议](rfc_m0_dsh_card_protocol.md) · [RFC-0004 PIM 纯洁性与 PSM 透明](rfc_m2_pim_purity_and_scale.md) · [RFC-0010 分形 WorldInstance](rfc_m2_fractal_world_instance.md) · [RFC-0012 对外柜台与自然人私聊](rfc_m2_public_role_counter_chat.md) · [RFC-0013 神经-符号组织完备性](rfc_m2_neuro_symbolic_org_completeness.md) · [RFC-0011 统一契约（Draft）](rfc_m2_unified_contract_fn.md) · [RFC-0014 企业双态记忆内核（Draft）](rfc_m2_enterprise_dual_memory.md) |
+| **M2 元模型与交互协议** | [RFC-0002 极简元模型](rfc_m2_v4_clean_metamodel.md) · [RFC-0003 卡片协议](rfc_m0_dsh_card_protocol.md) · [RFC-0004 PIM 纯洁性与 PSM 透明](rfc_m2_pim_purity_and_scale.md) · [RFC-0010 分形 WorldInstance](rfc_m2_fractal_world_instance.md) · [RFC-0012 对外柜台与自然人私聊](rfc_m2_public_role_counter_chat.md) · [RFC-0013 神经-符号组织完备性](rfc_m2_neuro_symbolic_org_completeness.md) · [RFC-0014 企业双态记忆内核](rfc_m2_enterprise_dual_memory.md) · [RFC-0011 统一契约（Draft）](rfc_m2_unified_contract_fn.md) |
 | **蒸馏、联邦与虚拟社会** | [RFC-0005 自动化蒸馏工厂](rfc_llm_ontology_distillation.md) · [RFC-0006 跨行业联邦与虚拟社会](rfc_federation_and_virtual_society.md) · [RFC-0007 虚拟社会 v2 制度章程](rfc_virtual_society_v2.md) · [RFC-0008 宏观经济实验室 v3](rfc_virtual_society_v3_macro_lab.md) |

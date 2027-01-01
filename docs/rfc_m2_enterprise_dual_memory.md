@@ -1,7 +1,7 @@
 # RFC-0014：企业双态记忆内核——3×2 认知记忆对称模型、活态规范库与情景判例巩固闭环
 
 - **编号**：RFC-0014
-- **状态**：Draft（草案 · 待 `oo-team` 本轮验收收敛后进入 M2 分期实现；本阶段仅冻结架构契约与不变量，不修改内核代码）
+- **状态**：Implemented（Phase 1–3 已落地并入基线：决议 A = `KnowledgeDoc` 与 `EpisodeCase` 为内核内置一等 `Entity`；决议 B = 默认零写权限、经 `Role.allowed_actions` 显式授权；决议 C = `review_by_at` 过期默认黄灯告警；Phase 4 可插拔 `MemoryRetrieverAdapter` 协议与 Pre-Filter 硬守卫已就绪）
 - **前置**：
   - [architecture.md](architecture.md)（OpenOntology v4 七条架构宪法与六大架构边界门禁）
   - [RFC-0002](rfc_m2_v4_clean_metamodel.md)（极简元模型：`Entity` / `Service` / `Role` / `ServiceInterface` / `AgentInterface` / `WorkItem`）
@@ -150,21 +150,26 @@ class EpisodeCase(Entity):
     created_at: datetime = field(default_factory=...)
 ```
 
-### 2.3 原语三：企业级「海马体巩固闭环（组织学习演化）」
+### 2.3 原语三：M0 运行态巩固闭环 vs M1 Builder 本体演进（严格跨层边界）
 
-参考神经科学互补学习系统（Complementary Learning Systems），企业不能永远堆砌原始案例，而必须支持从**偶发经历 → 判例 → 活态规范 → 确定性硬规则**的四级跃迁：
+参考神经科学互补学习系统（Complementary Learning Systems），企业持续学习严格区分 **M0 运行态巩固（改数据库、零停机、企业主管/审计员自主完成）** 与 **M1 设计态符号硬化（改 `domain/*.py` 本体代码、严格归 `Builder` 走研发门禁发版）**，绝不混层：
 
 ```mermaid
 flowchart TB
-    RAW["1. 热层原始轨迹（Raw Episode Trace）\nCounterChat 对话 · WorkItem 回执与截图 · Ledger 流水\n（仅限在途单据上下文续接与审计）"]
-    CASE["2. 温层核准判例（EpisodeCase · PUBLISHED）\n标定 PRECEDENT 正面判例 / ANTI_PATTERN 踩坑反例\n（跨任务按岗/RLS 检索，提供 Few-Shot 判例参考）"]
-    DOC["3. 活态规范与手册（KnowledgeDoc · PUBLISHED）\n同类判例反复出现 -> 修订 SOP / Policy / 架构原则\n（记录 derived_from_case_ids，保留因果溯源）"]
-    HARD["4. 符号硬规则（M1 Domain @invariant / FSM / 自动化门禁）\n规则完全清晰且零容忍 -> 下沉硬化为编译期/事务期不可违背红线"]
+    subgraph M0["M0 运行态（正在营业的 WorldInstance · 改数据库数据，零停机）"]
+        RAW["1. 热层原始轨迹（Raw Episode Trace）\nCounterChat 对话 · WorkItem 回执与截图 · Ledger 流水\n（在途单据上下文续接与审计）"]
+        CASE["2. 温层核准判例（EpisodeCase · PUBLISHED）\n标定 PRECEDENT 正面判例 / ANTI_PATTERN 踩坑反例\n（跨任务按岗/RLS 检索，Few-Shot 判例参考）"]
+        DOC["3. 活态规范与手册（KnowledgeDoc · PUBLISHED）\nL1_OPERATIONAL（操作级） / L2_CONSTITUTIONAL（宪法级）\n（记录 derived_from_case_ids，立刻对无状态员工/Agent 生效）"]
+        RAW -->|"授权主管/元审计员复盘提炼 + 脱敏核准"| CASE
+        CASE -->|"高频判例收敛 -> 修订 SOP / 政策手册"| DOC
+    end
 
-    RAW -->|"授权岗位复盘提炼 + 脱敏审批"| CASE
-    CASE -->|"多起同类判例收敛 -> 抽象升级"| DOC
-    DOC -->|"零容忍边界 -> 符号硬化（双层棘轮）"| HARD
-    DOC -. "上岗必读 / 按需查阅" .-> WORKER["无状态人类员工 / 临时 AI Agent\n（通过 OSDK / RoleLease 零记忆上岗）"]
+    subgraph M1["M1 设计态（造心/造身研发层 · 严格归 Builder 改 domain/*.py 发版）"]
+        HARD["4. 符号硬规则（Entity / FSM / @action / @invariant / 自动化门禁）\n仅当软规范拦不住、必须焊死成不可违背红线时跨层升级"]
+    end
+
+    DOC -. "提演进需求工单（⛔ M0 严禁直改源码）" .-> HARD
+    DOC -. "上岗必读 / 按需查阅（零本地磁盘权限）" .-> WORKER["无状态人类员工 / 临时 AI Agent\n（通过 OSDK / RoleLease 零记忆上岗）"]
     CASE -. "反面警示 / 同类判例" .-> WORKER
 ```
 

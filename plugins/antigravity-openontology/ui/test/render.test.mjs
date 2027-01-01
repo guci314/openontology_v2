@@ -7675,3 +7675,132 @@ test("DEF-002 ratchet: world cards collapse long role lists, audit tab shows res
   assert.ok(!auditTxt.includes("world://small_onto/small_shop"), "Raw active world URI must not leak in visible audit text");
   assert.ok(!auditTxt.includes("ClerkRole"), "Raw slot name must not leak when Chinese slot label exists");
 });
+
+test("RFC-0014 enterprise dual-memory drawer: 3 tabs, stale badge, read_memory_doc, search_episode_cases, and role permissions", async () => {
+  const { doc, root } = createFakeDoc();
+  const toolCalls = [];
+  const bridge = {
+    canSendMessage: () => false,
+    async callServerTool(req) {
+      toolCalls.push(req);
+      if (req.name === "world_ops" && req.arguments.op === "read_memory_doc") {
+        return wrapToolResult({
+          ok: true,
+          doc: {
+            doc_id: "DOC-001",
+            slug: "ops-constitution",
+            version: 2,
+            title: "企业运营宪法",
+            summary: "核心红线摘要",
+            content_md: "# 正文\n绝不绕过审批规则。",
+            status: "PUBLISHED",
+          },
+        });
+      }
+      if (req.name === "world_ops" && req.arguments.op === "search_episode_cases") {
+        return wrapToolResult({
+          ok: true,
+          count: 1,
+          cases: [
+            {
+              case_id: "CASE-001",
+              title: "未经复核放宽白名单踩坑",
+              outcome_kind: "ANTI_PATTERN",
+              context_summary: "修改既有测试断言",
+              decision_rationale: "需由审计岗核准",
+              lesson_learned: "修改既有断言必须书面申报",
+            },
+          ],
+        });
+      }
+      if (req.name === "world_ops" && req.arguments.op === "list_memory_docs") {
+        return wrapToolResult({ ok: true, count: 1, docs: [] });
+      }
+      return wrapToolResult({ ok: true });
+    },
+  };
+
+  const ctrl = createM0CardController({ root, doc, bridge });
+  ctrl.applyToolResult(
+    wrapToolResult({
+      sessions: [{ session_id: "s_mem", ontology_name: "demo", role: "Steward", surface: "role", mode: "live" }],
+      card: {
+        schema: "oo.card/v1",
+        card_id: "c_mem_1",
+        card_type: "role",
+        session_id: "s_mem",
+        ontology: "demo",
+        ontology_label: "企业协同演示",
+        mode: "live",
+        title: "合规主管 · 上岗工作台",
+        actor: { actor_id: "st:1", role: "Steward", display_name: "合规主管", rls_tags: {} },
+        payload: {
+          role: {
+            name: "Steward",
+            display_name: "合规主管",
+            sops: [{ name: "s1", trigger: "办理审批时", instructions: "严格核对原件" }],
+            institutional_memory: {
+              mandatory_docs: [
+                {
+                  doc_id: "DOC-001",
+                  slug: "ops-constitution",
+                  version: 2,
+                  title: "企业运营宪法",
+                  doc_kind: "policy",
+                  governance_tier: "L2_CONSTITUTIONAL",
+                  summary: "核心红线摘要",
+                  stale_warning: true,
+                },
+              ],
+              available_docs_index: [
+                {
+                  doc_id: "DOC-001",
+                  slug: "ops-constitution",
+                  version: 2,
+                  title: "企业运营宪法",
+                  doc_kind: "policy",
+                  summary: "核心红线摘要",
+                  stale_warning: true,
+                },
+              ],
+              caution_cases: [
+                {
+                  case_id: "CASE-001",
+                  title: "未经复核放宽白名单踩坑",
+                  outcome_kind: "ANTI_PATTERN",
+                  lesson_learned: "修改既有断言必须书面申报",
+                },
+              ],
+              stale_doc_count: 1,
+              permissions: { can_create_doc_draft: true, can_publish_doc: true },
+            },
+          },
+          dashboard: { world_display_name: "企业协同演示", nav_groups: [], active_queues: [], kpis: [] },
+          shortcuts: { entities: [], entity_labels: {}, write_ops: [], readonly_ops: [] },
+        },
+      },
+    })
+  );
+
+  // Open ? 岗位指引 drawer
+  const sopBtn = root.querySelector('[data-oo-sop-toggle="1"]');
+  assert.ok(sopBtn, "? 岗位指引 toggle button must render");
+  await sopBtn.dispatch("click");
+
+  const drawer = root.querySelector('[data-oo-sop-drawer="1"]');
+  assert.ok(drawer, "Memory-enriched SOP drawer must open");
+  assert.ok(drawer.textContent.includes("严格核对原件"), "Static @sop must render in Tab 1");
+  assert.ok(drawer.textContent.includes("企业运营宪法") && drawer.textContent.includes("待复核") && drawer.textContent.includes("宪法级"));
+  assert.ok(drawer.textContent.includes("未经复核放宽白名单踩坑"), "Caution ANTI_PATTERN case must render in Tab 1");
+
+  // Click 阅读全文 -> invokes world_ops(op="read_memory_doc") and renders full Markdown safely
+  await root.querySelector('[data-oo-mem-read-doc="ops-constitution"]').dispatch("click");
+  assert.ok(toolCalls.some((c) => c.name === "world_ops" && c.arguments.op === "read_memory_doc"));
+  assert.ok(root.textContent.includes("绝不绕过审批规则"), "Full Markdown content must render in reader");
+  assert.ok(root.querySelector('[data-oo-mem-new-doc-btn="1"]'), "Authorized steward must see + 起草规范 button");
+
+  // Switch to 历史判例 tab -> invokes world_ops(op="search_episode_cases")
+  await root.querySelector('[data-oo-mem-tab="cases"]').dispatch("click");
+  assert.ok(toolCalls.some((c) => c.name === "world_ops" && c.arguments.op === "search_episode_cases"));
+  assert.ok(root.textContent.includes("修改既有断言必须书面申报"));
+});

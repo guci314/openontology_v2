@@ -134,9 +134,9 @@ def _find_service_uplink_entities(onto: "Ontology", domain_entities: Mapping[str
 
 def render_ontology_mermaid(onto: "Ontology") -> dict[str, Any]:
     """Deterministically project ``onto`` into 6 clean Mermaid views (zero hallucination)."""
-    from .dsl import BUILTIN_COORDINATION_ENTITIES, WorkItem
+    from .dsl import BUILTIN_KERNEL_ENTITIES, WorkItem
 
-    domain_entities = {k: v for k, v in onto.entities.items() if k not in BUILTIN_COORDINATION_ENTITIES}
+    domain_entities = {k: v for k, v in onto.entities.items() if k not in BUILTIN_KERNEL_ENTITIES}
     domain_entity_names = set(domain_entities.keys())
     wi_names = onto._workitem_class_names()
     svc_uplinks = _find_service_uplink_entities(onto, domain_entities)
@@ -866,10 +866,15 @@ def _build_business_process_swimlane_with_meta(
 
     non_wi_entities = {k: v for k, v in domain_entities.items() if k not in wi_names}
 
+    from .dsl import BUILTIN_KERNEL_ENTITIES
+    from .memory import BUILTIN_MEMORY_ACTIONS
+
     raw_actions: dict[str, "ActionSpec"] = {}
     for aname, aspec in onto.actions.items():
+        if aname in BUILTIN_MEMORY_ACTIONS:
+            continue
         if aspec.entity_cls is not None:
-            if aspec.entity_cls.__name__ in wi_names or aspec.entity_cls.__name__ == "WorkItemGroup":
+            if aspec.entity_cls.__name__ in wi_names or aspec.entity_cls.__name__ in BUILTIN_KERNEL_ENTITIES:
                 continue
             parent = aspec.entity_cls.__oo_parent_entity__
             if parent is not None and aspec.method_name:

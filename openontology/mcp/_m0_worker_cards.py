@@ -29,6 +29,12 @@ if TYPE_CHECKING:
     from ._m0_worker import M0SessionWorker
 
 
+def _build_role_memory_section(w: "M0SessionWorker") -> dict[str, Any]:
+    from ..runtime.memory_store import build_handbook_memory_section
+
+    return build_handbook_memory_section(w.runtime, w.actor)
+
+
 def build_mailbox_workbench_card(w: "M0SessionWorker") -> dict[str, Any]:
     target_name = w.actor.role
     aspec = w.runtime.ontology.agent_interfaces.get(target_name)
@@ -142,6 +148,8 @@ def build_role_workbench_card(w: "M0SessionWorker") -> dict[str, Any]:
                     }
                 )
         portal_title = w.actor_display_name if w._public_role_filter else "公开服务台"
+        from ..runtime.memory_store import build_handbook_memory_section
+
         role_info = {
             "name": portal_title,
             "description": "；".join(pub_desc_parts)
@@ -153,6 +161,7 @@ def build_role_workbench_card(w: "M0SessionWorker") -> dict[str, Any]:
             "public_roles": pub_roles_meta,
             "can_delegate_to": [],
             "sops": pub_sops,
+            "institutional_memory": build_handbook_memory_section(w.runtime, w.actor),
         }
         card = build_role_card(
             ontology=w.runtime.ontology.name,
@@ -316,7 +325,10 @@ def build_role_workbench_card(w: "M0SessionWorker") -> dict[str, Any]:
             {"name": s.name, "trigger": s.trigger, "instructions": s.instructions}
             for s in (role_spec.sops if role_spec else ())
         ],
+        "institutional_memory": _build_role_memory_section(w),
     }
+
+    from ..dsl import BUILTIN_MEMORY_ENTITIES
 
     entity_labels_map = w._entity_labels_map()
     entity_counts: dict[str, int] = {}
@@ -339,6 +351,8 @@ def build_role_workbench_card(w: "M0SessionWorker") -> dict[str, Any]:
         }
     )
     for ename, ecls in sorted(w.runtime.ontology.entities.items()):
+        if ename in BUILTIN_MEMORY_ENTITIES:
+            continue
         if ename == "WorkItem" and has_wi_sub:
             continue
         try:

@@ -103,6 +103,7 @@ export function ingestRoleDashboardMeta(state, parsed) {
     worldDisplayName: rm.dashboard.world_display_name || "",
     sops: Array.isArray(rm.sops) ? rm.sops : [],
     managedPublicRoles: Array.isArray(rm.managed_public_roles) ? rm.managed_public_roles : [],
+    institutionalMemory: rm.institutional_memory && typeof rm.institutional_memory === "object" ? rm.institutional_memory : null,
   };
 }
 
@@ -122,6 +123,12 @@ export function syncDashboardCache(state, isPublicActive) {
     const managedPublicRoles = Array.isArray(state.currentCard.payload.role && state.currentCard.payload.role.managed_public_roles)
       ? state.currentCard.payload.role.managed_public_roles
       : [];
+    const institutionalMemory =
+      state.currentCard.payload.role &&
+      state.currentCard.payload.role.institutional_memory &&
+      typeof state.currentCard.payload.role.institutional_memory === "object"
+        ? state.currentCard.payload.role.institutional_memory
+        : null;
     const roleTitle = String(
       (state.currentCard.payload && state.currentCard.payload.role && state.currentCard.payload.role.display_name) ||
         state.currentCard.title ||
@@ -134,13 +141,20 @@ export function syncDashboardCache(state, isPublicActive) {
         roleDisplayName: roleTitle,
         sops,
         managedPublicRoles,
+        institutionalMemory,
       };
     }
     state._activeRoleSops = sops;
+    state._activeRoleMemory = institutionalMemory;
   }
   const activeSid = (state.currentCard && state.currentCard.session_id) || state.activeSessionId;
   const entry = !isPublicActive && activeSid && state._dashboardBySession ? state._dashboardBySession[activeSid] : null;
-  if (entry) state._activeRoleSops = entry.sops || [];
+  if (entry) {
+    state._activeRoleSops = entry.sops || [];
+    state._activeRoleMemory = entry.institutionalMemory || null;
+  } else if (isPublicActive && state.currentCard && state.currentCard.payload && state.currentCard.payload.role) {
+    state._activeRoleMemory = state.currentCard.payload.role.institutional_memory || null;
+  }
   return { activeSid, entry };
 }
 

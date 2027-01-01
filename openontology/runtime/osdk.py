@@ -31,6 +31,7 @@ from ..dsl import (
     WorkItemGroup,
 )
 from ..errors import GovernanceViolationError, NotFoundError, PermissionDeniedError
+from ..memory import EpisodeCase, KnowledgeDoc
 from .bindings import enforce_runtime_caller_access
 from .query import (
     OrderSpec,
@@ -224,6 +225,8 @@ class ObjectSet(Generic[TEntity]):
         )
 
     def _needs_work_item_rls_filter(self) -> bool:
+        if issubclass(self._entity_cls, (KnowledgeDoc, EpisodeCase)):
+            return self._sdk.actor.role != "admin"
         return issubclass(self._entity_cls, (WorkItem, WorkItemGroup)) and not self._sdk._runtime._is_rls_unscoped(
             self._sdk.actor
         )
@@ -553,6 +556,86 @@ class WorkItemsClient:
         return self._sdk.actions.invoke("WorkItem.cancel", item_id=item_id, reason=reason)
 
 
+class MemoryClient:
+    """Actor-scoped client for enterprise unstructured memory (KnowledgeDoc & EpisodeCase, RFC-0014)."""
+
+    def __init__(self, sdk: "OSDK") -> None:
+        self._sdk = sdk
+
+    def list_docs(
+        self,
+        *,
+        doc_kind: str = "",
+        query: str = "",
+        include_drafts: bool = False,
+        include_superseded: bool = False,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        from .memory_store import list_memory_docs
+
+        return list_memory_docs(
+            self._sdk._runtime,
+            self._sdk.actor,
+            doc_kind=doc_kind,
+            query=query,
+            include_drafts=include_drafts,
+            include_superseded=include_superseded,
+            limit=limit,
+        )
+
+    def read_doc(
+        self,
+        doc_id_or_slug: str,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        from .memory_store import read_memory_doc
+
+        return read_memory_doc(
+            self._sdk._runtime,
+            self._sdk.actor,
+            doc_id_or_slug,
+            offset=offset,
+            limit=limit,
+        )
+
+    def search_cases(
+        self,
+        *,
+        query: str = "",
+        outcome_kind: str = "",
+        anchor_entity: str = "",
+        tag: str = "",
+        include_drafts: bool = False,
+        include_archived: bool = False,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        from .memory_store import search_episode_cases
+
+        return search_episode_cases(
+            self._sdk._runtime,
+            self._sdk.actor,
+            query=query,
+            outcome_kind=outcome_kind,
+            anchor_entity=anchor_entity,
+            tag=tag,
+            include_drafts=include_drafts,
+            include_archived=include_archived,
+            limit=limit,
+        )
+
+    def read_case(self, case_id: str) -> dict[str, Any]:
+        from .memory_store import read_episode_case
+
+        return read_episode_case(self._sdk._runtime, self._sdk.actor, case_id)
+
+    def handbook_section(self) -> dict[str, Any]:
+        from .memory_store import build_handbook_memory_section
+
+        return build_handbook_memory_section(self._sdk._runtime, self._sdk.actor)
+
+
 class OSDK:
     """Actor-scoped Ontology SDK — the sole programmatic gateway for Agents & Adapters."""
 
@@ -562,6 +645,7 @@ class OSDK:
         self.actions = ActionsClient(self)
         self.services = ServicesClient(self)
         self.work_items = WorkItemsClient(self)
+        self.memory = MemoryClient(self)
 
     def objects(self, entity_cls: type[TEntity]) -> ObjectSet[TEntity]:
         return ObjectSet(self, entity_cls)

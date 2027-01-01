@@ -283,11 +283,13 @@ def extract_coverage_universe(ontology: Ontology) -> dict[str, Any]:
     state_labels: dict[str, dict[str, str]] = {}
     dead_ends: list[tuple[str, str]] = []
 
+    from ..memory import BUILTIN_MEMORY_ACTIONS, BUILTIN_MEMORY_ENTITIES
+
     for ename, ecls in sorted(ontology.entities.items()):
         entity_labels[ename] = _short_zh(ecls.__doc__, ename)
         st_lbls = {str(k): str(v) for k, v in (getattr(ecls, "__oo_state_labels__", {}) or {}).items()}
         state_labels[ename] = st_lbls
-        if issubclass(ecls, WorkItem):
+        if issubclass(ecls, WorkItem) or ename in BUILTIN_MEMORY_ENTITIES:
             continue
         trans = getattr(ecls, "__oo_transitions__", None) or {}
         all_sources = set(trans.keys())
@@ -304,7 +306,9 @@ def extract_coverage_universe(ontology: Ontology) -> dict[str, Any]:
     actions: list[str] = []
     action_labels: dict[str, str] = {}
     for aname, aspec in sorted(ontology.actions.items()):
-        if aspec.entity_cls is not None and issubclass(aspec.entity_cls, WorkItem):
+        if aname in BUILTIN_MEMORY_ACTIONS:
+            continue
+        if aspec.entity_cls is not None and (issubclass(aspec.entity_cls, WorkItem) or aspec.entity_cls.__name__ in BUILTIN_MEMORY_ENTITIES):
             continue
         if getattr(aspec, "ui_hidden", False):
             continue
@@ -1041,8 +1045,12 @@ class DifferentialFalsifier:
         if run_adversarial:
             admin_sdk_adv = runtime.osdk(Actor(actor_id="__adv_admin__", role="admin", unmasked=True))
             all_roles = [r for r in runtime.ontology.roles if not runtime.ontology.roles[r].public]
+            from ..memory import BUILTIN_MEMORY_ACTIONS, BUILTIN_MEMORY_ENTITIES
+
             for aname, aspec in sorted(runtime.ontology.actions.items()):
-                if aspec.entity_cls is not None and issubclass(aspec.entity_cls, WorkItem):
+                if aname in BUILTIN_MEMORY_ACTIONS:
+                    continue
+                if aspec.entity_cls is not None and (issubclass(aspec.entity_cls, WorkItem) or aspec.entity_cls.__name__ in BUILTIN_MEMORY_ENTITIES):
                     continue
                 if _is_public_open_action(runtime, aspec):
                     continue

@@ -74,6 +74,12 @@ from ..errors import (
     SideChannelViolationError,
 )
 from .clock import Clock
+from ..memory import EpisodeCase, KnowledgeDoc, MemoryBudgetPolicy
+from .memory_store import (
+    MemoryRetrieverAdapter,
+    memory_entity_visible_to_actor,
+    validate_memory_invariants_in_tx,
+)
 from .multimodal import MultimodalPolicy, VisionPerceptionAdapter
 from .role_leases import ACTIVE_ROLE_LEASE_VAR, RoleLeaseRegistry, build_role_leases_table
 from ..world import WorldRef, make_world_uri
@@ -277,6 +283,8 @@ class OntologyRuntime:
         self._attachment_store: Any = None
         self._multimodal_policy: MultimodalPolicy = MultimodalPolicy()
         self._vision_adapter: VisionPerceptionAdapter | None = None
+        self._memory_budget: MemoryBudgetPolicy = MemoryBudgetPolicy()
+        self._memory_retriever: MemoryRetrieverAdapter | None = None
         self._commit_listeners: list[Callable[[ActionResult], None]] = []
         self.dispatch_log: list[dict[str, Any]] = []
         self.failed_dispatches: list[dict[str, Any]] = []
@@ -828,6 +836,18 @@ class OntologyRuntime:
     def vision_adapter(self) -> VisionPerceptionAdapter | None:
         return self._vision_adapter
 
+    def configure_memory(
+        self,
+        *,
+        budget: MemoryBudgetPolicy | None = None,
+        retriever: MemoryRetrieverAdapter | None = None,
+    ) -> None:
+        """Configure enterprise dual-memory handbook budgets and optional Pre-Filtered semantic retriever."""
+        if budget is not None:
+            self._memory_budget = budget
+        if retriever is not None:
+            self._memory_retriever = retriever
+
     # -- Schema compilation & bootstrap ------------------------------------
     def _read_registry_json(self, key: str) -> dict[str, Any] | None:
         existing_tables = set(sa_inspect(self.engine).get_table_names())
@@ -971,6 +991,8 @@ class OntologyRuntime:
         session: Session | None = None,
         _visited: frozenset[str] = frozenset(),
     ) -> bool:
+        if isinstance(entity, (KnowledgeDoc, EpisodeCase)):
+            return memory_entity_visible_to_actor(self, actor, entity)
         if self._is_rls_unscoped(actor):
             return True
         if isinstance(entity, WorkItemGroup):
@@ -1570,6 +1592,11 @@ class OntologyRuntime:
                                                         code="RLS_WRITE_FORBIDDEN",
                                                     )
 
+                                        validate_memory_invariants_in_tx(
+                                            session,
+                                            list(tracker._created.values()),
+                                            [u for u, _ in tracker._updated.values()],
+                                        )
                                         suppressed_groups, sealed_barriers = _evaluate_work_item_barriers_in_tx(
                                             self,
                                             session,

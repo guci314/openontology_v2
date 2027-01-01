@@ -55,6 +55,10 @@ _ALLOWED_LEASE_TOOLS: frozenset[str] = frozenset(
         "work_items",
         "upload_attachment",
         "inspect_attachment",
+        "list_memory_docs",
+        "read_memory_doc",
+        "search_episode_cases",
+        "read_episode_case",
     }
 )
 
@@ -926,6 +930,57 @@ def mcp_tool_definitions(runtime: "OntologyRuntime", auth: AuthenticatedRoleLeas
                 "required": ["attachment_id"],
             },
         },
+        {
+            "name": "list_memory_docs",
+            "description": "List or search authorized enterprise KnowledgeDocs (policies, SOPs, playbooks, references) under RBAC+RLS.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "doc_kind": {"type": "string"},
+                    "query": {"type": "string"},
+                    "include_drafts": {"type": "boolean", "default": False},
+                    "limit": {"type": "integer", "default": 20},
+                },
+            },
+        },
+        {
+            "name": "read_memory_doc",
+            "description": "Read full Markdown content of an authorized KnowledgeDoc by doc_id or active PUBLISHED slug (zero host FS access).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "doc_id_or_slug": {"type": "string"},
+                    "offset": {"type": "integer", "default": 0},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["doc_id_or_slug"],
+            },
+        },
+        {
+            "name": "search_episode_cases",
+            "description": "Search curated enterprise EpisodeCases (PRECEDENT / ANTI_PATTERN / OBSERVATION) under RBAC+RLS.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "outcome_kind": {"type": "string"},
+                    "anchor_entity": {"type": "string"},
+                    "tag": {"type": "string"},
+                    "limit": {"type": "integer", "default": 10},
+                },
+            },
+        },
+        {
+            "name": "read_episode_case",
+            "description": "Read a single curated EpisodeCase by case_id under RBAC+RLS.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "case_id": {"type": "string"},
+                },
+                "required": ["case_id"],
+            },
+        },
     ]
 
 
@@ -949,6 +1004,8 @@ def execute_leased_osdk_tool(
     tok = ACTIVE_ROLE_LEASE_VAR.set((auth.binding_id, auth.lease_id))
     try:
         if tname == "get_role_handbook":
+            from .memory_store import build_handbook_memory_section
+
             rspec = runtime.ontology.roles.get(auth.actor.role)
             return {
                 "ok": True,
@@ -965,6 +1022,7 @@ def execute_leased_osdk_tool(
                     for s in (rspec.sops if rspec else ())
                 ],
                 "entities": sorted(runtime.ontology.entities.keys()),
+                "institutional_memory": build_handbook_memory_section(runtime, auth.actor),
             }
 
         if tname == "query_objects":
@@ -1162,6 +1220,37 @@ def execute_leased_osdk_tool(
                 "untrusted_evidence": obs.to_untrusted_text_envelope(),
                 "images": images,
             }
+
+        if tname == "list_memory_docs":
+            return sdk.memory.list_docs(
+                doc_kind=str(args.get("doc_kind") or ""),
+                query=str(args.get("query") or ""),
+                include_drafts=bool(args.get("include_drafts", False)),
+                include_superseded=bool(args.get("include_superseded", False)),
+                limit=int(args.get("limit") or 20),
+            )
+
+        if tname == "read_memory_doc":
+            key = str(args.get("doc_id_or_slug") or args.get("slug") or args.get("doc_id") or "")
+            raw_lim = args.get("limit")
+            return sdk.memory.read_doc(
+                key,
+                offset=int(args.get("offset") or 0),
+                limit=int(raw_lim) if raw_lim is not None else None,
+            )
+
+        if tname == "search_episode_cases":
+            return sdk.memory.search_cases(
+                query=str(args.get("query") or ""),
+                outcome_kind=str(args.get("outcome_kind") or ""),
+                anchor_entity=str(args.get("anchor_entity") or ""),
+                tag=str(args.get("tag") or ""),
+                include_drafts=bool(args.get("include_drafts", False)),
+                limit=int(args.get("limit") or 10),
+            )
+
+        if tname == "read_episode_case":
+            return sdk.memory.read_case(str(args.get("case_id") or ""))
 
         raise PermissionDeniedError(f"Unsupported leased tool {tname!r}", code="LEASE_TOOL_FORBIDDEN")
     finally:

@@ -23,7 +23,8 @@ from typing import Any, Literal, Mapping, Sequence, get_args, get_origin
 
 from pydantic import BaseModel
 
-from ..dsl import Actor, WorkItem, WorkItemGroup, Value
+from ..dsl import Actor, BUILTIN_KERNEL_ENTITIES, WorkItem, WorkItemGroup, Value
+from ..memory import EpisodeCase, KnowledgeDoc
 from ..errors import GovernanceViolationError, NotFoundError, OpenOntologyError, PermissionDeniedError
 from ..runtime import (
     AgentAdapter,
@@ -825,6 +826,10 @@ class M0SessionWorker:
             return "协作待办"
         if ecls is WorkItemGroup:
             return "汇合栅栏"
+        if ecls is KnowledgeDoc:
+            return "企业规范文档"
+        if ecls is EpisodeCase:
+            return "历史判例复盘"
         doc = (inspect.getdoc(ecls) or "").strip()
         if doc and any("\u4e00" <= ch <= "\u9fff" for ch in doc):
             head = doc.splitlines()[0].strip()
@@ -1232,6 +1237,8 @@ class M0SessionWorker:
                 out_mb["card"] = self._build_mailbox_workbench_card()
             return out_mb
         if self.surface == "public":
+            from ..runtime.memory_store import build_handbook_memory_section
+
             write_ops, readonly_ops = self._public_surface_ops()
             out_pub: dict[str, Any] = {
                 "ontology_name": self.runtime.ontology.name,
@@ -1255,6 +1262,7 @@ class M0SessionWorker:
                 "entities": {},
                 "readonly_services": [],
                 "readonly_agents": [],
+                "institutional_memory": build_handbook_memory_section(self.runtime, self.actor),
             }
             if self.emit_cards:
                 out_pub["card"] = self._build_role_workbench_card()
@@ -1311,6 +1319,8 @@ class M0SessionWorker:
                         }
                     )
 
+        from ..runtime.memory_store import build_handbook_memory_section
+
         out: dict[str, Any] = {
             "ontology_name": self.runtime.ontology.name,
             "actor": {
@@ -1332,6 +1342,7 @@ class M0SessionWorker:
             "entities": entities_view,
             "readonly_services": readonly_services,
             "readonly_agents": readonly_agents,
+            "institutional_memory": build_handbook_memory_section(self.runtime, self.actor),
         }
         if self._registered_actors_hint:
             out["registered_actors_hint"] = list(self._registered_actors_hint)
@@ -2109,7 +2120,7 @@ class M0SessionWorker:
             props = sc.get("properties")
             if isinstance(props, dict):
                 flat_lbls = self._all_flat_field_labels()
-                pk_to_ent = {ec.primary_key_name(): en for en, ec in self.runtime.ontology.entities.items() if en not in ("WorkItem", "WorkItemGroup")}
+                pk_to_ent = {ec.primary_key_name(): en for en, ec in self.runtime.ontology.entities.items() if en not in BUILTIN_KERNEL_ENTITIES}
                 for pk, prop in props.items():
                     if not isinstance(prop, dict):
                         continue
@@ -2312,6 +2323,37 @@ class M0SessionWorker:
                 "count": len(items),
                 "intercepted": items,
             }
+
+        if op == "list_memory_docs":
+            return self.sdk.memory.list_docs(
+                doc_kind=str(params.get("doc_kind") or ""),
+                query=str(params.get("query") or ""),
+                include_drafts=bool(params.get("include_drafts", False)),
+                include_superseded=bool(params.get("include_superseded", False)),
+                limit=int(params.get("limit") or 20),
+            )
+
+        if op == "read_memory_doc":
+            key = str(params.get("doc_id_or_slug") or params.get("slug") or params.get("doc_id") or "")
+            raw_lim = params.get("limit")
+            return self.sdk.memory.read_doc(
+                key,
+                offset=int(params.get("offset") or 0),
+                limit=int(raw_lim) if raw_lim is not None else None,
+            )
+
+        if op == "search_episode_cases":
+            return self.sdk.memory.search_cases(
+                query=str(params.get("query") or ""),
+                outcome_kind=str(params.get("outcome_kind") or ""),
+                anchor_entity=str(params.get("anchor_entity") or ""),
+                tag=str(params.get("tag") or ""),
+                include_drafts=bool(params.get("include_drafts", False)),
+                limit=int(params.get("limit") or 10),
+            )
+
+        if op == "read_episode_case":
+            return self.sdk.memory.read_case(str(params.get("case_id") or ""))
 
         if op == "simulate_what_if":
             if self.mode != "sandbox" and not self.allow_admin:

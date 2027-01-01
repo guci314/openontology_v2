@@ -90,6 +90,16 @@ from .llm_provider import (
     load_llm_env,
     resolve_llm_endpoint,
 )
+from .memory_store import (
+    MemoryRetrieverAdapter,
+    build_handbook_memory_section,
+    list_memory_docs,
+    memory_entity_visible_to_actor,
+    memory_permissions_for_actor,
+    read_episode_case,
+    read_memory_doc,
+    search_episode_cases,
+)
 from .migrations import (
     AdditiveColumnOp,
     AdditiveIndexOp,
@@ -117,7 +127,7 @@ from .multimodal import (
     to_openai_content,
 )
 from .openai_agents import OpenAIAgentsRoleRunner, OpenAICompatibleLLMClient
-from .osdk import OSDK, ActionsClient, ObjectProxy, ObjectSet, ServicesClient, WorkItemsClient
+from .osdk import OSDK, ActionsClient, MemoryClient, ObjectProxy, ObjectSet, ServicesClient, WorkItemsClient
 from .print_doc import render_entity_print_html
 from .role_leases import (
     A2ARolePushAdapter,
@@ -254,6 +264,15 @@ __all__ = [
     "ActionsClient",
     "ServicesClient",
     "WorkItemsClient",
+    "MemoryClient",
+    "MemoryRetrieverAdapter",
+    "build_handbook_memory_section",
+    "list_memory_docs",
+    "read_memory_doc",
+    "search_episode_cases",
+    "read_episode_case",
+    "memory_entity_visible_to_actor",
+    "memory_permissions_for_actor",
     "RoleRunner",
     "LLMClient",
     "LLMResponse",

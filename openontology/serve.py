@@ -354,6 +354,25 @@ def create_http_gateway_server(
                     body = self._read_json_body()
                     self._send_json(200, execute_leased_osdk_tool(runtime, auth_lease, parts[1], body))
                     return
+                if len(parts) == 3 and parts[0] == "osdk" and parts[1] == "memory":
+                    from .runtime.role_leases import execute_leased_osdk_tool
+
+                    _mem_alias = {
+                        "list_docs": "list_memory_docs",
+                        "read_doc": "read_memory_doc",
+                        "search_cases": "search_episode_cases",
+                        "read_case": "read_episode_case",
+                    }
+                    mapped = _mem_alias.get(parts[2])
+                    if not mapped:
+                        self._send_json(404, {"ok": False, "error": "NOT_FOUND", "message": f"Unknown memory endpoint {path!r}"})
+                        return
+                    auth_lease = runtime.role_leases.authenticate(
+                        self.headers.get("Authorization") or "", require_bearer_prefix=True
+                    )
+                    body = self._read_json_body()
+                    self._send_json(200, execute_leased_osdk_tool(runtime, auth_lease, mapped, body))
+                    return
 
                 if not self._check_auth():
                     return

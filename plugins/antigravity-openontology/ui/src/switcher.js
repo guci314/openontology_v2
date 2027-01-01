@@ -254,8 +254,15 @@ export function renderIdentitySwitcher(
 
   // Append compact ? 岗位指引 & ↻ 刷新 right-aligned actions when Situation-First dashboard is active (both directory & production modes)
   const activeSops = Array.isArray(state._activeRoleSops) ? state._activeRoleSops : [];
+  const activeMem = state._activeRoleMemory && typeof state._activeRoleMemory === "object" ? state._activeRoleMemory : null;
+  const hasMemContent = Boolean(
+    activeMem &&
+      ((Array.isArray(activeMem.available_docs_index) && activeMem.available_docs_index.length > 0) ||
+        (Array.isArray(activeMem.caution_cases) && activeMem.caution_cases.length > 0) ||
+        (activeMem.permissions && activeMem.permissions.can_create_doc_draft))
+  );
   const hasSituationDash = Boolean(cachedDash && activeSurface === "role");
-  if (hasSituationDash && activeSops.length > 0 && typeof onToggleSop === "function") {
+  if (hasSituationDash && (activeSops.length > 0 || hasMemContent) && typeof onToggleSop === "function") {
     const sopBtn = el("button", "oo-btn oo-switcher-sop-btn" + (state._sopDrawerOpen ? " oo-btn-on" : ""), "? 岗位指引");
     sopBtn.type = "button";
     sopBtn.setAttribute("data-oo-sop-toggle", "1");
