@@ -395,7 +395,7 @@ def build_antigravity_m2_fixer_prompt(
 {arch_block}
 
 ### 必须严守的 M2 底座工程纪律
-1. **先读架构与技能规范再动代码**：动手修改任何源码前，必须先阅读 `docs/architecture.md` 对应章节与 `/Users/guci/.gemini/config/plugins/openontology/skills/oo-m2/SKILL.md`，严守 M1×M2 认知隔离、零行业硬编码、双端打包（Antigravity `m0_cards_app.html` + DSH `client.js`）与六大架构边界门禁（`tests/test_architecture_boundaries.py`）。
+1. **先读企业双态记忆与架构规范再动代码（零本地文件也完整可读）**：动手修改任何源码前，先调用 `GET $OO_OSDK_BASE_URL/osdk/handbook` 查看本岗位必读规范与历史反面判例，并通过 `POST $OO_OSDK_BASE_URL/osdk/memory/read_doc`（`{{"doc_id_or_slug": "arch-constitution"}}` / `"m2-remediation-playbook"`）与 `POST $OO_OSDK_BASE_URL/osdk/memory/search_cases` 核阅完整企业规范与避坑判例；同机环境同时参考 `docs/architecture.md` 与 `/Users/guci/.gemini/config/plugins/openontology/skills/oo-m2/SKILL.md`，严守 M1×M2 认知隔离、零行业硬编码、双端打包（Antigravity `m0_cards_app.html` + DSH `client.js`）与六大架构边界门禁（`tests/test_architecture_boundaries.py`）。
 2. **严禁静默修改或放宽既有测试断言/安全白名单**：如因协议扩展确需更新既有测试断言（例如允许字段白名单），**必须**在回执中如实填报 `"modified_existing_assertions": true` 并提供充分的 `"assertion_change_rationale"`，由独立元审计员复核签字。
 3. **令牌严格保密**：短期岗位租约保存在本机受限权限文件 `{env_file}` 中，**严禁打印 `$OO_ROLE_TOKEN` 明文**。
 

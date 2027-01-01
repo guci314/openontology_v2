@@ -414,7 +414,26 @@ def test_seven_seat_antigravity_evaluators_meta_auditor_and_m2_fixer_roundtrip(t
         assert "modified_existing_assertions" in spawned[6]["prompt"]
         assert def_id in spawned[6]["prompt"]
 
-        # 5. M2 修复工程师持短期租约认领工单并回传含架构声明的结构化修复回执
+        # 5. M2 修复工程师先通过零磁盘 OSDK 双态记忆接口核阅架构宪法与反面判例，且物理禁止越权发布规范
+        st_mhb, mhb = _http_json(f"{osdk_base}/osdk/handbook", token=tokens["m2fix"])
+        assert st_mhb == 200 and len(mhb["institutional_memory"]["mandatory_docs"]) >= 2
+        assert len(mhb["institutional_memory"]["caution_cases"]) >= 1
+        st_doc, doc_body = _http_json(
+            f"{osdk_base}/osdk/memory/read_doc",
+            method="POST",
+            body={"doc_id_or_slug": "arch-constitution"},
+            token=tokens["m2fix"],
+        )
+        assert st_doc == 200 and "Gate 1–6" in doc_body["doc"]["content_md"]
+        st_forbid_pub, _ = _http_json(
+            f"{osdk_base}/osdk/invoke_action",
+            method="POST",
+            body={"action": "KnowledgeDoc.create_draft", "params": {"slug": "rogue", "title": "越权规范", "content_md": "x"}},
+            token=tokens["m2fix"],
+        )
+        assert st_forbid_pub in (401, 403)
+
+        # 认领工单并回传含架构声明的结构化修复回执
         assert _http_json(
             f"{osdk_base}/osdk/work_items",
             method="POST",

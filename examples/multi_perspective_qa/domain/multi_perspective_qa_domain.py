@@ -20,7 +20,9 @@ from openontology import (
     Actor,
     AttachmentRef,
     Entity,
+    EpisodeCase,
     InvariantError,
+    KnowledgeDoc,
     Ontology,
     ReadContext,
     Ref,
@@ -803,9 +805,11 @@ def register_architecture_invariant(
 
 @multi_perspective_qa.action(roles=("ReleaseCoordinator",), description="初始化平台默认架构治理基线")
 def seed_platform_architecture_baseline(tx: TxContext) -> dict[str, int]:
-    """幂等初始化 OpenOntology M2 平台默认架构模块与核心红线档案。"""
+    """幂等初始化 OpenOntology M2 平台默认架构模块、核心红线与双态记忆规范/判例基线（RFC-0014）。"""
     added_modules = 0
     added_invariants = 0
+    added_docs = 0
+    added_cases = 0
     for m in _DEFAULT_PLATFORM_MODULES:
         if tx.get(ArchitectureModule, m["module_id"]) is None:
             tx.add(ArchitectureModule(**m, status="ACTIVE"))
@@ -814,7 +818,99 @@ def seed_platform_architecture_baseline(tx: TxContext) -> dict[str, int]:
         if tx.get(ArchitectureInvariant, inv["invariant_id"]) is None:
             tx.add(ArchitectureInvariant(**inv, status="ACTIVE"))
             added_invariants += 1
-    return {"added_modules": added_modules, "added_invariants": added_invariants}
+
+    _seed_docs = (
+        {
+            "doc_id": "DOC-ARCH-CONSTITUTION",
+            "slug": "arch-constitution",
+            "version": 1,
+            "title": "OpenOntology v4 七条架构宪法与分层边界",
+            "doc_kind": "policy",
+            "governance_tier": "L2_CONSTITUTIONAL",
+            "summary": "七条不可违背的架构宪法：强弱耦合分离、因果×意志双律、零宿主机穿透、大脑零事务内IO、单一事实源、PSM透明与M1×M2严格隔离（Gate 1–6）。",
+            "content_md": (
+                "# OpenOntology v4 架构宪法（内嵌企业规范版 · 零本地文件依赖）\n\n"
+                "1. **强耦合共享状态 vs 弱耦合分形协作**：世界内部 ACID + FSM + @invariant；跨世界经 WorldInstance 三接口 + 权威 CRL 零窗口撤权。\n"
+                "2. **间接操控与物理隔离**：外部入驻 Agent 仅通过受控 OSDK / RoleLease 读写世界，绝不直连数据库或绕过规则。\n"
+                "3. **M1 × M2 严格隔离（Gate 1–6）**：\n"
+                "   - Gate 1：core DSL 与纯 PIM domain 零 sqlalchemy/DB/网络导入；\n"
+                "   - Gate 2：单向依赖 DAG `errors -> dsl -> runtime -> serve/mcp`，禁跨包私有导入与依赖 `examples/`；\n"
+                "   - Gate 3：`openontology/` 与 `ui/src/` 零行业词汇硬编码；\n"
+                "   - Gate 4：严禁回流退役概念或具体 ERP 厂商名；\n"
+                "   - Gate 5：核心单文件行数上限（dsl<=4200, engine<=2600, _m0_worker<=3100, renderer<=3300）；\n"
+                "   - Gate 6：Git 卫生零密钥/零数据库文件入库。\n"
+                "4. **虚拟社会 L0 零隐私窥探**：`relay.summarize_messages` 与 `WorldSociety.overview` 绝不透出 `payload_json` 或私有业务表。\n"
+            ),
+            "audience_roles": ["ReleaseCoordinator", "BlindSpotAuditor", "PlatformFixEngineer", "PerspectiveEvaluator"],
+            "mandatory_on_dock": True,
+            "linked_entities": ["ArchitectureModule", "ArchitectureInvariant"],
+            "owner_role": "BlindSpotAuditor",
+        },
+        {
+            "doc_id": "DOC-M2-REMEDIATION-SOP",
+            "slug": "m2-remediation-playbook",
+            "version": 1,
+            "title": "M2 底座修复与断言变更申报操作手册",
+            "doc_kind": "sop",
+            "governance_tier": "L1_OPERATIONAL",
+            "summary": "修改底座代码前先核阅架构宪法；涉及 UI 必做 Antigravity + DSH 双端打包与硬预言机；若修改既有测试断言必须在回执中声明 modified_existing_assertions=true 并写明安全依据。",
+            "content_md": (
+                "# M2 底座缺陷修复标准操作手册（Playbook）\n\n"
+                "1. **先读规范再改代码**：通过 `/osdk/memory/read_doc` 阅读 `arch-constitution` 并通过 `/osdk/memory/search_cases` 核查历史反面判例。\n"
+                "2. **严禁行业特判**：所有修复必须基于通用元模型或状态机机制，严禁触碰具体业务本体目录。\n"
+                "3. **双端打包与验证**：改动 `ui/src/` 后同步构建 `m0_cards_app.html` 与 `dsh-openontology-m0/lib/client.js`，跑通双端单测与 `scripts/verify_m2_ui_oracles.py`。\n"
+                "4. **断言修改透明声明**：若确需更新既有测试白名单或安全断言，必须在 `FixReceiptPayload` 中如实设置 `modified_existing_assertions=true` 并填写 `assertion_change_rationale`，等待元审计员架构复核核准。\n"
+            ),
+            "audience_roles": ["ReleaseCoordinator", "BlindSpotAuditor", "PlatformFixEngineer"],
+            "mandatory_on_dock": True,
+            "linked_entities": ["RemediationWorkItem"],
+            "owner_role": "BlindSpotAuditor",
+        },
+    )
+    for d in _seed_docs:
+        if tx.get(KnowledgeDoc, d["doc_id"]) is None:
+            tx.add(
+                KnowledgeDoc(
+                    **d,
+                    status="PUBLISHED",
+                    created_by="system:seed",
+                    published_by="system:seed",
+                    published_at=tx.now,
+                    created_at=tx.now,
+                )
+            )
+            added_docs += 1
+
+    if tx.get(EpisodeCase, "CASE-ASSERTION-DRIFT-001") is None:
+        tx.add(
+            EpisodeCase(
+                case_id="CASE-ASSERTION-DRIFT-001",
+                title="修复工单未经架构复核修改既有隐私白名单测试断言风险",
+                outcome_kind="ANTI_PATTERN",
+                anchor_entity="RemediationWorkItem",
+                anchor_id="FIX-001",
+                source_kind="work_item",
+                source_id="FIX-001",
+                context_summary="外部拉起的 M2 修复工程师为补齐非资金协作事件展示，在未阅读架构宪法的情况下直接修改了 relay.py 与既有隐私白名单测试 allowed_keys。",
+                decision_rationale="虽然本次仅新增非敏感结构字段，但缺少强制架构复核闸门会导致后续修复可能静默放宽安全边界或泄露 payload_json。",
+                lesson_learned="任何涉及核心模块边界或修改既有测试断言的修复，必须先查阅 arch-constitution 并在回执中如实申报 modified_existing_assertions=true，经独立元审计员复核核准后方可 SIGN_OFF。",
+                tags=["architecture", "security", "assertion-drift", "relay"],
+                audience_roles=["ReleaseCoordinator", "BlindSpotAuditor", "PlatformFixEngineer"],
+                consolidated_doc_ids=["DOC-ARCH-CONSTITUTION", "DOC-M2-REMEDIATION-SOP"],
+                status="PUBLISHED",
+                created_by="system:seed",
+                approved_by="system:seed",
+                created_at=tx.now,
+            )
+        )
+        added_cases += 1
+
+    return {
+        "added_modules": added_modules,
+        "added_invariants": added_invariants,
+        "added_docs": added_docs,
+        "added_cases": added_cases,
+    }
 
 
 @multi_perspective_qa.action(roles=("BlindSpotAuditor",), description="核准修复工单架构合规性")
@@ -1003,6 +1099,11 @@ class ReleaseCoordinator(Role):
         "ReleaseTarget.halt",
         "DefectTicket.mark_verified",
         "WorkItemGroup.cancel",
+        "KnowledgeDoc.create_draft",
+        "KnowledgeDoc.update_draft",
+        "KnowledgeDoc.publish",
+        "KnowledgeDoc.supersede",
+        "EpisodeCase.create_draft",
     )
     rls_unscoped = True
 
@@ -1051,6 +1152,13 @@ class BlindSpotAuditor(Role):
         "ArchitectureInvariant.supersede",
         "approve_remediation_architecture",
         "reject_remediation_architecture",
+        "KnowledgeDoc.create_draft",
+        "KnowledgeDoc.update_draft",
+        "KnowledgeDoc.publish",
+        "KnowledgeDoc.supersede",
+        "EpisodeCase.create_draft",
+        "EpisodeCase.publish",
+        "EpisodeCase.archive",
     )
     rls_unscoped = True
 

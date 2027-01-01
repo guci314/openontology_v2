@@ -120,13 +120,16 @@ def test_architecture_governance_module_injection_assertion_drift_and_review_gat
     fixer = rt.osdk(Actor(actor_id="fix:m2", role="PlatformFixEngineer"))
     biz = rt.osdk(Actor(actor_id="eval:biz", role="PerspectiveEvaluator", rls_tags={"perspective": "biz"}))
 
-    # 1. Seed default M2 architecture baseline (idempotent)
+    # 1. Seed default M2 architecture baseline + dual-memory docs & anti-pattern case (idempotent)
     seeded = coord.actions.invoke("seed_platform_architecture_baseline").return_value
     assert seeded["added_modules"] == 6 and seeded["added_invariants"] == 7
+    assert seeded["added_docs"] == 2 and seeded["added_cases"] == 1
     seeded_again = coord.actions.invoke("seed_platform_architecture_baseline").return_value
-    assert seeded_again == {"added_modules": 0, "added_invariants": 0}
+    assert seeded_again == {"added_modules": 0, "added_invariants": 0, "added_docs": 0, "added_cases": 0}
     assert len(coord.objects(ArchitectureModule).all()) == 6
     assert len(coord.objects(ArchitectureInvariant).all()) == 7
+    assert fixer.memory.read_doc("arch-constitution")["doc"]["status"] == "PUBLISHED"
+    assert fixer.memory.search_cases(outcome_kind="ANTI_PATTERN")["count"] == 1
 
     # 2. PlatformFixEngineer is strictly forbidden from mutating architecture invariants or self-approving reviews
     with pytest.raises(PermissionDeniedError):
