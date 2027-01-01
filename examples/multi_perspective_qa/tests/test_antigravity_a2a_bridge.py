@@ -424,7 +424,7 @@ def test_seven_seat_antigravity_evaluators_meta_auditor_and_m2_fixer_roundtrip(t
             body={"doc_id_or_slug": "arch-constitution"},
             token=tokens["m2fix"],
         )
-        assert st_doc == 200 and "Gate 1–6" in doc_body["doc"]["content_md"]
+        assert st_doc == 200 and "七条架构宪法" in doc_body["doc"]["content_md"] and "Gate 1" in doc_body["doc"]["content_md"]
         st_forbid_pub, _ = _http_json(
             f"{osdk_base}/osdk/invoke_action",
             method="POST",

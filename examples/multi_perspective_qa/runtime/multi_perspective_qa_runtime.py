@@ -97,6 +97,8 @@ def build_runtime(
     auditor_llm: Any | None = None,
     auditor_supports_vision: bool = True,
     seed_architecture_baseline: bool = True,
+    docs_dir: str | Path | None = None,
+    sync_repo_docs: bool = True,
 ) -> OntologyRuntime:
     """装配多视角并发软件验收委员会运行态（支持零参调用与生产/沙盘持久化路径注入）。"""
     eff_db = db_url or "sqlite:///:memory:"
@@ -183,6 +185,16 @@ def build_runtime(
         coord = rt.osdk(Actor(actor_id="coord:qa_lead", role="ReleaseCoordinator"))
         if not coord.objects(ArchitectureModule).all():
             coord.actions.invoke("seed_platform_architecture_baseline")
+
+    if sync_repo_docs:
+        from examples.multi_perspective_qa.runtime.docs_memory_sync import (
+            resolve_default_docs_dir,
+            sync_docs_directory_to_memory,
+        )
+
+        eff_docs = Path(docs_dir) if docs_dir is not None else resolve_default_docs_dir()
+        if eff_docs is not None and (eff_docs / "memory_manifest.json").is_file():
+            sync_docs_directory_to_memory(rt, docs_dir=eff_docs)
 
     if relay_db_path is not None:
         from openontology.runtime import SQLiteFederationRelay
